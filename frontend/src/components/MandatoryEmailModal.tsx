@@ -33,9 +33,16 @@ export default function MandatoryEmailModal() {
     setIsSuccess(false);
   }, [user?.id, user?.email_bounced, user?.needs_email]);
 
-  if (!user || (!user.needs_email && !user.email_bounced)) {
+  if (!user || !user.needs_email) {
     return null;
   }
+
+  const hasExistingName = Boolean(
+    user.name &&
+      user.name.trim().length > 1 &&
+      (user.name.trim().includes(' ') || user.name.trim().toLowerCase() !== (user.username || '').trim().toLowerCase()),
+  );
+  const hasExistingPhone = Boolean(user.phone && user.phone.trim().length >= 8);
 
   async function handleSendCode(e?: FormEvent) {
     if (e) e.preventDefault();
@@ -350,25 +357,31 @@ export default function MandatoryEmailModal() {
                   />
                 </Field>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <Field label="Nome Completo">
-                    <Input
-                      type="text"
-                      value={name}
-                      onChange={(e) => setName(e.target.value)}
-                      placeholder="Nome completo"
-                    />
-                  </Field>
+                {(!hasExistingName || !hasExistingPhone) && (
+                  <div className={`grid grid-cols-1 ${!hasExistingName && !hasExistingPhone ? 'sm:grid-cols-2' : ''} gap-3`}>
+                    {!hasExistingName && (
+                      <Field label="Nome Completo">
+                        <Input
+                          type="text"
+                          value={name}
+                          onChange={(e) => setName(e.target.value)}
+                          placeholder="Nome completo"
+                        />
+                      </Field>
+                    )}
 
-                  <Field label="Telefone">
-                    <Input
-                      type="tel"
-                      value={phone}
-                      onChange={(e) => setPhone(e.target.value)}
-                      placeholder="(21) 99999-9999"
-                    />
-                  </Field>
-                </div>
+                    {!hasExistingPhone && (
+                      <Field label="Telefone">
+                        <Input
+                          type="tel"
+                          value={phone}
+                          onChange={(e) => setPhone(e.target.value)}
+                          placeholder="(21) 99999-9999"
+                        />
+                      </Field>
+                    )}
+                  </div>
+                )}
 
                 <div className="pt-2">
                   <Button

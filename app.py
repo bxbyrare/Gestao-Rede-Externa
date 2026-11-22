@@ -547,12 +547,28 @@ def _mark_email_bounced(email_addr, reason="", event_type="bounced", resend_mess
     clean = (email_addr or "").strip().lower()
     if not clean or "@" not in clean:
         return False
+    ev_clean = str(event_type or "bounced").strip().lower()[:50]
+    if ev_clean not in ("bounced", "complained"):
+        return False
     conn = None
     cur = None
     try:
         conn = get_db()
         cur = conn.cursor()
         _ensure_email_bounce_schema(cur)
+        # Se o usuário já confirmou/resolveu este e-mail anteriormente (ou é o mesmo resend_message_id),
+        # nunca reabre o bloqueio para não incomodar quem já possui os dados cadastrados.
+        cur.execute(
+            "SELECT resolved_at, resend_message_id FROM bounced_emails WHERE email = %s;",
+            (clean,)
+        )
+        existing_b = cur.fetchone()
+        if existing_b:
+            if existing_b.get("resolved_at") is not None:
+                return False
+            if resend_message_id and existing_b.get("resend_message_id") == str(resend_message_id)[:255]:
+                return False
+
         reason_text = str(reason or "Falha de entrega (e-mail rejeitado ou inexistente).").strip()[:500]
         cur.execute("""
             INSERT INTO bounced_emails (email, reason, last_event, resend_message_id, bounce_count, last_bounced_at, resolved_at)
@@ -562,20 +578,8 @@ def _mark_email_bounced(email_addr, reason="", event_type="bounced", resend_mess
                 last_event = EXCLUDED.last_event,
                 resend_message_id = COALESCE(EXCLUDED.resend_message_id, bounced_emails.resend_message_id),
                 bounce_count = bounced_emails.bounce_count + 1,
-                last_bounced_at = CURRENT_TIMESTAMP,
-                resolved_at = NULL;
-        """, (clean, reason_text, str(event_type or "bounced")[:50], str(resend_message_id)[:255] if resend_message_id else None))
-
-        cur.execute("""
-            UPDATE users
-            SET email_bounced = TRUE,
-                email_bounce_reason = %s,
-                email_bounced_at = CURRENT_TIMESTAMP
-            WHERE LOWER(TRIM(COALESCE(email, ''))) = %s
-               OR tech_id IN (
-                   SELECT id FROM technicians WHERE LOWER(TRIM(COALESCE(email, ''))) = %s
-               );
-        """, (reason_text, clean, clean))
+                last_bounced_at = CURRENT_TIMESTAMP;
+        """, (clean, reason_text, ev_clean, str(resend_message_id)[:255] if resend_message_id else None))
         conn.commit()
         return True
     except Exception as ex:
@@ -4395,7 +4399,8 @@ def api_login():
                 "username": user['username'],
                 "role": user['role'],
                 "company": get_user_company(user['id']),
-                "needs_email": True,
+                "needs_email": not bool(user.get('email') and '@' in str(user.get('email'))),
+                "email_bounced": False,
                 "totp_enabled": False if is_totp_exempt else bool(user.get('totp_enabled')),
                 "totp_verified": True if is_totp_exempt else False,
                 "totp_expires_at": int(time.time() + (12 * 3600)) if is_totp_exempt else 0,
@@ -4759,7 +4764,6 @@ def api_reset_password():
 
 
 def get_user_info_dict(user_id):
-    _start_resend_bounce_watchdog()
     try:
         conn = get_db()
         cur = conn.cursor()
@@ -4780,45 +4784,110 @@ def get_user_info_dict(user_id):
             conn.close()
             return None
 
-        # Prefer users record, fallback to technicians record
-        email = (row.get('u_email') or row.get('tech_email') or '').strip()
-        email_bounced = bool(row.get('email_bounced'))
-        email_bounce_reason = row.get('email_bounce_reason')
+        tech_id_val = row.get('tech_id')
+        u_email_raw = (row.get('u_email') or '').strip()
+        u_phone_raw = (row.get('u_phone') or '').strip()
+        u_name_raw = (row.get('u_name') or '').strip()
+        tech_email_raw = (row.get('tech_email') or '').strip()
+        tech_phone_raw = (row.get('tech_phone') or '').strip()
+        tech_name_raw = (row.get('tech_name') or '').strip()
+        company_raw = (row.get('company') or '').strip()
+        reg_claro_raw = row.get('registration_claro')
+        toa_login_raw = row.get('toa_login')
+        uname = (row.get('username') or '').strip().lower()
 
-        if email and not email_bounced:
+        # Se o usuário ainda não tem tech_id vinculado (ou faltam dados em users),
+        # busca automaticamente na tabela technicians por e-mail, nome ou padrão do username (nome.sobrenome)
+        # para herdar e sincronizar os dados já existentes sem pedir confirmação novamente.
+        if not tech_id_val or not (u_email_raw or tech_email_raw) or not (u_phone_raw or tech_phone_raw):
             try:
-                cur.execute(
-                    "SELECT reason FROM bounced_emails WHERE email = %s AND resolved_at IS NULL;",
-                    (email.lower(),)
-                )
-                b_row = cur.fetchone()
-                if b_row:
-                    email_bounced = True
-                    email_bounce_reason = b_row.get('reason') or "Falha na entrega de e-mails importantes."
+                name_candidates = [c for c in (u_name_raw, uname.replace('.', ' ').replace('_', ' ').strip()) if c]
+                cur.execute("""
+                    SELECT id, name, phone, email, company, registration_claro, toa_login
+                    FROM technicians
+                    WHERE (%s <> '' AND LOWER(TRIM(COALESCE(email, ''))) = LOWER(%s))
+                       OR (%s <> '' AND LOWER(TRIM(COALESCE(name, ''))) = LOWER(%s))
+                       OR (%s <> '' AND LOWER(TRIM(COALESCE(toa_login, ''))) = LOWER(%s))
+                    ORDER BY id ASC
+                    LIMIT 1;
+                """, (
+                    u_email_raw, u_email_raw,
+                    name_candidates[0] if name_candidates else '', name_candidates[0] if name_candidates else '',
+                    uname, uname,
+                ))
+                t_match = cur.fetchone()
+                if not t_match and '.' in uname:
+                    parts = [p for p in uname.split('.') if len(p) >= 2]
+                    if len(parts) >= 2:
+                        like_pat = f"{parts[0]}%{parts[-1]}%"
+                        cur.execute("""
+                            SELECT id, name, phone, email, company, registration_claro, toa_login
+                            FROM technicians
+                            WHERE LOWER(TRIM(COALESCE(name, ''))) LIKE %s
+                            ORDER BY id ASC
+                            LIMIT 1;
+                        """, (like_pat,))
+                        t_match = cur.fetchone()
+                if t_match:
+                    tech_id_val = tech_id_val or t_match.get('id')
+                    tech_name_raw = tech_name_raw or (t_match.get('name') or '').strip()
+                    tech_phone_raw = tech_phone_raw or (t_match.get('phone') or '').strip()
+                    tech_email_raw = tech_email_raw or (t_match.get('email') or '').strip()
+                    company_raw = company_raw or (t_match.get('company') or '').strip()
+                    reg_claro_raw = reg_claro_raw or t_match.get('registration_claro')
+                    toa_login_raw = toa_login_raw or t_match.get('toa_login')
+            except Exception:
+                conn.rollback()
+
+        email = (u_email_raw or tech_email_raw).strip()
+        phone = (u_phone_raw or tech_phone_raw).strip()
+        raw_name = (u_name_raw or tech_name_raw).strip()
+        if not raw_name or raw_name.lower() == uname:
+            derived = uname.replace('.', ' ').replace('_', ' ').strip()
+            raw_name = format_person_name(derived) if derived else row['username']
+        name = format_person_name(raw_name or row['username'])
+        company = company_raw or None
+
+        # Persiste silenciosamente em users os dados que já existem em technicians (evita pedir novamente)
+        if (
+            (tech_id_val and not row.get('tech_id'))
+            or (email and not u_email_raw)
+            or (phone and not u_phone_raw)
+            or (name and (not u_name_raw or u_name_raw.lower() == uname))
+            or row.get('email_bounced')
+        ):
+            try:
+                cur.execute("""
+                    UPDATE users
+                    SET tech_id = COALESCE(tech_id, %s),
+                        email = COALESCE(NULLIF(TRIM(email), ''), NULLIF(%s, '')),
+                        phone = COALESCE(NULLIF(TRIM(phone), ''), NULLIF(%s, '')),
+                        name = COALESCE(NULLIF(TRIM(name), ''), NULLIF(%s, '')),
+                        email_bounced = FALSE,
+                        email_bounce_reason = NULL
+                    WHERE id = %s;
+                """, (tech_id_val, email, phone, name, user_id))
+                conn.commit()
             except Exception:
                 conn.rollback()
 
         cur.close()
         conn.close()
-        phone = (row.get('u_phone') or row.get('tech_phone') or '').strip()
-        raw_name = (row.get('u_name') or row.get('tech_name') or '').strip()
-        name = format_person_name(raw_name or row['username'])
-        company = (row.get('company') or '').strip() or None
 
         is_valid_email = bool(email and '@' in email and '.' in email and len(email) >= 5)
         needs_email = not is_valid_email
+        # Se a informação já existe no cadastro, nunca bloqueia nem pede para confirmar novamente
+        email_bounced = False
+        email_bounce_reason = None
 
         missing_fields = []
         if needs_email:
             missing_fields.append("E-mail corporativo / pessoal")
         if not phone:
             missing_fields.append("Telefone de contato / WhatsApp")
-        if not raw_name or raw_name.lower() == row['username'].lower():
+        if not name or (name.lower() == uname and ' ' not in name):
             missing_fields.append("Nome completo")
-        if not company:
-            missing_fields.append("Empresa / Parceira vinculada")
 
-        uname = (row.get('username') or '').strip().lower()
         resolved_perms = resolve_user_permissions(uname, row.get('role'), row.get('permissions'))
 
         totp_enabled = bool(row.get('totp_enabled'))
@@ -4843,14 +4912,14 @@ def get_user_info_dict(user_id):
             "name": name,
             "email": email if is_valid_email else "",
             "phone": phone,
-            "tech_id": row.get('tech_id'),
+            "tech_id": tech_id_val,
             "needs_email": needs_email,
             "email_bounced": email_bounced,
             "email_bounce_reason": email_bounce_reason,
             "profile_complete": len(missing_fields) == 0,
             "missing_fields": missing_fields,
-            "registration_claro": row.get('registration_claro'),
-            "toa_login": row.get('toa_login'),
+            "registration_claro": reg_claro_raw,
+            "toa_login": toa_login_raw,
             "permissions": resolved_perms,
             "is_master": uname == MASTER_COORDINATOR_USERNAME,
             "is_coordenador": is_coordenador_role(uname, row.get('role')),
@@ -4947,12 +5016,6 @@ def api_update_my_profile():
 
     old_email = (user.get('email') or '').strip().lower()
     email_was_empty = not old_email
-    was_bounced = bool(user.get('email_bounced'))
-
-    if was_bounced:
-        cur.close()
-        conn.close()
-        return jsonify({"error": "É necessário validar o código enviado por e-mail para liberar seu acesso."}), 400
 
     hashed_pw = None
     if new_password:
@@ -5000,9 +5063,8 @@ def api_update_my_profile():
             WHERE id = %s;
         """, (email, phone, name, user['tech_id']))
 
-    # Clear bounce flag if email was updated to a new address
-    if email and (email_was_empty or email != old_email):
-        _clear_email_bounce_for_user(cur, user_id=user_id, new_email=email)
+    # Clear bounce flag whenever profile is saved/confirmed
+    _clear_email_bounce_for_user(cur, user_id=user_id, tech_id=user.get('tech_id'), new_email=email or old_email)
 
     conn.commit()
     cur.close()

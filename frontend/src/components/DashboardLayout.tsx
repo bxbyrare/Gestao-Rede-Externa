@@ -90,7 +90,13 @@ export default function DashboardLayout() {
   const navigate = useNavigate();
   const location = useLocation();
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
-  const [dismissBanner, setDismissBanner] = useState(false);
+  const [dismissBanner, setDismissBanner] = useState(() => {
+    try {
+      return localStorage.getItem('claro_dismiss_profile_banner') === '1';
+    } catch {
+      return false;
+    }
+  });
 
   const navRef = useRef<HTMLElement | null>(null);
   const indicatorRef = useRef<HTMLDivElement | null>(null);
@@ -400,9 +406,16 @@ export default function DashboardLayout() {
                 </NavLink>
                 <button
                   type="button"
-                  onClick={() => setDismissBanner(true)}
+                  onClick={() => {
+                    setDismissBanner(true);
+                    try {
+                      localStorage.setItem('claro_dismiss_profile_banner', '1');
+                    } catch {
+                      // ignore storage error
+                    }
+                  }}
                   className="p-1.5 text-neutral-400 hover:text-white transition-colors cursor-pointer"
-                  title="Fechar aviso temporariamente"
+                  title="Não mostrar novamente"
                 >
                   <X className="w-4 h-4" />
                 </button>
