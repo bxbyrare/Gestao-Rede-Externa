@@ -61,19 +61,19 @@ const THEME_OPTIONS: ThemeOption[] = [
   },
   {
     id: 'light',
-    title: 'Claro Suave (Pérola)',
-    badge: 'Anti-Ofuscamento',
+    title: 'Claro Branco (Alto Contraste)',
+    badge: 'Máxima Nitidez',
     badgeClass: 'bg-amber-500/15 text-amber-300 border-amber-500/30',
-    subtitle: 'Cinza-pérola e ardósia fosca sem branco puro (#FFFFFF), eliminando o brilho excessivo.',
-    recommendation: 'Calibrado para operação em campo sob luz solar ou escritórios muito iluminados.',
-    luminance: 'Luminância 86% • 0% Branco Puro',
+    subtitle: 'Fundo branco puro (#FFFFFF) com tipografia preta (#000000) e bordas nítidas para máximo destaque visual.',
+    recommendation: 'Ideal para leitura intensa de tabelas, operação sob luz forte e máxima clareza de texto.',
+    luminance: 'Luminância 100% • Contraste Máximo Preto/Branco',
     icon: Sun,
-    previewBg: '#e3e6eb',
-    previewSurface: '#eceef2',
-    previewRaised: '#f3f4f7',
-    previewText: '#1a1f29',
-    previewMuted: '#4f5767',
-    previewBorder: 'rgba(26,31,41,0.16)',
+    previewBg: '#ffffff',
+    previewSurface: '#ffffff',
+    previewRaised: '#f3f4f6',
+    previewText: '#000000',
+    previewMuted: '#111827',
+    previewBorder: 'rgba(0,0,0,0.22)',
   },
 ];
 
@@ -396,7 +396,7 @@ export default function ProfilePage() {
             </h3>
             <p className="text-xs text-[#a1a1a6] mt-1 max-w-2xl leading-relaxed">
               Escolha a calibração ideal para o seu ambiente de trabalho. O modo{' '}
-              <strong className="text-white">Claro Suave (Pérola)</strong> foi projetado com tons de ardósia e cinza-pérola (sem branco puro <code className="mono">#FFFFFF</code>) para eliminar o ofuscamento e descansar a visão.
+              <strong className="text-white">Claro Branco (Alto Contraste)</strong> utiliza fundo branco puro (<code className="mono">#FFFFFF</code>) e letras pretas (<code className="mono">#000000</code>) para máximo destaque e legibilidade em todas as telas.
             </p>
           </div>
 
@@ -408,7 +408,7 @@ export default function ProfilePage() {
               </span>
             ) : (
               <span className="inline-flex items-center gap-1.5 text-[11px] font-mono px-3 py-1.5 rounded-xl bg-white/[0.03] border border-white/[0.08] text-neutral-400">
-                Renderizando: <strong className="text-white uppercase">{resolvedNow === 'light' ? 'Claro Suave' : 'Obsidian'}</strong>
+                Renderizando: <strong className="text-white uppercase">{resolvedNow === 'light' ? 'Claro Branco' : 'Obsidian'}</strong>
               </span>
             )}
           </div>

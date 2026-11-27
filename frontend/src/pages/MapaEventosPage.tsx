@@ -138,7 +138,7 @@ export default function MapaEventosPage() {
                     style={
                       active
                         ? { background: `${t.color}20`, borderColor: t.color, color: t.color }
-                        : { background: 'transparent', borderColor: 'rgba(255,255,255,0.08)', color: '#94a3b8' }
+                        : { background: 'transparent', borderColor: 'var(--hairline-strong)', color: 'var(--ink-muted)' }
                     }
                   >
                     {t.label}

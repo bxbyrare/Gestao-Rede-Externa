@@ -2,21 +2,31 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Archive,
+  Calendar,
   Check,
   ChevronDown,
+  ChevronUp,
+  ClipboardList,
   Clock,
   Copy,
   Database,
   Download,
   FileSpreadsheet,
   Layers,
+  LayoutGrid,
+  MapPin,
+  MoreHorizontal,
   Pencil,
   Plus,
   RefreshCw,
   Search,
+  SlidersHorizontal,
   Sparkles,
+  Tag,
+  Ticket,
   Upload,
   UserCheck,
+  UserPlus,
   X,
 } from 'lucide-react';
 import { api } from '../api/client';
@@ -97,6 +107,10 @@ interface GrafanaTicket {
   abertura_raw: string;
   abertura_iso: string | null;
   duracao_raw: string;
+  resp_code?: string;
+  tecnico_csv?: string;
+  anatel?: string;
+  prejuizo?: string;
   status_andamento: string;
   responsible_user_id: number | null;
   responsible_name: string;
@@ -320,7 +334,6 @@ export default function GrafanaPage() {
   const exportMenuRef = useRef<HTMLDivElement>(null);
 
   // Per-ticket UI state
-  const [openStatusFor, setOpenStatusFor] = useState<number | null>(null);
   const [addingNoteFor, setAddingNoteFor] = useState<number | null>(null);
   const [newNoteText, setNewNoteText] = useState('');
   const [editingNoteId, setEditingNoteId] = useState<number | null>(null);
@@ -335,6 +348,15 @@ export default function GrafanaPage() {
   const [peopleList, setPeopleList] = useState<PersonOption[]>([]);
   const [respEditingFor, setRespEditingFor] = useState<number | null>(null);
   const [respQuery, setRespQuery] = useState('');
+
+  // Pop-up modal de detalhamento individual do RAL/REC e seleção em lote
+  const [detailTicketId, setDetailTicketId] = useState<number | null>(null);
+  const [selectedTicketIds, setSelectedTicketIds] = useState<number[]>([]);
+  const [showAssociarModal, setShowAssociarModal] = useState(false);
+  const [associarQuery, setAssociarQuery] = useState('');
+  const [associating, setAssociating] = useState(false);
+  const [showFilterBar, setShowFilterBar] = useState(false);
+  const [compactGrid, setCompactGrid] = useState(false);
 
   // Manual base upload modal
   const [showManualUpload, setShowManualUpload] = useState(false);
@@ -351,6 +373,12 @@ export default function GrafanaPage() {
     updated_types: string[];
   } | null>(null);
 
+  const isExcludedBsRec = useCallback((item: { ticket_type?: string; cf_exec_raw?: string }) => {
+    if (item.ticket_type && item.ticket_type !== 'REC') return false;
+    const raw = (item.cf_exec_raw || '').trim().toUpperCase().replace(/[\s/]+$/, '');
+    return raw.endsWith('/BS') || raw === 'BS';
+  }, []);
+
   const fetchDashboard = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
     try {
@@ -358,8 +386,12 @@ export default function GrafanaPage() {
       setTotals(data.totals || {});
       setCfs(data.cfs || []);
       setQualChart(data.qualidade_chart || []);
-      setRalTimeline(data.ral_timeline || []);
-      setNewFeed(data.new_feed || { ral: [], rec: [] });
+      setRalTimeline((data.ral_timeline || []).filter((r: any) => !isExcludedBsRec(r)));
+      const rawFeed = data.new_feed || { ral: [], rec: [] };
+      setNewFeed({
+        ral: rawFeed.ral || [],
+        rec: (rawFeed.rec || []).filter((r: any) => !isExcludedBsRec(r)),
+      });
       setClearedTotal(data.cleared_total || 0);
       if (data.sync) {
         setSyncMeta(data.sync);
@@ -372,20 +404,20 @@ export default function GrafanaPage() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [isExcludedBsRec]);
 
   const fetchTickets = useCallback(async (cf: string, queue: QueueType) => {
     setLoadingTickets(true);
     try {
       const data = await api.get<any>('/api/grafana/tickets', { cf, queue });
-      setTickets(data.tickets || []);
+      setTickets((data.tickets || []).filter((t: any) => !isExcludedBsRec(t)));
       if (data.server_time_brt) setServerTime(data.server_time_brt);
     } catch (err) {
       console.error('Erro ao carregar tickets:', err);
     } finally {
       setLoadingTickets(false);
     }
-  }, []);
+  }, [isExcludedBsRec]);
 
   const fetchPeople = useCallback(async () => {
     try {
@@ -500,14 +532,68 @@ export default function GrafanaPage() {
     setSelectedQueue(queue);
     setSearchTerm('');
     setStatusFilter('');
-    setOpenStatusFor(null);
     setAddingNoteFor(null);
     setRespEditingFor(null);
+    setSelectedTicketIds([]);
+    setDetailTicketId(null);
+    setShowAssociarModal(false);
     fetchTickets(cf, queue);
   }
 
+  function toggleSelectTicket(id: number) {
+    setSelectedTicketIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    );
+  }
+
+  async function handleBulkAssociate(person: PersonOption | null) {
+    const targetIds =
+      selectedTicketIds.length > 0
+        ? selectedTicketIds
+        : filteredTickets.map((t) => t.id);
+    if (targetIds.length === 0) return;
+    setAssociating(true);
+    try {
+      await Promise.all(
+        targetIds.map((tid) =>
+          api.put(`/api/grafana/tickets/${tid}/responsible`, {
+            tech_id: person ? person.tech_id : null,
+            user_id: person ? person.user_id : null,
+          })
+        )
+      );
+      setTickets((prev) =>
+        prev.map((t) =>
+          targetIds.includes(t.id)
+            ? {
+                ...t,
+                responsible_user_id: person ? person.user_id : null,
+                responsible_name: person ? person.name : '',
+              }
+            : t
+        )
+      );
+      setSelectedTicketIds([]);
+      setShowAssociarModal(false);
+      setAssociarQuery('');
+    } catch (err) {
+      console.error('Erro ao associar responsável em lote:', err);
+    } finally {
+      setAssociating(false);
+    }
+  }
+
+  function formatCompactSlaTime(t: GrafanaTicket): string {
+    const mins = Math.abs(t.sla_delta_minutes || 0);
+    const h = Math.floor(mins / 60);
+    const m = mins % 60;
+    if (t.sla_status === 'overdue') {
+      return `+${h}h${String(m).padStart(2, '0')}m`;
+    }
+    return `${h}h ${String(m).padStart(2, '0')}m`;
+  }
+
   async function handleUpdateStatus(ticketId: number, statusVal: string) {
-    setOpenStatusFor(null);
     try {
       await api.put(`/api/grafana/tickets/${ticketId}/status`, { status_andamento: statusVal });
       setTickets((prev) =>
@@ -1436,598 +1522,968 @@ export default function GrafanaPage() {
         </div>
       </div>
 
-      {/* Drill-down Tickets Panel */}
+      {/* Janela Pop-up do CF (idêntica ao layout solicitado) */}
       {selectedCf && (
-        <div className="bg-[#090C13]/95 border border-white/15 rounded-2xl p-5 space-y-4 shadow-2xl">
-          <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-3">
-              <h2 className="text-base sm:text-lg font-bold text-white">
-                {selectedQueue === 'REC'
-                  ? "REC's"
-                  : selectedQueue === 'QUALIDADE'
-                  ? 'RAL de Qualidade'
-                  : "RAL's"}{' '}
-                em tela no CF {selectedCf} - {selectedCfMeta?.label || selectedCf}
-              </h2>
+        <div
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4 overflow-y-auto"
+          onClick={() => setSelectedCf(null)}
+        >
+          <div
+            className="relative w-full max-w-6xl max-h-[92vh] rounded-3xl bg-[#090C13] border border-white/15 shadow-2xl flex flex-col overflow-hidden animate-in"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Top Header: CF Title + Action Buttons (Clipboard, Associar, CSV, Close) */}
+            <div className="px-5 pt-4 pb-3 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-10 h-10 rounded-xl bg-white/[0.05] border border-white/10 flex items-center justify-center text-white shrink-0">
+                  <Ticket className="w-5 h-5" />
+                </div>
+                <div className="min-w-0">
+                  <h2 className="text-base sm:text-lg font-extrabold text-white leading-tight tracking-tight">
+                    CF {selectedCf}
+                  </h2>
+                  <p className="text-xs text-slate-400 truncate">
+                    {selectedCfMeta?.label || selectedCf}
+                  </p>
+                </div>
+              </div>
 
-              <div className="inline-flex rounded-xl bg-white/5 p-0.5 border border-white/10">
-                {(['RAL', 'REC', 'QUALIDADE'] as QueueType[]).map((q) => (
+              <div className="flex items-center gap-2 shrink-0">
+                {/* Green Clipboard Copy All Button */}
+                <button
+                  type="button"
+                  onClick={handleCopyAllArea}
+                  disabled={filteredTickets.length === 0}
+                  title="Copiar todos os tickets desta fila"
+                  className="w-9 h-9 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-300 flex items-center justify-center transition disabled:opacity-40 cursor-pointer"
+                >
+                  {copiedId === 'batch' ? (
+                    <Check className="w-4 h-4 text-emerald-400" />
+                  ) : (
+                    <ClipboardList className="w-4 h-4" />
+                  )}
+                </button>
+
+                {/* Associar Button */}
+                <div className="relative">
                   <button
-                    key={q}
-                    onClick={() => handleSelectQueue(selectedCf, q)}
-                    className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition ${
-                      selectedQueue === q
-                        ? 'bg-[#e20613] text-white'
-                        : 'text-slate-400 hover:text-white'
-                    }`}
+                    type="button"
+                    onClick={() => {
+                      setShowAssociarModal((v) => !v);
+                      setAssociarQuery('');
+                    }}
+                    disabled={filteredTickets.length === 0}
+                    className="h-9 px-3.5 rounded-xl bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/30 text-indigo-300 text-xs font-bold inline-flex items-center gap-1.5 transition disabled:opacity-40 cursor-pointer"
                   >
-                    {q === 'QUALIDADE' ? 'RAL Qualidade' : q}
+                    <UserPlus className="w-3.5 h-3.5" />
+                    <span>
+                      Associar
+                      {selectedTicketIds.length > 0 ? ` (${selectedTicketIds.length})` : ''}
+                    </span>
                   </button>
-                ))}
+
+                  {showAssociarModal && (
+                    <div className="absolute right-0 mt-2 w-72 rounded-2xl bg-[#10141d] border border-white/20 shadow-2xl p-3 z-50 space-y-2">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[11px] font-bold uppercase tracking-wider text-slate-300">
+                          {selectedTicketIds.length > 0
+                            ? `Associar ${selectedTicketIds.length} ticket(s)`
+                            : `Associar todos (${filteredTickets.length})`}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setShowAssociarModal(false)}
+                          className="p-1 rounded-lg hover:bg-white/10 text-slate-400"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                      <input
+                        type="text"
+                        autoFocus
+                        value={associarQuery}
+                        onChange={(e) => setAssociarQuery(e.target.value)}
+                        placeholder="Buscar técnico / responsável..."
+                        className="w-full px-2.5 py-1.5 rounded-xl bg-[#090C13] border border-white/15 text-xs text-white focus:outline-none focus:border-indigo-400"
+                      />
+                      <div className="max-h-44 overflow-y-auto divide-y divide-white/5 rounded-xl border border-white/10">
+                        <button
+                          type="button"
+                          disabled={associating}
+                          onClick={() => handleBulkAssociate(null)}
+                          className="w-full text-left px-3 py-2 text-xs text-red-300 hover:bg-white/10 transition"
+                        >
+                          Remover responsável atribuído
+                        </button>
+                        {peopleList
+                          .filter((p) => {
+                            const q = associarQuery.trim().toLowerCase();
+                            if (!q) return true;
+                            return (
+                              p.name.toLowerCase().includes(q) ||
+                              p.username.toLowerCase().includes(q)
+                            );
+                          })
+                          .slice(0, 12)
+                          .map((p) => (
+                            <button
+                              key={p.key}
+                              type="button"
+                              disabled={associating}
+                              onClick={() => handleBulkAssociate(p)}
+                              className="w-full text-left px-3 py-2 text-xs text-slate-200 hover:bg-white/10 flex items-center justify-between gap-2 transition"
+                            >
+                              <span className="truncate font-semibold">{p.name}</span>
+                              <span className="text-[10px] text-slate-400 shrink-0">
+                                {p.role || p.company}
+                              </span>
+                            </button>
+                          ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* CSV Export Button */}
+                <button
+                  type="button"
+                  onClick={() => handleExportCsv('filtered')}
+                  className="h-9 px-3.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.1] border border-white/15 text-white text-xs font-bold inline-flex items-center gap-1 transition cursor-pointer"
+                >
+                  <span>CSV</span>
+                  <Download className="w-3.5 h-3.5" />
+                </button>
+
+                {/* Close Button */}
+                <button
+                  type="button"
+                  onClick={() => setSelectedCf(null)}
+                  className="w-9 h-9 rounded-full bg-white/[0.05] hover:bg-white/[0.12] border border-white/10 text-slate-300 hover:text-white flex items-center justify-center transition cursor-pointer"
+                  title="Fechar janela"
+                >
+                  <X className="w-4 h-4" />
+                </button>
               </div>
             </div>
 
-            <div className="flex items-center gap-2">
-              <button
-                onClick={handleCopyAllArea}
-                disabled={filteredTickets.length === 0}
-                className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-300 transition disabled:opacity-40"
-              >
-                {copiedId === 'batch' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                {copiedId === 'batch' ? 'COPIADO!' : 'COPIAR ATIVIDADES'}
-              </button>
-              <button
-                onClick={() => setSelectedCf(null)}
-                className="p-2 rounded-xl bg-white/5 hover:bg-white/10 text-slate-400 hover:text-white transition"
-                title="Fechar painel"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-          </div>
-
-          {/* Search & Sort Bar */}
-          <div className="flex flex-col lg:flex-row lg:items-center gap-3">
-            <div className="relative flex-1">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
-                placeholder="Filtrar tickets por número, designação, cliente ou responsável..."
-                className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-[#0d111a] border border-white/10 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-[#e20613]"
-              />
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <select
-                value={statusFilter}
-                onChange={(e) => setStatusFilter(e.target.value)}
-                className="px-3 py-2 rounded-xl bg-[#0d111a] border border-white/10 text-xs text-slate-200 focus:outline-none focus:border-[#e20613]"
-              >
-                <option value="">Todos os status</option>
-                {ALL_STATUSES.map((st) => (
-                  <option key={st} value={st}>
-                    {st}
-                  </option>
-                ))}
-              </select>
-
-              <span className="text-xs text-slate-500 ml-1">Ordenar:</span>
+            {/* Queue Tabs with Red Active Underline: RAL (n) | REC (n) | RAL Qualidade (n) */}
+            <div className="px-5 border-b border-white/10 flex items-center gap-6">
               {(
                 [
-                  { id: 'classification', label: 'CLASSIFICAÇÃO' },
-                  { id: 'abertura', label: 'ABERTURA' },
-                  { id: 'cliente', label: 'CLIENTE' },
-                ] as const
-              ).map((opt) => (
-                <button
-                  key={opt.id}
-                  onClick={() => {
-                    if (sortField === opt.id) setSortAsc((v) => !v);
-                    else {
-                      setSortField(opt.id);
-                      setSortAsc(true);
-                    }
-                  }}
-                  className={`px-3 py-1.5 rounded-full text-[11px] font-semibold border transition ${
-                    sortField === opt.id
-                      ? 'bg-white/15 border-white/30 text-white'
-                      : 'bg-white/[0.03] border-white/10 text-slate-400 hover:text-white'
-                  }`}
-                >
-                  {opt.label} {sortField === opt.id ? (sortAsc ? '↑' : '↓') : ''}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* Tickets Grid */}
-          {loadingTickets ? (
-            <div className="py-10 text-center text-sm text-slate-400">Carregando atividades...</div>
-          ) : filteredTickets.length === 0 ? (
-            <div className="py-10 text-center text-sm text-slate-500">
-              Nenhuma atividade encontrada neste filtro.
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-              {filteredTickets.map((t) => {
-                const stStyle = STATUS_STYLES[t.status_andamento] || STATUS_STYLES['Sem classificação'];
-                const filteredPeople = filteredPeopleOptions;
-
+                  { id: 'RAL' as QueueType, label: 'RAL', count: selectedCfMeta?.ral ?? 0 },
+                  { id: 'REC' as QueueType, label: 'REC', count: selectedCfMeta?.rec ?? 0 },
+                  {
+                    id: 'QUALIDADE' as QueueType,
+                    label: 'RAL Qualidade',
+                    count: selectedCfMeta?.qualidade ?? 0,
+                  },
+                ]
+              ).map((tab) => {
+                const active = selectedQueue === tab.id;
                 return (
-                  <div
-                    key={t.id}
-                    className="relative bg-[#0d111a] border border-white/10 rounded-2xl p-4 flex flex-col justify-between gap-3"
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => handleSelectQueue(selectedCf, tab.id)}
+                    className={`py-2.5 text-xs font-bold border-b-2 transition cursor-pointer ${
+                      active
+                        ? 'border-[#e20613] text-[#e20613]'
+                        : 'border-transparent text-slate-400 hover:text-white'
+                    }`}
                   >
-                    <div className="space-y-2.5">
-                      {/* Card Top */}
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="flex items-center gap-2 min-w-0">
-                          <span className={`w-3 h-3 rounded-full shrink-0 ${stStyle.dot}`} />
-                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 shrink-0">
-                            {t.cf}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => copyQuickText(`num-${t.id}`, t.ticket_number)}
-                            title={`Copiar número ${t.ticket_type}: ${t.ticket_number}`}
-                            className="group/copy inline-flex items-center gap-1.5 text-sm font-bold text-white hover:text-sky-300 transition truncate select-text cursor-pointer"
-                          >
-                            <span className="truncate">{t.ticket_number}</span>
-                            {copiedId === `num-${t.id}` ? (
-                              <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-emerald-400 shrink-0">
-                                <Check className="w-3 h-3" /> Copiado
-                              </span>
-                            ) : (
-                              <Copy className="w-3 h-3 text-slate-400 group-hover/copy:text-sky-300 shrink-0 transition" />
-                            )}
-                          </button>
-                          {t.is_new && (
-                            <span className="px-1.5 py-0.5 rounded bg-[#e20613] text-white text-[9px] font-bold uppercase shrink-0">
-                              Novo
-                            </span>
-                          )}
-                        </div>
-
-                        <span
-                          className={`shrink-0 px-2.5 py-1 rounded-xl text-[11px] font-bold text-center leading-tight ${
-                            t.sla_status === 'overdue'
-                              ? 'bg-[#e20613]/15 text-red-300 border border-[#e20613]/35'
-                              : 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
-                          }`}
-                        >
-                          {t.sla_label}
-                        </span>
-                      </div>
-
-                      {/* Designation & Metadata */}
-                      <div>
-                        <div className="flex items-start justify-between gap-2 group/desig">
-                          <div className="text-sm font-mono font-semibold text-slate-100 break-all select-text">
-                            {t.designation || '-'}
-                          </div>
-                          {t.designation && t.designation !== '-' && (
-                            <button
-                              type="button"
-                              onClick={() => copyQuickText(`desig-${t.id}`, t.designation)}
-                              title="Copiar trecho / designação"
-                              className="shrink-0 mt-0.5 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-white/[0.04] hover:bg-white/[0.1] border border-white/10 text-[10px] font-semibold text-slate-300 hover:text-white transition cursor-pointer"
-                            >
-                              {copiedId === `desig-${t.id}` ? (
-                                <>
-                                  <Check className="w-3 h-3 text-emerald-400" />
-                                  <span className="text-emerald-400">Copiado</span>
-                                </>
-                              ) : (
-                                <>
-                                  <Copy className="w-3 h-3" />
-                                  <span>Trecho</span>
-                                </>
-                              )}
-                            </button>
-                          )}
-                        </div>
-                        <div className="flex items-center justify-between text-xs text-slate-400 mt-1 gap-2">
-                          <span>{t.abertura_raw || '-'}</span>
-                          <span className="font-semibold text-slate-300 truncate">
-                            {t.ticket_type === 'REC' ? t.cliente || '-' : t.tipo_ral || '-'}
-                          </span>
-                        </div>
-                      </div>
-
-                      {/* Status Badge */}
-                      <div className="flex items-center justify-between gap-2">
-                        <span
-                          className={`inline-flex items-center px-2.5 py-0.5 rounded-lg text-[11px] font-bold border ${stStyle.bg} ${stStyle.text} ${stStyle.border}`}
-                        >
-                          {t.status_andamento}
-                        </span>
-                      </div>
-
-                      {/* Responsible Autocomplete */}
-                      <div className="relative">
-                        {respEditingFor === t.id ? (
-                          <div className="space-y-1">
-                            <div className="flex items-center gap-1.5">
-                              <input
-                                type="text"
-                                autoFocus
-                                value={respQuery}
-                                onChange={(e) => setRespQuery(e.target.value)}
-                                placeholder="Digite o nome do responsável..."
-                                className="flex-1 px-2.5 py-1.5 rounded-lg bg-[#090C13] border border-[#3b82f6] text-xs text-white focus:outline-none"
-                              />
-                              <button
-                                onClick={() => {
-                                  setRespEditingFor(null);
-                                  setRespQuery('');
-                                }}
-                                className="p-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-slate-400"
-                              >
-                                <X className="w-3.5 h-3.5" />
-                              </button>
-                            </div>
-                            <div className="absolute left-0 right-0 mt-1 max-h-40 overflow-y-auto rounded-xl bg-[#10141d] border border-white/15 shadow-2xl z-40 divide-y divide-white/5">
-                              {t.responsible_name && (
-                                <button
-                                  onClick={() => handleSetResponsible(t.id, null)}
-                                  className="w-full text-left px-3 py-1.5 text-xs text-red-300 hover:bg-white/10"
-                                >
-                                  Remover responsável
-                                </button>
-                              )}
-                              {filteredPeople.length === 0 ? (
-                                <div className="px-3 py-2 text-xs text-slate-500">
-                                  Nenhuma pessoa encontrada.
-                                </div>
-                              ) : (
-                                filteredPeople.map((p) => (
-                                  <button
-                                    key={p.key}
-                                    onClick={() => handleSetResponsible(t.id, p)}
-                                    className="w-full text-left px-3 py-1.5 text-xs text-slate-200 hover:bg-white/10 flex items-center justify-between gap-2"
-                                  >
-                                    <span className="truncate">{p.name}</span>
-                                    <span className="text-[10px] text-slate-400 shrink-0">
-                                      {[p.company, p.role].filter(Boolean).join(' · ')}
-                                    </span>
-                                  </button>
-                                ))
-                              )}
-                            </div>
-                          </div>
-                        ) : (
-                          <button
-                            onClick={() => {
-                              setRespEditingFor(t.id);
-                              setRespQuery('');
-                            }}
-                            className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-white/[0.03] hover:bg-white/[0.07] border border-white/10 text-xs text-slate-300 transition"
-                          >
-                            <span className="inline-flex items-center gap-1.5 truncate">
-                              <UserCheck className="w-3.5 h-3.5 text-[#3b82f6] shrink-0" />
-                              {t.responsible_name || 'Atribuir responsável...'}
-                            </span>
-                            <Pencil className="w-3 h-3 text-slate-500 shrink-0" />
-                          </button>
-                        )}
-                      </div>
-
-                      {/* DIST (Distância), REF (Referência) & Endereço da Falha Boxes */}
-                      <div className="rounded-xl bg-white/[0.02] border border-white/10 p-2.5 space-y-2">
-                        <div className="flex items-center justify-between">
-                          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                            Histórico · Distância, Referência & Endereço
-                          </span>
-                          {savedDistRefId === t.id ? (
-                            <span className="text-[10px] font-semibold text-emerald-400 inline-flex items-center gap-1">
-                              <Check className="w-3 h-3" /> Salvo no histórico
-                            </span>
-                          ) : (() => {
-                            const d = distRefDrafts[t.id];
-                            const dirty =
-                              d &&
-                              (d.distancia.trim() !== (t.distancia || '') ||
-                                d.referencia.trim() !== (t.referencia || '') ||
-                                d.endereco.trim() !== (t.endereco || ''));
-                            return dirty ? (
-                              <button
-                                type="button"
-                                onClick={() => handleSaveDistRef(t)}
-                                className="px-2 py-0.5 rounded bg-[#3b82f6] hover:bg-blue-500 text-white text-[10px] font-bold transition"
-                              >
-                                Salvar
-                              </button>
-                            ) : null;
-                          })()}
-                        </div>
-                        <div className="grid grid-cols-2 gap-2">
-                          <div>
-                            <label className="block text-[10px] font-bold uppercase tracking-wider text-amber-300/90 mb-1">
-                              DIST (Distância)
-                            </label>
-                            <input
-                              type="text"
-                              value={
-                                distRefDrafts[t.id] !== undefined
-                                  ? distRefDrafts[t.id].distancia
-                                  : t.distancia || ''
-                              }
-                              onChange={(e) => {
-                                const val = e.target.value;
-                                setDistRefDrafts((prev) => ({
-                                  ...prev,
-                                  [t.id]: {
-                                    distancia: val,
-                                    referencia:
-                                      prev[t.id] !== undefined
-                                        ? prev[t.id].referencia
-                                        : t.referencia || '',
-                                    endereco:
-                                      prev[t.id] !== undefined
-                                        ? prev[t.id].endereco
-                                        : t.endereco || '',
-                                  },
-                                }));
-                              }}
-                              onBlur={() => handleSaveDistRef(t)}
-                              onKeyDown={(e) => {
-                                if (e.key === 'Enter') {
-                                  e.preventDefault();
-                                  handleSaveDistRef(t);
-                                }
-                              }}
-                              placeholder="Ex: 1.450m / 2,3 km"
-                              className="w-full px-2.5 py-1.5 rounded-lg bg-[#090C13] border border-white/10 focus:border-amber-400/60 text-xs text-white placeholder-slate-500 focus:outline-none font-mono"
-                            />
-                          </div>
-                          <div>
-                            <label className="block text-[10px] font-bold uppercase tracking-wider text-sky-300/90 mb-1">
-                              REF (Referência)
-                            </label>
-                            <input
-                              type="text"
-                              value={
-                                distRefDrafts[t.id] !== undefined
-                                  ? distRefDrafts[t.id].referencia
-                                  : t.referencia || ''
-                              }
-                              onChange={(e) => {
-                                const val = e.target.value;
-                                setDistRefDrafts((prev) => ({
-                                  ...prev,
-                                  [t.id]: {
-                                    distancia:
-                                      prev[t.id] !== undefined
-                                        ? prev[t.id].distancia
-                                        : t.distancia || '',
-                                    referencia: val,
-                                    endereco:
-                                      prev[t.id] !== undefined
-                                        ? prev[t.id].endereco
-                                        : t.endereco || '',
-                                  },
-                                }));
-                              }}
-                              onBlur={() => handleSaveDistRef(t)}
-                              onKeyDown={(e) => {
-                                if (e.key === 'Enter') {
-                                  e.preventDefault();
-                                  handleSaveDistRef(t);
-                                }
-                              }}
-                              placeholder="Ex: Próx. CEO-12 / Rua X"
-                              className="w-full px-2.5 py-1.5 rounded-lg bg-[#090C13] border border-white/10 focus:border-sky-400/60 text-xs text-white placeholder-slate-500 focus:outline-none"
-                            />
-                          </div>
-                        </div>
-
-                        {/* Endereço da Falha (abaixo da Distância) */}
-                        <div>
-                          <label className="block text-[10px] font-bold uppercase tracking-wider text-emerald-300/90 mb-1">
-                            Endereço da Falha
-                          </label>
-                          <input
-                            type="text"
-                            value={
-                              distRefDrafts[t.id] !== undefined
-                                ? distRefDrafts[t.id].endereco
-                                : t.endereco || ''
-                            }
-                            onChange={(e) => {
-                              const val = e.target.value;
-                              setDistRefDrafts((prev) => ({
-                                ...prev,
-                                [t.id]: {
-                                  distancia:
-                                    prev[t.id] !== undefined
-                                      ? prev[t.id].distancia
-                                      : t.distancia || '',
-                                  referencia:
-                                    prev[t.id] !== undefined
-                                      ? prev[t.id].referencia
-                                      : t.referencia || '',
-                                  endereco: val,
-                                },
-                              }));
-                            }}
-                            onBlur={() => handleSaveDistRef(t)}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter') {
-                                e.preventDefault();
-                                handleSaveDistRef(t);
-                              }
-                            }}
-                            placeholder="Inserir endereço completo da falha (Rua, Nº, Bairro)..."
-                            className="w-full px-2.5 py-1.5 rounded-lg bg-[#090C13] border border-white/10 focus:border-emerald-400/60 text-xs text-white placeholder-slate-500 focus:outline-none"
-                          />
-                        </div>
-                      </div>
-
-                      {/* Notes List */}
-                      <div className="space-y-1.5">
-                        {t.notes.map((n) => (
-                          <div
-                            key={n.id}
-                            className="rounded-xl bg-[#090C13] border-l-2 border-[#3b82f6] border border-white/10 px-3 py-2"
-                          >
-                            {editingNoteId === n.id ? (
-                              <div className="space-y-1.5">
-                                <textarea
-                                  rows={2}
-                                  value={editNoteText}
-                                  onChange={(e) => setEditNoteText(e.target.value)}
-                                  className="w-full px-2 py-1.5 rounded-lg bg-[#0d111a] border border-white/15 text-xs text-white focus:outline-none"
-                                />
-                                <div className="flex justify-end gap-1.5">
-                                  <button
-                                    onClick={() => setEditingNoteId(null)}
-                                    className="px-2 py-1 rounded text-[11px] text-slate-400 hover:text-white"
-                                  >
-                                    Cancelar
-                                  </button>
-                                  <button
-                                    onClick={() => handleSaveEditNote(t.id, n.id)}
-                                    className="px-2.5 py-1 rounded bg-[#3b82f6] text-white text-[11px] font-semibold"
-                                  >
-                                    Salvar
-                                  </button>
-                                </div>
-                              </div>
-                            ) : (
-                              <div className="flex items-start justify-between gap-2">
-                                <div className="min-w-0">
-                                  <p className="text-xs text-slate-200 whitespace-pre-wrap break-words">
-                                    {n.content}
-                                  </p>
-                                  <p className="text-[10px] text-slate-500 mt-1">
-                                    {n.author_name} · {n.created_at}
-                                  </p>
-                                </div>
-                                <div className="flex items-center gap-1 shrink-0">
-                                  <button
-                                    onClick={() => {
-                                      setEditingNoteId(n.id);
-                                      setEditNoteText(n.content);
-                                    }}
-                                    className="p-1 rounded hover:bg-white/10 text-slate-400 hover:text-white"
-                                    title="Editar nota"
-                                  >
-                                    <Pencil className="w-3 h-3" />
-                                  </button>
-                                  <button
-                                    onClick={() => handleDeleteNote(t.id, n.id)}
-                                    className="p-1 rounded hover:bg-red-500/20 text-slate-400 hover:text-red-300"
-                                    title="Apagar nota"
-                                  >
-                                    <X className="w-3.5 h-3.5" />
-                                  </button>
-                                </div>
-                              </div>
-                            )}
-                          </div>
-                        ))}
-
-                        {addingNoteFor === t.id ? (
-                          <div className="space-y-1.5 pt-1">
-                            <textarea
-                              rows={2}
-                              autoFocus
-                              value={newNoteText}
-                              onChange={(e) => setNewNoteText(e.target.value)}
-                              placeholder="Escreva a nota de tratativa..."
-                              className="w-full px-2.5 py-1.5 rounded-xl bg-[#090C13] border border-[#3b82f6] text-xs text-white focus:outline-none"
-                            />
-                            <div className="flex justify-end gap-1.5">
-                              <button
-                                onClick={() => {
-                                  setAddingNoteFor(null);
-                                  setNewNoteText('');
-                                }}
-                                className="px-2.5 py-1 rounded-lg text-[11px] text-slate-400 hover:text-white"
-                              >
-                                Cancelar
-                              </button>
-                              <button
-                                onClick={() => handleAddNote(t.id)}
-                                className="px-3 py-1 rounded-lg bg-[#3b82f6] text-white text-[11px] font-semibold"
-                              >
-                                Salvar Nota
-                              </button>
-                            </div>
-                          </div>
-                        ) : (
-                          <button
-                            onClick={() => {
-                              setAddingNoteFor(t.id);
-                              setNewNoteText('');
-                            }}
-                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/[0.04] hover:bg-white/10 border border-white/10 text-[11px] font-medium text-slate-300 transition"
-                          >
-                            <Pencil className="w-3 h-3 text-[#3b82f6]" />
-                            <Plus className="w-3 h-3" />
-                            Nota
-                          </button>
-                        )}
-                      </div>
-                    </div>
-
-                    {/* Card Footer Actions */}
-                    <div className="flex items-center justify-between pt-2 border-t border-white/10 relative">
-                      <button
-                        onClick={() => copyText(`ticket-${t.id}`, formatSingleWhatsapp(t))}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/30 text-emerald-300 text-xs font-semibold transition"
-                      >
-                        {copiedId === `ticket-${t.id}` ? (
-                          <Check className="w-3.5 h-3.5" />
-                        ) : (
-                          <Copy className="w-3.5 h-3.5" />
-                        )}
-                        {copiedId === `ticket-${t.id}` ? 'COPIADO' : 'COPIAR'}
-                      </button>
-
-                      <div className="relative">
-                        <button
-                          onClick={() =>
-                            setOpenStatusFor((curr) => (curr === t.id ? null : t.id))
-                          }
-                          className="px-3 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-bold text-slate-300 transition"
-                          title="Classificar andamento do ticket"
-                        >
-                          ··· Status
-                        </button>
-
-                        {openStatusFor === t.id && (
-                          <div className="absolute right-0 bottom-10 w-56 rounded-2xl bg-[#10141d] border border-white/20 shadow-2xl p-2 z-50 space-y-1">
-                            <div className="px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                              Classificar Ticket
-                            </div>
-                            {ALL_STATUSES.map((st) => {
-                              const style = STATUS_STYLES[st] || STATUS_STYLES['Sem classificação'];
-                              const active = t.status_andamento === st;
-                              return (
-                                <button
-                                  key={st}
-                                  onClick={() => handleUpdateStatus(t.id, st)}
-                                  className={`w-full px-3 py-1.5 rounded-lg text-[11px] font-bold uppercase tracking-wide flex items-center justify-between transition hover:brightness-110 ${style.bg} ${style.text}`}
-                                >
-                                  <span>{st}</span>
-                                  {active && <Check className="w-3.5 h-3.5" />}
-                                </button>
-                              );
-                            })}
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  </div>
+                    {tab.label} ({tab.count})
+                  </button>
                 );
               })}
             </div>
-          )}
+
+            {/* Search Input + Filter & Grid Buttons */}
+            <div className="px-5 py-3 border-b border-white/10 space-y-2.5">
+              <div className="flex items-center gap-2.5">
+                <div className="relative flex-1">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={searchTerm}
+                    onChange={(e) => setSearchTerm(e.target.value)}
+                    placeholder="Filtrar tickets..."
+                    className="w-full h-10 pl-10 pr-4 rounded-xl bg-[#0d111a] border border-white/15 text-xs sm:text-sm text-white placeholder-slate-400 focus:outline-none focus:border-[#e20613]"
+                  />
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setShowFilterBar((v) => !v)}
+                  className={`w-10 h-10 rounded-xl border flex items-center justify-center transition cursor-pointer shrink-0 ${
+                    showFilterBar || statusFilter
+                      ? 'bg-[#e20613]/15 border-[#e20613]/40 text-red-300'
+                      : 'bg-white/[0.04] hover:bg-white/[0.1] border-white/15 text-slate-300'
+                  }`}
+                  title="Filtros de status e ordenação"
+                >
+                  <SlidersHorizontal className="w-4 h-4" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setCompactGrid((v) => !v)}
+                  className={`w-10 h-10 rounded-xl border flex items-center justify-center transition cursor-pointer shrink-0 ${
+                    compactGrid
+                      ? 'bg-indigo-500/15 border-indigo-500/40 text-indigo-300'
+                      : 'bg-white/[0.04] hover:bg-white/[0.1] border-white/15 text-slate-300'
+                  }`}
+                  title="Alternar disposição dos cards"
+                >
+                  <LayoutGrid className="w-4 h-4" />
+                </button>
+              </div>
+
+              {showFilterBar && (
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <select
+                      value={statusFilter}
+                      onChange={(e) => setStatusFilter(e.target.value)}
+                      className="px-3 py-1.5 rounded-xl bg-[#0d111a] border border-white/15 text-xs text-slate-200 focus:outline-none"
+                    >
+                      <option value="">Todos os status</option>
+                      {ALL_STATUSES.map((st) => (
+                        <option key={st} value={st}>
+                          {st}
+                        </option>
+                      ))}
+                    </select>
+                    {selectedTicketIds.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setSelectedTicketIds([])}
+                        className="text-xs text-slate-400 hover:text-white underline cursor-pointer"
+                      >
+                        Limpar seleção ({selectedTicketIds.length})
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[11px] text-slate-400 mr-1">Ordenar:</span>
+                    {(
+                      [
+                        { id: 'abertura', label: 'Abertura' },
+                        { id: 'classification', label: 'Status' },
+                        { id: 'cliente', label: 'Tipo / Cliente' },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => {
+                          if (sortField === opt.id) setSortAsc((v) => !v);
+                          else {
+                            setSortField(opt.id);
+                            setSortAsc(true);
+                          }
+                        }}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition cursor-pointer ${
+                          sortField === opt.id
+                            ? 'bg-white/15 border-white/30 text-white'
+                            : 'bg-white/[0.03] border-white/10 text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        {opt.label} {sortField === opt.id ? (sortAsc ? '↑' : '↓') : ''}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Tickets Grid Area */}
+            <div className="flex-1 overflow-y-auto p-5">
+              {loadingTickets ? (
+                <div className="py-16 text-center text-sm text-slate-400">
+                  Carregando tickets de CF {selectedCf}...
+                </div>
+              ) : filteredTickets.length === 0 ? (
+                <div className="py-16 text-center text-sm text-slate-400">
+                  Nenhum ticket encontrado neste filtro.
+                </div>
+              ) : (
+                <div
+                  className={`grid grid-cols-1 ${
+                    compactGrid ? 'md:grid-cols-2' : 'md:grid-cols-2 xl:grid-cols-3'
+                  } gap-3.5`}
+                >
+                  {filteredTickets.map((t) => {
+                    const isSelected = selectedTicketIds.includes(t.id);
+                    const hasExtraInfo =
+                      Boolean(t.responsible_name) ||
+                      Boolean(t.distancia) ||
+                      Boolean(t.referencia) ||
+                      Boolean(t.endereco) ||
+                      (t.notes && t.notes.length > 0) ||
+                      (t.status_andamento && t.status_andamento !== 'Sem classificação');
+                    const stStyle =
+                      STATUS_STYLES[t.status_andamento] || STATUS_STYLES['Sem classificação'];
+
+                    return (
+                      <div
+                        key={t.id}
+                        onClick={() => setDetailTicketId(t.id)}
+                        className={`group rounded-2xl p-4 bg-[#0d111a] border transition-all flex flex-col justify-between gap-3 cursor-pointer ${
+                          isSelected
+                            ? 'border-indigo-500 ring-1 ring-indigo-500/40'
+                            : 'border-white/15 hover:border-white/30 shadow-sm'
+                        }`}
+                      >
+                        <div className="space-y-2.5">
+                          {/* Top Row: Circle Selector + CF Pill + Ticket Number + SLA Badge */}
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  toggleSelectTicket(t.id);
+                                }}
+                                className={`w-5 h-5 rounded-full border-2 flex items-center justify-center shrink-0 transition cursor-pointer ${
+                                  isSelected
+                                    ? 'bg-indigo-500 border-indigo-500 text-white'
+                                    : 'border-slate-400/50 bg-white/[0.04] hover:border-indigo-400'
+                                }`}
+                                title="Selecionar ticket para associação"
+                              >
+                                {isSelected && <Check className="w-3 h-3" />}
+                              </button>
+
+                              <span className="px-2 py-0.5 rounded-md text-[10px] font-extrabold uppercase bg-indigo-500/15 text-indigo-300 border border-indigo-500/25 shrink-0">
+                                {t.cf}
+                              </span>
+
+                              <span
+                                className="text-[15px] font-extrabold text-white tracking-tight truncate select-text"
+                                title={t.ticket_number}
+                              >
+                                {t.ticket_number}
+                              </span>
+                            </div>
+
+                            {/* SLA Badge (identical to screenshot) */}
+                            {t.sla_status === 'overdue' ? (
+                              <div className="shrink-0 px-2.5 py-1 rounded-xl bg-red-500/15 border border-red-500/30 text-red-400 flex items-center gap-1.5">
+                                <Clock className="w-3.5 h-3.5 shrink-0" />
+                                <div className="text-right leading-none">
+                                  <div className="text-[9px] font-extrabold uppercase tracking-wide">
+                                    SLA PERDIDO
+                                  </div>
+                                  <div className="text-[10px] font-bold font-mono mt-0.5">
+                                    {formatCompactSlaTime(t)}
+                                  </div>
+                                </div>
+                              </div>
+                            ) : (
+                              <div className="shrink-0 px-2.5 py-1 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-300 flex items-center gap-1.5 text-[11px] font-extrabold font-mono">
+                                <Clock className="w-3.5 h-3.5 shrink-0" />
+                                <span>{formatCompactSlaTime(t)}</span>
+                              </div>
+                            )}
+                          </div>
+
+                          {/* Middle Row 1: Calendar Date + Tag Tipo RAL / Cliente */}
+                          <div className="flex items-center gap-3 text-[11px] font-semibold text-slate-400 flex-wrap">
+                            <span className="inline-flex items-center gap-1 font-mono">
+                              <Calendar className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                              {t.abertura_raw || '-'}
+                            </span>
+                            <span className="inline-flex items-center gap-1 uppercase truncate max-w-[180px]">
+                              <Tag className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                              <span className="truncate">
+                                {t.ticket_type === 'REC'
+                                  ? t.cliente || 'REC'
+                                  : t.tipo_ral || 'RAL'}
+                              </span>
+                            </span>
+                          </div>
+
+                          {/* Middle Row 2: Green Dot + Monospace Designation */}
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
+                            <span
+                              className="text-xs font-mono font-bold text-slate-200 truncate select-text"
+                              title={t.designation || '-'}
+                            >
+                              {t.designation || '-'}
+                            </span>
+                          </div>
+
+                          {/* Compact Preview Badges when operator has added info/details */}
+                          {hasExtraInfo && (
+                            <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                              {t.status_andamento && t.status_andamento !== 'Sem classificação' && (
+                                <span
+                                  className={`px-2 py-0.5 rounded-md text-[10px] font-bold border ${stStyle.bg} ${stStyle.text} ${stStyle.border}`}
+                                >
+                                  {t.status_andamento}
+                                </span>
+                              )}
+                              {t.responsible_name && (
+                                <span className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-blue-500/15 text-blue-300 border border-blue-500/30 truncate max-w-[150px]">
+                                  👷 {t.responsible_name}
+                                </span>
+                              )}
+                              {t.distancia && (
+                                <span className="px-2 py-0.5 rounded-md text-[10px] font-mono font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                                  DIST: {t.distancia}
+                                </span>
+                              )}
+                              {t.notes && t.notes.length > 0 && (
+                                <span className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-white/10 text-slate-200 border border-white/15">
+                                  📝 {t.notes.length} {t.notes.length === 1 ? 'nota' : 'notas'}
+                                </span>
+                              )}
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Bottom Action Row: [+] on left, [...] and [Copiar] on right */}
+                        <div
+                          className="flex items-center justify-between pt-2 border-t border-white/10"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDetailTicketId(t.id);
+                              setAddingNoteFor(t.id);
+                            }}
+                            className="w-8 h-8 rounded-full bg-white/[0.04] hover:bg-white/[0.12] border border-white/15 flex items-center justify-center text-slate-300 hover:text-white transition cursor-pointer"
+                            title="Adicionar informações e detalhar este RAL/REC"
+                          >
+                            <Plus className="w-4 h-4" />
+                          </button>
+
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setDetailTicketId(t.id)}
+                              className="px-3 h-8 rounded-full bg-white/[0.04] hover:bg-white/[0.12] border border-white/15 flex items-center justify-center text-slate-300 hover:text-white transition cursor-pointer"
+                              title="Abrir janela de detalhamento completo do RAL/REC"
+                            >
+                              <MoreHorizontal className="w-4 h-4" />
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => copyText(`ticket-${t.id}`, formatSingleWhatsapp(t))}
+                              className="px-3.5 h-8 rounded-full bg-[#15803d] hover:bg-[#166534] text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-sm transition cursor-pointer"
+                              title="Copiar resumo formatado do ticket"
+                            >
+                              {copiedId === `ticket-${t.id}` ? (
+                                <>
+                                  <Check className="w-3.5 h-3.5" />
+                                  <span>Copiado</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Copy className="w-3.5 h-3.5" />
+                                  <span>Copiar</span>
+                                </>
+                              )}
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Bottom Summary Bar: ^ N tickets encontrados */}
+            <div className="py-2.5 px-5 border-t border-white/10 bg-white/[0.02] flex items-center justify-center gap-1.5 text-xs font-semibold text-slate-400">
+              <ChevronUp className="w-3.5 h-3.5" />
+              <span>
+                {filteredTickets.length}{' '}
+                {filteredTickets.length === 1 ? 'ticket encontrado' : 'tickets encontrados'}
+              </span>
+            </div>
+          </div>
         </div>
       )}
+
+      {/* Janela Pop-up de Detalhamento Individual do RAL / REC */}
+      {(() => {
+        const detailTicket =
+          detailTicketId !== null ? tickets.find((x) => x.id === detailTicketId) || null : null;
+        if (!detailTicket) return null;
+        const stStyle =
+          STATUS_STYLES[detailTicket.status_andamento] || STATUS_STYLES['Sem classificação'];
+        const draft = distRefDrafts[detailTicket.id];
+        const curDist = draft !== undefined ? draft.distancia : detailTicket.distancia || '';
+        const curRef = draft !== undefined ? draft.referencia : detailTicket.referencia || '';
+        const curEnd = draft !== undefined ? draft.endereco : detailTicket.endereco || '';
+
+        return (
+          <div
+            className="fixed inset-0 z-[60] bg-black/80 backdrop-blur-md flex items-center justify-center p-2 sm:p-4 overflow-y-auto"
+            onClick={() => setDetailTicketId(null)}
+          >
+            <div
+              className="relative w-full max-w-3xl max-h-[92vh] rounded-3xl bg-[#090C13] border border-white/20 shadow-2xl flex flex-col overflow-hidden animate-in"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {/* Header do Pop-up de Detalhamento */}
+              <div className="px-6 py-4 border-b border-white/10 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <span className="px-2.5 py-1 rounded-lg text-xs font-extrabold uppercase bg-indigo-500/20 text-indigo-300 border border-indigo-500/30">
+                    {detailTicket.cf}
+                  </span>
+                  <div>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <h3 className="text-lg font-extrabold text-white tracking-tight">
+                        {detailTicket.ticket_number}
+                      </h3>
+                      <span
+                        className={`px-2.5 py-0.5 rounded-lg text-[11px] font-bold border ${
+                          detailTicket.sla_status === 'overdue'
+                            ? 'bg-red-500/15 text-red-300 border-red-500/30'
+                            : 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                        }`}
+                      >
+                        {detailTicket.sla_label}
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-400">
+                      Detalhamento operacional e histórico da falha · {detailTicket.cf_label}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      copyText(`detail-copy-${detailTicket.id}`, formatSingleWhatsapp(detailTicket))
+                    }
+                    className="px-3.5 h-9 rounded-full bg-[#15803d] hover:bg-[#166534] text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-sm transition cursor-pointer"
+                  >
+                    {copiedId === `detail-copy-${detailTicket.id}` ? (
+                      <>
+                        <Check className="w-3.5 h-3.5" />
+                        <span>Copiado!</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>Copiar Resumo</span>
+                      </>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setDetailTicketId(null)}
+                    className="w-9 h-9 rounded-full bg-white/[0.05] hover:bg-white/[0.12] border border-white/10 text-slate-300 hover:text-white flex items-center justify-center transition cursor-pointer"
+                    title="Fechar detalhamento"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+
+              {/* Corpo do Detalhamento */}
+              <div className="flex-1 overflow-y-auto p-6 space-y-5">
+                {/* 1. Dados Técnicos do RAL / REC */}
+                <div className="rounded-2xl bg-white/[0.03] border border-white/10 p-4 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                      Dados Técnicos do Ticket
+                    </span>
+                    {detailTicket.designation && detailTicket.designation !== '-' && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          copyQuickText(`detail-desig-${detailTicket.id}`, detailTicket.designation)
+                        }
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] border border-white/10 text-[11px] font-semibold text-slate-200 transition cursor-pointer"
+                      >
+                        {copiedId === `detail-desig-${detailTicket.id}` ? (
+                          <>
+                            <Check className="w-3 h-3 text-emerald-400" />
+                            <span className="text-emerald-400">Trecho Copiado</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3 h-3" />
+                            <span>Copiar Trecho</span>
+                          </>
+                        )}
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="p-3 rounded-xl bg-[#0d111a] border border-white/10 flex items-center gap-2.5">
+                    <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 shrink-0" />
+                    <span className="text-sm font-mono font-bold text-white break-all select-text">
+                      {detailTicket.designation || '-'}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+                    <div className="p-2.5 rounded-xl bg-[#0d111a] border border-white/10">
+                      <span className="text-[10px] font-bold uppercase text-slate-400 block">
+                        Abertura
+                      </span>
+                      <span className="font-mono font-semibold text-white mt-0.5 block">
+                        {detailTicket.abertura_raw || '-'}
+                      </span>
+                    </div>
+
+                    <div className="p-2.5 rounded-xl bg-[#0d111a] border border-white/10">
+                      <span className="text-[10px] font-bold uppercase text-slate-400 block">
+                        {detailTicket.ticket_type === 'REC' ? 'Cliente' : 'Tipo RAL'}
+                      </span>
+                      <span className="font-semibold text-white mt-0.5 block truncate">
+                        {detailTicket.ticket_type === 'REC'
+                          ? detailTicket.cliente || '-'
+                          : detailTicket.tipo_ral || '-'}
+                      </span>
+                    </div>
+
+                    <div className="p-2.5 rounded-xl bg-[#0d111a] border border-white/10">
+                      <span className="text-[10px] font-bold uppercase text-slate-400 block">
+                        CF Exec.
+                      </span>
+                      <span className="font-mono font-semibold text-white mt-0.5 block truncate">
+                        {detailTicket.cf_exec_raw || detailTicket.cf}
+                      </span>
+                    </div>
+
+                    <div className="p-2.5 rounded-xl bg-[#0d111a] border border-white/10">
+                      <span className="text-[10px] font-bold uppercase text-slate-400 block">
+                        Anormalidade / Duração
+                      </span>
+                      <span className="font-semibold text-white mt-0.5 block truncate">
+                        {[detailTicket.anorm, detailTicket.duracao_raw].filter(Boolean).join(' · ') ||
+                          '-'}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                {/* 2. Classificação de Status & Técnico Responsável */}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {/* Status de Andamento */}
+                  <div className="rounded-2xl bg-white/[0.03] border border-white/10 p-4 space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                        Status de Andamento
+                      </span>
+                      <span
+                        className={`px-2.5 py-0.5 rounded-lg text-[11px] font-bold border ${stStyle.bg} ${stStyle.text} ${stStyle.border}`}
+                      >
+                        {detailTicket.status_andamento}
+                      </span>
+                    </div>
+                    <select
+                      value={detailTicket.status_andamento}
+                      onChange={(e) => handleUpdateStatus(detailTicket.id, e.target.value)}
+                      className="w-full h-10 px-3 rounded-xl bg-[#0d111a] border border-white/15 text-xs font-bold text-white focus:outline-none focus:border-[#e20613]"
+                    >
+                      {ALL_STATUSES.map((st) => (
+                        <option key={st} value={st}>
+                          {st}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {/* Responsável / Técnico Acionado */}
+                  <div className="rounded-2xl bg-white/[0.03] border border-white/10 p-4 space-y-2.5 relative">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                        Responsável / Técnico Acionado
+                      </span>
+                      {detailTicket.responsible_name && (
+                        <button
+                          type="button"
+                          onClick={() => handleSetResponsible(detailTicket.id, null)}
+                          className="text-[11px] font-semibold text-red-400 hover:underline cursor-pointer"
+                        >
+                          Remover
+                        </button>
+                      )}
+                    </div>
+
+                    {respEditingFor === detailTicket.id ? (
+                      <div className="space-y-1.5">
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            type="text"
+                            autoFocus
+                            value={respQuery}
+                            onChange={(e) => setRespQuery(e.target.value)}
+                            placeholder="Buscar nome do técnico..."
+                            className="flex-1 h-10 px-3 rounded-xl bg-[#0d111a] border border-[#3b82f6] text-xs text-white focus:outline-none"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setRespEditingFor(null);
+                              setRespQuery('');
+                            }}
+                            className="h-10 px-2.5 rounded-xl bg-white/5 hover:bg-white/10 text-slate-400"
+                          >
+                            <X className="w-4 h-4" />
+                          </button>
+                        </div>
+                        <div className="max-h-40 overflow-y-auto rounded-xl bg-[#10141d] border border-white/15 divide-y divide-white/5">
+                          {filteredPeopleOptions.length === 0 ? (
+                            <div className="px-3 py-2 text-xs text-slate-400">
+                              Nenhuma pessoa encontrada.
+                            </div>
+                          ) : (
+                            filteredPeopleOptions.map((p) => (
+                              <button
+                                key={p.key}
+                                type="button"
+                                onClick={() => handleSetResponsible(detailTicket.id, p)}
+                                className="w-full text-left px-3 py-2 text-xs text-slate-200 hover:bg-white/10 flex items-center justify-between gap-2"
+                              >
+                                <span className="truncate font-semibold">{p.name}</span>
+                                <span className="text-[10px] text-slate-400 shrink-0">
+                                  {[p.company, p.role].filter(Boolean).join(' · ')}
+                                </span>
+                              </button>
+                            ))
+                          )}
+                        </div>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRespEditingFor(detailTicket.id);
+                          setRespQuery('');
+                        }}
+                        className="w-full h-10 px-3 rounded-xl bg-[#0d111a] hover:bg-white/[0.06] border border-white/15 text-xs text-white flex items-center justify-between transition cursor-pointer"
+                      >
+                        <span className="inline-flex items-center gap-2 truncate font-semibold">
+                          <UserCheck className="w-4 h-4 text-[#3b82f6] shrink-0" />
+                          {detailTicket.responsible_name || 'Clique para atribuir responsável...'}
+                        </span>
+                        <Pencil className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* 3. Informações de Campo: DIST, REF e Endereço da Falha */}
+                <div className="rounded-2xl bg-white/[0.03] border border-white/10 p-4 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
+                      <MapPin className="w-3.5 h-3.5 text-red-400" />
+                      Localização & Detalhamento da Falha (DIST / REF / Endereço)
+                    </span>
+                    {savedDistRefId === detailTicket.id ? (
+                      <span className="text-xs font-bold text-emerald-400 inline-flex items-center gap-1">
+                        <Check className="w-3.5 h-3.5" /> Informações salvas!
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => handleSaveDistRef(detailTicket)}
+                        className="px-3 py-1 rounded-lg bg-[#e20613] hover:bg-[#c20511] text-white text-xs font-bold transition cursor-pointer"
+                      >
+                        Salvar Informações
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase tracking-wider text-amber-300 mb-1">
+                        DIST (Distância do Ponto)
+                      </label>
+                      <input
+                        type="text"
+                        value={curDist}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setDistRefDrafts((prev) => ({
+                            ...prev,
+                            [detailTicket.id]: {
+                              distancia: val,
+                              referencia: curRef,
+                              endereco: curEnd,
+                            },
+                          }));
+                        }}
+                        onBlur={() => handleSaveDistRef(detailTicket)}
+                        placeholder="Ex: 1.450m / 2,3 km"
+                        className="w-full h-10 px-3 rounded-xl bg-[#0d111a] border border-white/15 text-xs text-white font-mono focus:outline-none focus:border-amber-400"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase tracking-wider text-sky-300 mb-1">
+                        REF (Ponto de Referência)
+                      </label>
+                      <input
+                        type="text"
+                        value={curRef}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setDistRefDrafts((prev) => ({
+                            ...prev,
+                            [detailTicket.id]: {
+                              distancia: curDist,
+                              referencia: val,
+                              endereco: curEnd,
+                            },
+                          }));
+                        }}
+                        onBlur={() => handleSaveDistRef(detailTicket)}
+                        placeholder="Ex: Próx. CEO-12 / Subida da Serra"
+                        className="w-full h-10 px-3 rounded-xl bg-[#0d111a] border border-white/15 text-xs text-white focus:outline-none focus:border-sky-400"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase tracking-wider text-emerald-300 mb-1">
+                      Endereço Completo da Falha
+                    </label>
+                    <input
+                      type="text"
+                      value={curEnd}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setDistRefDrafts((prev) => ({
+                          ...prev,
+                          [detailTicket.id]: {
+                            distancia: curDist,
+                            referencia: curRef,
+                            endereco: val,
+                          },
+                        }));
+                      }}
+                      onBlur={() => handleSaveDistRef(detailTicket)}
+                      placeholder="Informe Rua, Número, Bairro / Município da ocorrência..."
+                      className="w-full h-10 px-3 rounded-xl bg-[#0d111a] border border-white/15 text-xs text-white focus:outline-none focus:border-emerald-400"
+                    />
+                  </div>
+                </div>
+
+                {/* 4. Notas e Observações de Tratativa */}
+                <div className="rounded-2xl bg-white/[0.03] border border-white/10 p-4 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                      Notas & Atualizações ({detailTicket.notes.length})
+                    </span>
+                  </div>
+
+                  {/* Nova Nota */}
+                  <div className="space-y-2">
+                    <textarea
+                      rows={2}
+                      value={addingNoteFor === detailTicket.id ? newNoteText : newNoteText}
+                      onFocus={() => setAddingNoteFor(detailTicket.id)}
+                      onChange={(e) => {
+                        setAddingNoteFor(detailTicket.id);
+                        setNewNoteText(e.target.value);
+                      }}
+                      placeholder="Adicione informações sobre o RAL/REC (causa, equipe no local, previsão, medições OTDR)..."
+                      className="w-full px-3 py-2 rounded-xl bg-[#0d111a] border border-white/15 text-xs text-white focus:outline-none focus:border-[#3b82f6]"
+                    />
+                    <div className="flex justify-end">
+                      <button
+                        type="button"
+                        onClick={() => handleAddNote(detailTicket.id)}
+                        disabled={!newNoteText.trim()}
+                        className="px-4 py-1.5 rounded-xl bg-[#3b82f6] hover:bg-blue-500 disabled:opacity-40 text-white text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>Adicionar Nota</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Lista de Notas Registradas */}
+                  {detailTicket.notes.length > 0 && (
+                    <div className="space-y-2 pt-2 border-t border-white/10">
+                      {detailTicket.notes.map((n) => (
+                        <div
+                          key={n.id}
+                          className="rounded-xl bg-[#0d111a] border-l-2 border-[#3b82f6] border border-white/10 px-3.5 py-2.5"
+                        >
+                          {editingNoteId === n.id ? (
+                            <div className="space-y-2">
+                              <textarea
+                                rows={2}
+                                value={editNoteText}
+                                onChange={(e) => setEditNoteText(e.target.value)}
+                                className="w-full px-2.5 py-1.5 rounded-lg bg-[#090C13] border border-white/15 text-xs text-white focus:outline-none"
+                              />
+                              <div className="flex justify-end gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingNoteId(null)}
+                                  className="px-2.5 py-1 rounded text-xs text-slate-400 hover:text-white"
+                                >
+                                  Cancelar
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleSaveEditNote(detailTicket.id, n.id)}
+                                  className="px-3 py-1 rounded bg-[#3b82f6] text-white text-xs font-semibold"
+                                >
+                                  Salvar
+                                </button>
+                              </div>
+                            </div>
+                          ) : (
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="min-w-0">
+                                <p className="text-xs text-slate-200 whitespace-pre-wrap break-words">
+                                  {n.content}
+                                </p>
+                                <p className="text-[10px] text-slate-400 mt-1 font-mono">
+                                  {n.author_name} · {n.created_at}
+                                </p>
+                              </div>
+                              <div className="flex items-center gap-1 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingNoteId(n.id);
+                                    setEditNoteText(n.content);
+                                  }}
+                                  className="p-1.5 rounded-lg hover:bg-white/10 text-slate-400 hover:text-white transition"
+                                  title="Editar nota"
+                                >
+                                  <Pencil className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteNote(detailTicket.id, n.id)}
+                                  className="p-1.5 rounded-lg hover:bg-red-500/20 text-slate-400 hover:text-red-300 transition"
+                                  title="Excluir nota"
+                                >
+                                  <X className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Bottom Chart: Distribuição por Área (RAL / REC / RAL de Qualidade) */}
       <div className="bg-[#090C13]/95 border border-white/10 rounded-2xl p-6 shadow-xl">

@@ -62,34 +62,34 @@ html[data-theme="dim"] {
 }
 
 html[data-theme="light"] {
-  /* Nada de #ffffff como fundo: o branco puro era a origem do ofuscamento */
-  --canvas: #e3e6eb;
-  --surface-sunken: #e6e9ee;
-  --surface: #eceef2;
-  --surface-raised: #f3f4f7;
-  --surface-glass: rgb(236 238 242 / 0.82);
-  --ink: #1a1f29;
-  --ink-rgb: 26 31 41;
-  --ink-2: #2a303b;
-  --ink-muted: #4f5767;
-  --ink-faint: #646c7c;
-  --hairline: rgb(26 31 41 / 0.11);
-  --hairline-strong: rgb(26 31 41 / 0.2);
-  --bezel-from: rgb(255 255 255 / 0.7);
-  --bezel-to: rgb(26 31 41 / 0.06);
-  --shadow-card: 0 1px 0 rgb(255 255 255 / 0.65) inset, 0 1px 2px rgb(26 31 41 / 0.06), 0 12px 32px -16px rgb(26 31 41 / 0.18);
-  --shadow-pop: 0 30px 70px -24px rgb(26 31 41 / 0.32);
-  --spotlight: rgb(255 255 255 / 0.55);
-  --nav-active: rgb(26 31 41 / 0.07);
-  --input-bg: rgb(255 255 255 / 0.55);
-  --color-bg: #e3e6eb;
-  --color-surface: #eceef2;
-  --color-surface-2: #f3f4f7;
-  --color-border: rgb(26 31 41 / 0.11);
-  --color-border-strong: rgb(26 31 41 / 0.2);
-  --color-text: #1a1f29;
-  --color-text-muted: #4f5767;
-  --color-text-faint: #646c7c;
+  /* Tema Branco de Alto Contraste: fundo branco puro (#ffffff) e letras pretas (#000000) */
+  --canvas: #ffffff;
+  --surface-sunken: #f8f9fb;
+  --surface: #ffffff;
+  --surface-raised: #f3f4f6;
+  --surface-glass: rgb(255 255 255 / 0.96);
+  --ink: #000000;
+  --ink-rgb: 0 0 0;
+  --ink-2: #000000;
+  --ink-muted: #111827;
+  --ink-faint: #1f2937;
+  --hairline: rgb(0 0 0 / 0.16);
+  --hairline-strong: rgb(0 0 0 / 0.28);
+  --bezel-from: rgb(0 0 0 / 0.18);
+  --bezel-to: rgb(0 0 0 / 0.08);
+  --shadow-card: 0 1px 3px rgb(0 0 0 / 0.08), 0 8px 24px -6px rgb(0 0 0 / 0.10);
+  --shadow-pop: 0 24px 60px -15px rgb(0 0 0 / 0.22);
+  --spotlight: rgb(0 0 0 / 0.03);
+  --nav-active: rgb(0 0 0 / 0.08);
+  --input-bg: #ffffff;
+  --color-bg: #ffffff;
+  --color-surface: #ffffff;
+  --color-surface-2: #f3f4f6;
+  --color-border: rgb(0 0 0 / 0.16);
+  --color-border-strong: rgb(0 0 0 / 0.28);
+  --color-text: #000000;
+  --color-text-muted: #111827;
+  --color-text-faint: #1f2937;
   --color-primary: #d42820;
   color-scheme: light;
 }
@@ -111,27 +111,27 @@ html[data-theme] body {
   color: var(--ink);
 }
 
-html[data-theme="light"] ::-webkit-scrollbar-thumb { background: rgb(26 31 41 / 0.18); }
-html[data-theme="light"] ::-webkit-scrollbar-thumb:hover { background: rgb(26 31 41 / 0.3); }
+html[data-theme="light"] ::-webkit-scrollbar-thumb { background: rgb(0 0 0 / 0.24); }
+html[data-theme="light"] ::-webkit-scrollbar-thumb:hover { background: rgb(0 0 0 / 0.42); }
 html[data-theme="light"] select,
 html[data-theme="light"] input,
 html[data-theme="light"] textarea { color-scheme: light; }
 
-/* Campos de formulário: legíveis em qualquer tema, inclusive dentro de modais (portais) */
+/* Campos de formulário: fundo branco puro e letras pretas com bordas nítidas */
 html[data-theme="light"] input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]),
 html[data-theme="light"] select,
 html[data-theme="light"] textarea {
-  background-color: var(--input-bg) !important;
-  color: var(--ink) !important;
-  border-color: var(--hairline-strong) !important;
+  background-color: #ffffff !important;
+  color: #000000 !important;
+  border-color: rgb(0 0 0 / 0.28) !important;
 }
 html[data-theme="light"] input::placeholder,
-html[data-theme="light"] textarea::placeholder { color: #8a91a0 !important; }
+html[data-theme="light"] textarea::placeholder { color: #4b5563 !important; }
 html[data-theme="light"] input:focus,
 html[data-theme="light"] select:focus,
 html[data-theme="light"] textarea:focus {
-  border-color: rgb(26 31 41 / 0.42) !important;
-  box-shadow: 0 0 0 3px rgb(26 31 41 / 0.08) !important;
+  border-color: #000000 !important;
+  box-shadow: 0 0 0 3px rgb(0 0 0 / 0.12) !important;
 }
 html[data-theme="dim"] input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]),
 html[data-theme="dim"] select,
@@ -139,21 +139,37 @@ html[data-theme="dim"] textarea {
   background-color: var(--input-bg) !important;
 }
 
-/* Sombras pesadas pensadas para o preto viram sombras suaves no tema claro */
+/* Sombras pesadas pensadas para o preto viram sombras nítidas no tema branco */
 html[data-theme="light"] [class*="shadow-[0_"],
 html[data-theme="light"] .shadow-2xl,
 html[data-theme="light"] .shadow-xl {
   box-shadow: var(--shadow-card) !important;
 }
 
-/* Botão "estúdio" branco → no claro vira grafite sólido (mesma hierarquia, sem brilho) */
+/* Cards e containers no tema branco: fundo branco puro com borda preta sutil de alto destaque */
+html[data-theme="light"] .ds-card {
+  background: #ffffff !important;
+  border-color: rgb(0 0 0 / 0.18) !important;
+}
+html[data-theme="light"] .ds-card:hover {
+  border-color: rgb(0 0 0 / 0.32) !important;
+}
+html[data-theme="light"] table th {
+  color: #000000 !important;
+  font-weight: 700 !important;
+}
+html[data-theme="light"] table td {
+  color: #000000 !important;
+}
+
+/* Botão "estúdio" branco → no claro vira preto sólido com texto branco para máximo destaque */
 html[data-theme="light"] [class~="bg-white"][class~="text-black"] {
-  background-color: var(--ink) !important;
+  background-color: #000000 !important;
   color: #ffffff !important;
 }
 html[data-theme="light"] [class~="bg-white"][class~="text-black"] * { color: inherit !important; }
 
-html[data-theme="light"] select option { background: var(--surface-raised); color: var(--ink); }
+html[data-theme="light"] select option { background: #ffffff; color: #000000; }
 
 /* ---------- Superfícies ---------- */
 .glass {

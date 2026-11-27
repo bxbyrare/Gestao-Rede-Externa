@@ -1504,6 +1504,7 @@ os.makedirs(os.path.join(UPLOAD_FOLDER, 'auditorias'), exist_ok=True)
 os.makedirs(os.path.join(UPLOAD_FOLDER, 'aceitacoes'), exist_ok=True)
 os.makedirs(os.path.join(UPLOAD_FOLDER, 'documentos_pessoas'), exist_ok=True)
 os.makedirs(os.path.join(UPLOAD_FOLDER, 'workspace_anexos'), exist_ok=True)
+os.makedirs(os.path.join(UPLOAD_FOLDER, 'preventivas'), exist_ok=True)
 
 # Leak-proof PostgreSQL connection manager with connection reuse & ultra-fast failover
 _CACHED_DB_IP = '38.18.229.30'
@@ -3129,6 +3130,31 @@ def init_db():
             except Exception:
                 conn.rollback()
 
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS preventivas (
+                id SERIAL PRIMARY KEY,
+                route_id INT REFERENCES routes(id) ON DELETE SET NULL,
+                route_name VARCHAR(200) NOT NULL,
+                inspection_date DATE NOT NULL,
+                technician_id INT REFERENCES technicians(id) ON DELETE SET NULL,
+                technician_name VARCHAR(180) DEFAULT '',
+                distance_km NUMERIC(10, 3) DEFAULT 0,
+                kmz_filename VARCHAR(255) DEFAULT '',
+                kmz_stored_path TEXT DEFAULT '',
+                paths_json JSONB DEFAULT '[]'::jsonb,
+                points_json JSONB DEFAULT '[]'::jsonb,
+                notes TEXT DEFAULT '',
+                created_by_id INT REFERENCES users(id) ON DELETE SET NULL,
+                created_by_name VARCHAR(150) DEFAULT '',
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            );
+        """)
+        try:
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_preventivas_date ON preventivas(inspection_date DESC, id DESC);")
+        except Exception:
+            conn.rollback()
+
         cur.execute("SELECT COUNT(*) AS count FROM users;")
         if cur.fetchone()['count'] == 0:
             seed_username = os.environ.get('ADMIN_SEED_USERNAME')
@@ -3337,6 +3363,7 @@ ALL_PERMISSIONS = [
     'notificacoes.create', 'notificacoes.delete',
     'gerenciamento.create', 'gerenciamento.edit', 'gerenciamento.delete',
     'pos_eventos.create', 'pos_eventos.edit', 'pos_eventos.delete',
+    'preventiva.create', 'preventiva.edit', 'preventiva.delete',
     'ral_qualidade.create', 'ral_qualidade.edit', 'ral_qualidade.delete',
     'grafana.create', 'grafana.edit', 'grafana.delete',
 ]
@@ -3415,8 +3442,8 @@ def user_has_permission(perm_key):
         return False
     if auth['is_master']:
         return True
-    # Operações de campo: pós-evento, RAL de qualidade e edição do Grafana liberadas para todos os usuários autenticados do portal
-    if perm_key in ('pos_eventos.create', 'ral_qualidade.create', 'grafana.create', 'grafana.edit', 'grafana.delete'):
+    # Operações de campo: pós-evento, preventiva, RAL de qualidade e edição do Grafana liberadas para todos os usuários autenticados do portal
+    if perm_key in ('pos_eventos.create', 'preventiva.create', 'preventiva.edit', 'preventiva.delete', 'ral_qualidade.create', 'grafana.create', 'grafana.edit', 'grafana.delete'):
         return True
     return perm_key in auth['permissions']
 
@@ -3570,6 +3597,14 @@ def _resolve_required_permission(path, method):
         return 'pos_eventos.edit'
     if p.startswith('/api/pos-eventos/') and method == 'DELETE':
         return 'pos_eventos.delete'
+
+    # Preventivas (Vistorias Preventivas com KMZ)
+    if p in ('/api/preventivas', '/api/preventivas/', '/api/preventivas/parse-kmz') and method == 'POST':
+        return 'preventiva.create'
+    if p.startswith('/api/preventivas/') and method in ('PUT', 'POST'):
+        return 'preventiva.edit'
+    if p.startswith('/api/preventivas/') and method == 'DELETE':
+        return 'preventiva.delete'
 
     # RAL de Qualidade
     if p in ('/api/ral-qualidade', '/api/ral-qualidade/', '/api/ral-qualidade/import') and method == 'POST':
@@ -15470,6 +15505,627 @@ def api_pos_eventos_export():
         return jsonify({"error": "Erro ao exportar tarefas pós evento."}), 500
 
 
+# ==============================================================================
+# PREVENTIVA - VISTORIAS PREVENTIVAS DE ROTA COM PLOTAGEM KMZ
+# ==============================================================================
+
+def _haversine_km(lat1, lon1, lat2, lon2):
+    r_earth = 6371.0088
+    phi1 = math.radians(lat1)
+    phi2 = math.radians(lat2)
+    dphi = math.radians(lat2 - lat1)
+    dlambda = math.radians(lon2 - lon1)
+    a = math.sin(dphi / 2.0) ** 2 + math.cos(phi1) * math.cos(phi2) * (math.sin(dlambda / 2.0) ** 2)
+    return 2.0 * r_earth * math.atan2(math.sqrt(a), math.sqrt(max(0.0, 1.0 - a)))
+
+
+def _calculate_paths_distance_km(paths):
+    total = 0.0
+    for poly in (paths or []):
+        if not isinstance(poly, list) or len(poly) < 2:
+            continue
+        for i in range(1, len(poly)):
+            p1, p2 = poly[i - 1], poly[i]
+            if isinstance(p1, (list, tuple)) and isinstance(p2, (list, tuple)) and len(p1) >= 2 and len(p2) >= 2:
+                try:
+                    total += _haversine_km(float(p1[0]), float(p1[1]), float(p2[0]), float(p2[1]))
+                except (ValueError, TypeError):
+                    continue
+    return round(total, 3)
+
+
+def _parse_kml_coord_block(text):
+    coords = []
+    for token in (text or "").replace("\n", " ").replace("\r", " ").replace("\t", " ").split():
+        parts = token.strip().split(",")
+        if len(parts) >= 2:
+            try:
+                lng = float(parts[0])
+                lat = float(parts[1])
+                if -90.0 <= lat <= 90.0 and -180.0 <= lng <= 180.0:
+                    coords.append([round(lat, 6), round(lng, 6)])
+            except ValueError:
+                continue
+    return coords
+
+
+def _parse_preventiva_kmz_bytes(raw_bytes, filename=""):
+    """Extrai polilinhas [[lat, lng], ...], pontos e extensão total em km de um arquivo .kmz ou .kml."""
+    import zipfile
+    import xml.etree.ElementTree as ET
+
+    if not raw_bytes:
+        raise ValueError("O arquivo KMZ/KML enviado está vazio.")
+
+    kml_documents = []
+    if raw_bytes[:4] == b"PK\x03\x04" or (filename or "").lower().endswith(".kmz"):
+        try:
+            with zipfile.ZipFile(io.BytesIO(raw_bytes)) as zf:
+                for info in zf.infolist():
+                    if info.filename.lower().endswith(".kml") and not info.is_dir():
+                        kml_documents.append(zf.read(info.filename))
+        except zipfile.BadZipFile:
+            kml_documents.append(raw_bytes)
+    else:
+        kml_documents.append(raw_bytes)
+
+    if not kml_documents:
+        raise ValueError("Nenhum documento KML foi encontrado dentro do arquivo KMZ.")
+
+    paths = []
+    points = []
+
+    def _local_tag(tag_str):
+        return tag_str.split("}", 1)[-1].lower() if "}" in tag_str else tag_str.lower()
+
+    for kml_raw in kml_documents:
+        xml_text = None
+        for enc in ("utf-8-sig", "utf-8", "latin-1"):
+            try:
+                xml_text = kml_raw.decode(enc)
+                break
+            except UnicodeDecodeError:
+                continue
+        if xml_text is None:
+            xml_text = kml_raw.decode("utf-8", errors="ignore")
+
+        try:
+            root = ET.fromstring(xml_text)
+        except ET.ParseError as pe:
+            raise ValueError(f"Estrutura XML/KML inválida: {pe}")
+
+        for elem in root.iter():
+            ltag = _local_tag(elem.tag)
+            if ltag in ("linestring", "linearring"):
+                for child in elem.iter():
+                    if _local_tag(child.tag) == "coordinates" and child.text:
+                        pts = _parse_kml_coord_block(child.text)
+                        if len(pts) >= 2:
+                            paths.append(pts)
+            elif ltag == "track":
+                track_pts = []
+                for child in elem:
+                    if _local_tag(child.tag) == "coord" and child.text:
+                        parts = child.text.strip().split()
+                        if len(parts) >= 2:
+                            try:
+                                lng = float(parts[0])
+                                lat = float(parts[1])
+                                if -90.0 <= lat <= 90.0 and -180.0 <= lng <= 180.0:
+                                    track_pts.append([round(lat, 6), round(lng, 6)])
+                            except ValueError:
+                                continue
+                if len(track_pts) >= 2:
+                    paths.append(track_pts)
+            elif ltag == "placemark":
+                pm_name = ""
+                for ch in elem:
+                    if _local_tag(ch.tag) == "name" and ch.text:
+                        pm_name = ch.text.strip()[:120]
+                        break
+                for ch in elem.iter():
+                    if _local_tag(ch.tag) == "point":
+                        for cnode in ch.iter():
+                            if _local_tag(cnode.tag) == "coordinates" and cnode.text:
+                                pts = _parse_kml_coord_block(cnode.text)
+                                if pts:
+                                    points.append({"lat": pts[0][0], "lng": pts[0][1], "name": pm_name})
+
+    # Caso o KMZ possua apenas pontos sequenciais e nenhuma LineString, conecta os pontos em uma linha
+    if not paths and len(points) >= 2:
+        paths.append([[pt["lat"], pt["lng"]] for pt in points])
+
+    distance_km = _calculate_paths_distance_km(paths)
+    return {
+        "paths": paths,
+        "points": points[:300],
+        "distance_km": distance_km,
+    }
+
+
+def format_preventiva_row(r):
+    insp_date = r.get("inspection_date")
+    if hasattr(insp_date, "strftime"):
+        d_iso = insp_date.strftime("%Y-%m-%d")
+        d_fmt = insp_date.strftime("%d/%m/%Y")
+        month_key = insp_date.strftime("%Y-%m")
+        month_label = f"{PT_MONTHS_MAP.get(insp_date.month, '')}/{insp_date.strftime('%y')}"
+    elif isinstance(insp_date, str) and len(insp_date) >= 10:
+        d_iso = insp_date[:10]
+        parts = d_iso.split("-")
+        if len(parts) == 3:
+            y, m, d = parts
+            d_fmt = f"{d}/{m}/{y}"
+            month_key = f"{y}-{m}"
+            m_int = int(m) if m.isdigit() else 1
+            month_label = f"{PT_MONTHS_MAP.get(m_int, '')}/{y[-2:]}"
+        else:
+            d_fmt = d_iso
+            month_key = ""
+            month_label = ""
+    else:
+        d_iso = ""
+        d_fmt = ""
+        month_key = ""
+        month_label = ""
+
+    paths_val = r.get("paths_json")
+    if isinstance(paths_val, str):
+        try:
+            paths_val = json.loads(paths_val)
+        except Exception:
+            paths_val = []
+    if not isinstance(paths_val, list):
+        paths_val = []
+
+    points_val = r.get("points_json")
+    if isinstance(points_val, str):
+        try:
+            points_val = json.loads(points_val)
+        except Exception:
+            points_val = []
+    if not isinstance(points_val, list):
+        points_val = []
+
+    try:
+        dist_km = round(float(r.get("distance_km") or 0), 3)
+    except (ValueError, TypeError):
+        dist_km = 0.0
+
+    return {
+        "id": r.get("id"),
+        "route_id": r.get("route_id"),
+        "route_name": r.get("route_name") or "",
+        "inspection_date": d_iso,
+        "inspection_date_formatted": d_fmt,
+        "month_key": month_key,
+        "month_label": month_label,
+        "technician_id": r.get("technician_id"),
+        "technician_name": format_person_name(r.get("technician_name")) or "",
+        "distance_km": dist_km,
+        "kmz_filename": r.get("kmz_filename") or "",
+        "has_kmz": bool(r.get("kmz_stored_path") or paths_val),
+        "paths": paths_val,
+        "points": points_val,
+        "notes": r.get("notes") or "",
+        "created_by_name": format_person_name(r.get("created_by_name")) or "",
+        "created_at": r["created_at"].isoformat() if r.get("created_at") and hasattr(r["created_at"], "isoformat") else str(r.get("created_at") or ""),
+    }
+
+
+@app.route('/api/preventivas/parse-kmz', methods=['POST'], strict_slashes=False)
+@login_required
+def api_preventivas_parse_kmz():
+    kmz_file = request.files.get("kmz_file") or request.files.get("file")
+    if not kmz_file or not (kmz_file.filename or "").strip():
+        return jsonify({"error": "Selecione um arquivo .kmz ou .kml válido."}), 400
+    fname = (kmz_file.filename or "").strip()
+    if not fname.lower().endswith((".kmz", ".kml")):
+        return jsonify({"error": "Formato inválido. Envie um arquivo .kmz ou .kml."}), 400
+    try:
+        raw_bytes = kmz_file.read()
+        if len(raw_bytes) > 25 * 1024 * 1024:
+            return jsonify({"error": "O arquivo KMZ excede o tamanho máximo de 25MB."}), 400
+        parsed = _parse_preventiva_kmz_bytes(raw_bytes, fname)
+        return jsonify({
+            "filename": fname,
+            "paths": parsed["paths"],
+            "points": parsed["points"],
+            "distance_km": parsed["distance_km"],
+        }), 200
+    except ValueError as ve:
+        return jsonify({"error": str(ve)}), 400
+    except Exception as e:
+        print("Error parsing KMZ preview:", e)
+        return jsonify({"error": "Não foi possível ler as coordenadas do arquivo KMZ."}), 400
+
+
+@app.route('/api/preventivas', methods=['GET', 'POST', 'OPTIONS'], strict_slashes=False)
+@app.route('/api/preventivas/', methods=['GET', 'POST', 'OPTIONS'], strict_slashes=False)
+@login_required
+def api_preventivas():
+    if request.method == 'OPTIONS':
+        return ('', 204)
+
+    if request.method == 'GET':
+        conn = None
+        try:
+            conn = get_db()
+            cur = conn.cursor()
+            cur.execute("""
+                SELECT
+                    id, route_id, route_name, inspection_date,
+                    technician_id, technician_name, distance_km,
+                    kmz_filename, kmz_stored_path, paths_json, points_json,
+                    notes, created_by_id, created_by_name, created_at
+                FROM preventivas
+                ORDER BY inspection_date DESC, id DESC;
+            """)
+            rows = cur.fetchall()
+            cur.close()
+            conn.close()
+
+            month_filter = (request.args.get('month') or '').strip().lower()
+            items = []
+            for r in rows:
+                formatted = format_preventiva_row(r)
+                if month_filter and month_filter not in ('all', 'todos'):
+                    if formatted['month_key'].lower() != month_filter and formatted['month_label'].lower() != month_filter:
+                        continue
+                items.append(formatted)
+            return jsonify(items), 200
+        except Exception as e:
+            if conn:
+                try: conn.close()
+                except Exception: pass
+            print("Error fetching preventivas:", e)
+            traceback.print_exc()
+            return jsonify({"error": "Erro ao carregar vistorias preventivas."}), 500
+
+    # POST: Criar nova preventiva
+    conn = None
+    try:
+        is_multipart = bool(request.files or (request.content_type and 'multipart/form-data' in request.content_type))
+        data = request.form if is_multipart else (request.get_json(silent=True) or {})
+
+        route_id_raw = (str(data.get('route_id') or '')).strip()
+        route_id = int(route_id_raw) if route_id_raw.isdigit() else None
+        route_name = (data.get('route_name') or '').strip()
+        inspection_date = (data.get('inspection_date') or '').strip()[:10]
+        tech_id_raw = (str(data.get('technician_id') or '')).strip()
+        technician_id = int(tech_id_raw) if tech_id_raw.isdigit() else None
+        technician_name = format_person_name((data.get('technician_name') or '').strip())
+        notes = (data.get('notes') or '').strip()
+
+        if not inspection_date:
+            return jsonify({"error": "A data da preventiva é obrigatória."}), 400
+
+        conn = get_db()
+        cur = conn.cursor()
+
+        if route_id and not route_name:
+            cur.execute("SELECT name FROM routes WHERE id = %s;", (route_id,))
+            r_row = cur.fetchone()
+            if r_row:
+                route_name = r_row['name']
+
+        if not route_name:
+            cur.close()
+            conn.close()
+            return jsonify({"error": "Selecione ou informe a Rota da preventiva."}), 400
+
+        if technician_id and not technician_name:
+            cur.execute("SELECT name FROM technicians WHERE id = %s;", (technician_id,))
+            t_row = cur.fetchone()
+            if t_row:
+                technician_name = format_person_name(t_row['name'])
+
+        created_by_id = session.get('user_id')
+        created_by_name = format_person_name(session.get('username') or 'Operador')
+        if created_by_id:
+            cur.execute("SELECT COALESCE(NULLIF(TRIM(name), ''), username) AS display_name FROM users WHERE id = %s;", (created_by_id,))
+            u_row = cur.fetchone()
+            if u_row and u_row.get('display_name'):
+                created_by_name = format_person_name(u_row['display_name'])
+        if not technician_name:
+            technician_name = created_by_name
+
+        kmz_file = request.files.get('kmz_file')
+        kmz_filename = ''
+        kmz_stored_path = ''
+        paths_list = []
+        points_list = []
+        distance_km = 0.0
+
+        if kmz_file and (kmz_file.filename or '').strip():
+            orig_name = (kmz_file.filename or '').strip()
+            if not orig_name.lower().endswith(('.kmz', '.kml')):
+                cur.close()
+                conn.close()
+                return jsonify({"error": "O arquivo deve estar no formato .kmz ou .kml."}), 400
+            raw_bytes = kmz_file.read()
+            if len(raw_bytes) > 25 * 1024 * 1024:
+                cur.close()
+                conn.close()
+                return jsonify({"error": "O arquivo KMZ excede o limite de 25MB."}), 400
+            parsed = _parse_preventiva_kmz_bytes(raw_bytes, orig_name)
+            paths_list = parsed['paths']
+            points_list = parsed['points']
+            distance_km = parsed['distance_km']
+
+            safe_base = secure_filename(orig_name) or 'rota.kmz'
+            unique_name = f"prev_{int(time.time())}_{secrets.token_hex(4)}_{safe_base}"
+            rel_path = os.path.join('preventivas', unique_name).replace('\\', '/')
+            abs_path = os.path.join(UPLOAD_FOLDER, 'preventivas', unique_name)
+            with open(abs_path, 'wb') as f_out:
+                f_out.write(raw_bytes)
+            kmz_filename = orig_name[:255]
+            kmz_stored_path = rel_path
+        else:
+            cur.close()
+            conn.close()
+            return jsonify({"error": "Carregue o arquivo KMZ da preventiva."}), 400
+
+        manual_km_raw = (str(data.get('distance_km') or '')).strip().replace(',', '.')
+        if manual_km_raw:
+            try:
+                manual_km = float(manual_km_raw)
+                if manual_km > 0:
+                    distance_km = round(manual_km, 3)
+            except ValueError:
+                pass
+
+        cur.execute("""
+            INSERT INTO preventivas (
+                route_id, route_name, inspection_date,
+                technician_id, technician_name, distance_km,
+                kmz_filename, kmz_stored_path, paths_json, points_json,
+                notes, created_by_id, created_by_name
+            )
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s, %s, %s)
+            RETURNING
+                id, route_id, route_name, inspection_date,
+                technician_id, technician_name, distance_km,
+                kmz_filename, kmz_stored_path, paths_json, points_json,
+                notes, created_by_id, created_by_name, created_at;
+        """, (
+            route_id,
+            route_name[:200],
+            inspection_date,
+            technician_id,
+            technician_name[:180],
+            distance_km,
+            kmz_filename,
+            kmz_stored_path,
+            json.dumps(paths_list),
+            json.dumps(points_list),
+            notes,
+            created_by_id,
+            created_by_name[:150],
+        ))
+        new_row = cur.fetchone()
+        conn.commit()
+        cur.close()
+        conn.close()
+
+        log_action(created_by_id, session.get('username'), f"Preventiva cadastrada: Rota {route_name} ({distance_km:.2f} km)")
+        return jsonify({
+            "message": "Preventiva cadastrada com sucesso!",
+            "item": format_preventiva_row(new_row),
+        }), 201
+    except ValueError as ve:
+        if conn:
+            try: conn.rollback()
+            except Exception: pass
+            try: conn.close()
+            except Exception: pass
+        return jsonify({"error": str(ve)}), 400
+    except Exception as e:
+        if conn:
+            try: conn.rollback()
+            except Exception: pass
+            try: conn.close()
+            except Exception: pass
+        print("Error creating preventiva:", e)
+        traceback.print_exc()
+        return jsonify({"error": "Erro ao cadastrar preventiva."}), 500
+
+
+@app.route('/api/preventivas/<int:item_id>', methods=['PUT', 'POST', 'DELETE', 'OPTIONS'], strict_slashes=False)
+@login_required
+def api_preventiva_detail(item_id):
+    if request.method == 'OPTIONS':
+        return ('', 204)
+
+    conn = None
+    if request.method == 'DELETE':
+        try:
+            conn = get_db()
+            cur = conn.cursor()
+            cur.execute("SELECT route_name, kmz_stored_path FROM preventivas WHERE id = %s;", (item_id,))
+            existing = cur.fetchone()
+            if not existing:
+                cur.close()
+                conn.close()
+                return jsonify({"error": "Preventiva não encontrada."}), 404
+            cur.execute("DELETE FROM preventivas WHERE id = %s;", (item_id,))
+            conn.commit()
+            cur.close()
+            conn.close()
+
+            stored_rel = existing.get('kmz_stored_path') or ''
+            if stored_rel:
+                abs_file = os.path.join(UPLOAD_FOLDER, stored_rel)
+                if os.path.isfile(abs_file):
+                    try: os.remove(abs_file)
+                    except Exception: pass
+
+            log_action(session.get('user_id'), session.get('username'), f"Preventiva #{item_id} removida ({existing.get('route_name')})")
+            return jsonify({"message": "Preventiva removida com sucesso!"}), 200
+        except Exception as e:
+            if conn:
+                try: conn.rollback()
+                except Exception: pass
+                try: conn.close()
+                except Exception: pass
+            print("Error deleting preventiva:", e)
+            return jsonify({"error": "Erro ao remover preventiva."}), 500
+
+    # PUT / POST: Editar preventiva
+    try:
+        is_multipart = bool(request.files or (request.content_type and 'multipart/form-data' in request.content_type))
+        data = request.form if is_multipart else (request.get_json(silent=True) or {})
+
+        conn = get_db()
+        cur = conn.cursor()
+        cur.execute("SELECT * FROM preventivas WHERE id = %s;", (item_id,))
+        existing = cur.fetchone()
+        if not existing:
+            cur.close()
+            conn.close()
+            return jsonify({"error": "Preventiva não encontrada."}), 404
+
+        route_id_raw = (str(data.get('route_id') or '')).strip()
+        route_id = int(route_id_raw) if route_id_raw.isdigit() else existing.get('route_id')
+        route_name = (data.get('route_name') or existing.get('route_name') or '').strip()
+        inspection_date = (data.get('inspection_date') or str(existing.get('inspection_date') or ''))[:10]
+        tech_id_raw = (str(data.get('technician_id') or '')).strip()
+        technician_id = int(tech_id_raw) if tech_id_raw.isdigit() else existing.get('technician_id')
+        technician_name = format_person_name((data.get('technician_name') or existing.get('technician_name') or '').strip())
+        notes = (data.get('notes') if 'notes' in data else (existing.get('notes') or '')).strip()
+
+        if route_id and not route_name:
+            cur.execute("SELECT name FROM routes WHERE id = %s;", (route_id,))
+            r_row = cur.fetchone()
+            if r_row:
+                route_name = r_row['name']
+
+        kmz_filename = existing.get('kmz_filename') or ''
+        kmz_stored_path = existing.get('kmz_stored_path') or ''
+        paths_list = existing.get('paths_json') or []
+        points_list = existing.get('points_json') or []
+        distance_km = float(existing.get('distance_km') or 0)
+
+        kmz_file = request.files.get('kmz_file')
+        if kmz_file and (kmz_file.filename or '').strip():
+            orig_name = (kmz_file.filename or '').strip()
+            if not orig_name.lower().endswith(('.kmz', '.kml')):
+                cur.close()
+                conn.close()
+                return jsonify({"error": "O arquivo deve estar no formato .kmz ou .kml."}), 400
+            raw_bytes = kmz_file.read()
+            parsed = _parse_preventiva_kmz_bytes(raw_bytes, orig_name)
+            paths_list = parsed['paths']
+            points_list = parsed['points']
+            distance_km = parsed['distance_km']
+
+            safe_base = secure_filename(orig_name) or 'rota.kmz'
+            unique_name = f"prev_{int(time.time())}_{secrets.token_hex(4)}_{safe_base}"
+            rel_path = os.path.join('preventivas', unique_name).replace('\\', '/')
+            abs_path = os.path.join(UPLOAD_FOLDER, 'preventivas', unique_name)
+            with open(abs_path, 'wb') as f_out:
+                f_out.write(raw_bytes)
+            kmz_filename = orig_name[:255]
+            kmz_stored_path = rel_path
+
+        manual_km_raw = (str(data.get('distance_km') or '')).strip().replace(',', '.')
+        if manual_km_raw and not (kmz_file and (kmz_file.filename or '').strip()):
+            try:
+                manual_km = float(manual_km_raw)
+                if manual_km >= 0:
+                    distance_km = round(manual_km, 3)
+            except ValueError:
+                pass
+
+        cur.execute("""
+            UPDATE preventivas
+            SET route_id = %s,
+                route_name = %s,
+                inspection_date = %s,
+                technician_id = %s,
+                technician_name = %s,
+                distance_km = %s,
+                kmz_filename = %s,
+                kmz_stored_path = %s,
+                paths_json = %s::jsonb,
+                points_json = %s::jsonb,
+                notes = %s,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE id = %s
+            RETURNING
+                id, route_id, route_name, inspection_date,
+                technician_id, technician_name, distance_km,
+                kmz_filename, kmz_stored_path, paths_json, points_json,
+                notes, created_by_id, created_by_name, created_at;
+        """, (
+            route_id,
+            route_name[:200],
+            inspection_date,
+            technician_id,
+            technician_name[:180],
+            distance_km,
+            kmz_filename,
+            kmz_stored_path,
+            json.dumps(paths_list) if not isinstance(paths_list, str) else paths_list,
+            json.dumps(points_list) if not isinstance(points_list, str) else points_list,
+            notes,
+            item_id,
+        ))
+        updated_row = cur.fetchone()
+        conn.commit()
+        cur.close()
+        conn.close()
+
+        log_action(session.get('user_id'), session.get('username'), f"Preventiva #{item_id} atualizada: {route_name}")
+        return jsonify({
+            "message": "Preventiva atualizada com sucesso!",
+            "item": format_preventiva_row(updated_row),
+        }), 200
+    except ValueError as ve:
+        if conn:
+            try: conn.rollback()
+            except Exception: pass
+            try: conn.close()
+            except Exception: pass
+        return jsonify({"error": str(ve)}), 400
+    except Exception as e:
+        if conn:
+            try: conn.rollback()
+            except Exception: pass
+            try: conn.close()
+            except Exception: pass
+        print("Error updating preventiva:", e)
+        traceback.print_exc()
+        return jsonify({"error": "Erro ao atualizar preventiva."}), 500
+
+
+@app.route('/api/preventivas/<int:item_id>/kmz', methods=['GET'], strict_slashes=False)
+@login_required
+def api_preventiva_download_kmz(item_id):
+    conn = None
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        cur.execute("SELECT kmz_filename, kmz_stored_path FROM preventivas WHERE id = %s;", (item_id,))
+        row = cur.fetchone()
+        cur.close()
+        conn.close()
+        if not row or not row.get('kmz_stored_path'):
+            return jsonify({"error": "Arquivo KMZ não encontrado."}), 404
+        rel = row['kmz_stored_path']
+        abs_file = os.path.abspath(os.path.join(UPLOAD_FOLDER, rel))
+        if not abs_file.startswith(os.path.abspath(UPLOAD_FOLDER)) or not os.path.isfile(abs_file):
+            return jsonify({"error": "Arquivo físico não encontrado no servidor."}), 404
+        download_name = row.get('kmz_filename') or os.path.basename(abs_file)
+        return send_from_directory(os.path.dirname(abs_file), os.path.basename(abs_file), as_attachment=True, download_name=download_name)
+    except Exception as e:
+        if conn:
+            try: conn.close()
+            except Exception: pass
+        print("Error downloading KMZ:", e)
+        return jsonify({"error": "Erro ao baixar arquivo KMZ."}), 500
+
+
 
 # ==============================================================================
 # RAL DE QUALIDADE - ATIVIDADES DE REDE EXTERNA CLARO BRASIL
@@ -17004,6 +17660,37 @@ def _grafana_parse_abertura(raw_val):
             continue
     return None
 
+def _grafana_is_bs_rec(cf_exec_raw):
+    """Retorna True se o código CF Exec. terminar no segmento BS (ex: RC/RJO/OE1/NET/BS)."""
+    parts = [p.strip().upper() for p in (cf_exec_raw or "").split("/") if p.strip()]
+    if parts and parts[-1] == "BS":
+        return True
+    raw_clean = (cf_exec_raw or "").strip().upper().rstrip("/ ")
+    return raw_clean.endswith("/BS") or raw_clean == "BS"
+
+GRAFANA_NOT_BS_REC_SQL = "(ticket_type <> 'REC' OR RTRIM(UPPER(COALESCE(cf_exec_raw, '')), ' /') NOT LIKE '%%/BS')"
+
+def _purge_grafana_bs_recs(cur):
+    """Remove da base ativa e do histórico quaisquer RECs cujo CF Exec. termine em /BS."""
+    cur.execute("""
+        DELETE FROM grafana_ticket_notes
+        WHERE ticket_key IN (
+            SELECT ticket_key FROM grafana_tickets
+            WHERE ticket_type = 'REC'
+              AND RTRIM(UPPER(COALESCE(cf_exec_raw, '')), ' /') LIKE '%%/BS'
+        );
+    """)
+    cur.execute("""
+        DELETE FROM grafana_tickets
+        WHERE ticket_type = 'REC'
+          AND RTRIM(UPPER(COALESCE(cf_exec_raw, '')), ' /') LIKE '%%/BS';
+    """)
+    cur.execute("""
+        DELETE FROM grafana_cleared_tickets
+        WHERE ticket_type = 'REC'
+          AND RTRIM(UPPER(COALESCE(cf_exec_raw, '')), ' /') LIKE '%%/BS';
+    """)
+
 def _grafana_extract_cf(cf_exec_raw):
     parts = [p.strip().upper() for p in (cf_exec_raw or "").split("/")]
     if len(parts) < 3:
@@ -17126,6 +17813,8 @@ def _parse_grafana_rows_to_tickets(rows, kind, parsed_tickets):
                 "prejuizo": (row.get("Prejuízo") or "")[:30],
             }
         else:
+            if _grafana_is_bs_rec(row.get("CF Exec.")):
+                continue
             tkey = f"REC:{num}"
             parsed_tickets[tkey] = {
                 "ticket_key": tkey,
@@ -17226,6 +17915,7 @@ def _read_grafana_uploaded_file(file_storage):
 
 def _apply_grafana_ticket_batch(cur, parsed_tickets, target_types, now_brt):
     """Aplica atualização de tickets para os tipos informados (ex: {'RAL'}, {'REC'} ou {'RAL', 'REC'})."""
+    _purge_grafana_bs_recs(cur)
     target_list = list(target_types)
     cur.execute("SELECT ticket_key, first_seen_at FROM grafana_tickets WHERE ticket_type = ANY(%s);", (target_list,))
     existing_rows = cur.fetchall()
@@ -17602,15 +18292,30 @@ def api_grafana_dashboard():
         now_brt = _grafana_now_brt()
 
         cur.execute("""
-            SELECT id, ticket_key, ticket_type, ticket_number, cf, regional, designation,
+            SELECT COUNT(*) AS bs_cnt
+            FROM grafana_tickets
+            WHERE ticket_type = 'REC'
+              AND RTRIM(UPPER(COALESCE(cf_exec_raw, '')), ' /') LIKE '%%/BS';
+        """)
+        if (cur.fetchone() or {}).get("bs_cnt", 0) > 0:
+            _purge_grafana_bs_recs(cur)
+            conn.commit()
+
+        cur.execute("""
+            SELECT id, ticket_key, ticket_type, ticket_number, cf, regional, cf_exec_raw, designation,
                    tipo_ral, is_qualidade, cliente, abertura_raw, abertura_dt,
                    status_andamento, responsible_name, is_new, first_seen_at
             FROM grafana_tickets
+            WHERE (ticket_type <> 'REC' OR RTRIM(UPPER(COALESCE(cf_exec_raw, '')), ' /') NOT LIKE '%%/BS')
             ORDER BY abertura_dt ASC NULLS LAST, id ASC;
         """)
         rows = cur.fetchall()
 
-        cur.execute("SELECT COUNT(*) AS c FROM grafana_cleared_tickets;")
+        cur.execute("""
+            SELECT COUNT(*) AS c
+            FROM grafana_cleared_tickets
+            WHERE (ticket_type <> 'REC' OR RTRIM(UPPER(COALESCE(cf_exec_raw, '')), ' /') NOT LIKE '%%/BS');
+        """)
         cleared_total = (cur.fetchone() or {}).get("c", 0)
 
         cur.execute("SELECT last_sync_at, last_sync_status, last_sync_error FROM grafana_sync_meta WHERE id = 1;")
@@ -17647,6 +18352,8 @@ def api_grafana_dashboard():
             cf = r["cf"]
             reg = r["regional"]
             ttype = r["ticket_type"]
+            if ttype == "REC" and _grafana_is_bs_rec(r.get("cf_exec_raw")):
+                continue
             is_qual = bool(r.get("is_qualidade")) or (r.get("tipo_ral") or "").strip().upper() == "QUALIDADE"
             is_new = bool(r.get("is_new"))
             sla = _grafana_compute_sla(ttype, r.get("abertura_dt"), now_brt)
@@ -17912,7 +18619,7 @@ def api_grafana_tickets():
         status_filter = (request.args.get("status") or "").strip()
         search = (request.args.get("search") or "").strip().lower()
 
-        where_clauses = []
+        where_clauses = [GRAFANA_NOT_BS_REC_SQL]
         params = []
         if cf and cf in GRAFANA_CF_META:
             where_clauses.append("cf = %s")
@@ -18026,7 +18733,7 @@ def api_grafana_cleared():
         except (TypeError, ValueError):
             limit = 200
 
-        where_clauses = []
+        where_clauses = [GRAFANA_NOT_BS_REC_SQL]
         params = []
         if cf and cf in GRAFANA_CF_META:
             where_clauses.append("cf = %s")
@@ -18480,7 +19187,7 @@ def api_grafana_export():
         now_brt = _grafana_now_brt()
 
         def _build_filters():
-            wc = []
+            wc = [GRAFANA_NOT_BS_REC_SQL]
             pr = []
             if cf and cf in GRAFANA_CF_META:
                 wc.append("cf = %s")

@@ -7,11 +7,11 @@ import Modal from '../components/Modal';
 import { hasPermission, useAuth } from '../state/AuthContext';
 
 const COLORS = [
-  { value: 'Vermelho', dot: '#EE2C24', chipBg: 'rgba(238,44,36,0.12)', chipText: '#ff8a84', border: 'rgba(238,44,36,0.30)' },
-  { value: 'Amarelo', dot: '#f59e0b', chipBg: 'rgba(245,158,11,0.10)', chipText: '#fde68a', border: 'rgba(245,158,11,0.25)' },
-  { value: 'Verde', dot: '#10b981', chipBg: 'rgba(16,185,129,0.10)', chipText: '#a7f3d0', border: 'rgba(16,185,129,0.25)' },
-  { value: 'Roxo', dot: '#8b5cf6', chipBg: 'rgba(139,92,246,0.10)', chipText: '#ddd6fe', border: 'rgba(139,92,246,0.25)' },
-  { value: 'Azul', dot: '#38bdf8', chipBg: 'rgba(56,189,248,0.10)', chipText: '#bae6fd', border: 'rgba(56,189,248,0.25)' },
+  { value: 'Vermelho', dot: '#EE2C24', chipClass: 'bg-red-500/15 text-red-300 border-red-500/30' },
+  { value: 'Amarelo', dot: '#f59e0b', chipClass: 'bg-amber-500/15 text-amber-300 border-amber-500/30' },
+  { value: 'Verde', dot: '#10b981', chipClass: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30' },
+  { value: 'Roxo', dot: '#8b5cf6', chipClass: 'bg-violet-500/15 text-violet-300 border-violet-500/30' },
+  { value: 'Azul', dot: '#38bdf8', chipClass: 'bg-sky-500/15 text-sky-300 border-sky-500/30' },
 ];
 
 function colorMeta(value: string) {
@@ -139,8 +139,7 @@ export default function FavoritesPage() {
                   {/* Top Bar with Status Tag & Counter */}
                   <div className="flex items-center justify-between mb-3">
                     <span
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-semibold tracking-wide border"
-                      style={{ background: meta.chipBg, color: meta.chipText, borderColor: meta.border }}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-semibold tracking-wide border ${meta.chipClass}`}
                     >
                       <span className="w-1.5 h-1.5 rounded-full" style={{ background: meta.dot }} />
                       {fav.color}

@@ -157,6 +157,15 @@ export const PERMISSION_MODULES: PermissionModuleDef[] = [
     ],
   },
   {
+    id: 'preventiva',
+    name: 'Preventiva (Rotas & KMZ)',
+    actions: [
+      { key: 'preventiva.create', label: 'Adicionar' },
+      { key: 'preventiva.edit', label: 'Editar' },
+      { key: 'preventiva.delete', label: 'Remover' },
+    ],
+  },
+  {
     id: 'avaliacao',
     name: 'Avaliação Técnica',
     actions: [

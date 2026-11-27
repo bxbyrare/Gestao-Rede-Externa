@@ -4,7 +4,7 @@ import {
   Star, Briefcase, Users, Truck, Search, MapPinned, Wallet, CalendarDays,
   ClipboardCheck, FolderKanban, FileText, Route as RouteIcon, BarChart3,
   Settings, Menu, X, LogOut, BellRing, ShieldCheck, CheckSquare,
-  UserCheck, AlertTriangle, ArrowRight, CalendarCheck, Activity,
+  UserCheck, AlertTriangle, ArrowRight, CalendarCheck, Activity, Compass,
 } from 'lucide-react';
 import gsap from 'gsap';
 import { useAuth } from '../state/AuthContext';
@@ -47,6 +47,7 @@ const NAV_ITEMS = [
   { to: '/auditoria', label: 'Auditoria', icon: ShieldCheck },
   { to: '/aceitacao', label: 'Aceitação', icon: CheckSquare },
   { to: '/pos-evento', label: 'Pós Evento', icon: CalendarCheck },
+  { to: '/preventiva', label: 'Preventiva', icon: Compass },
   { to: '/mapa-eventos', label: 'Mapa de Eventos', icon: MapPinned },
   { to: '/avaliacao', label: 'Avaliação', icon: ClipboardCheck },
   { to: '/projetos', label: 'Projetos', icon: FolderKanban },
@@ -64,7 +65,7 @@ type ThemePref = 'dark' | 'light';
 
 const THEME_LABELS: Record<ThemePref, string> = {
   dark: 'Obsidian',
-  light: 'Claro Suave',
+  light: 'Claro Branco',
 };
 
 export function resolveVisualTheme(pref: ThemePref): 'dark' | 'light' {
@@ -80,7 +81,7 @@ export function applyDocumentTheme(pref: ThemePref) {
   }
   const metaThemeColor = document.querySelector('meta[name="theme-color"]');
   if (metaThemeColor) {
-    const color = resolved === 'light' ? '#e3e6eb' : '#030305';
+    const color = resolved === 'light' ? '#ffffff' : '#030305';
     metaThemeColor.setAttribute('content', color);
   }
 }

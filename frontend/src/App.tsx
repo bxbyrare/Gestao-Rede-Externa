@@ -24,6 +24,7 @@ const BuscadorPage = lazy(() => import('./pages/BuscadorPage'));
 const AuditoriaPage = lazy(() => import('./pages/AuditoriaPage'));
 const AceitacaoPage = lazy(() => import('./pages/AceitacaoPage'));
 const PosEventoPage = lazy(() => import('./pages/PosEventoPage'));
+const PreventivaPage = lazy(() => import('./pages/PreventivaPage'));
 const FormulariosPage = lazy(() => import('./pages/FormulariosPage'));
 const EscalaPage = lazy(() => import('./pages/EscalaPage'));
 const RotasPage = lazy(() => import('./pages/RotasPage'));
@@ -110,6 +111,7 @@ export default function App() {
               <Route path="auditoria" element={<AuditoriaPage />} />
               <Route path="aceitacao" element={<AceitacaoPage />} />
               <Route path="pos-evento" element={<PosEventoPage />} />
+              <Route path="preventiva" element={<PreventivaPage />} />
               <Route path="ral-qualidade" element={<Navigate to="/grafana" replace />} />
               <Route path="mapa-eventos" element={<MapaEventosPage />} />
               <Route path="financeiro" element={<FinancePage />} />

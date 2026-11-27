@@ -58,12 +58,12 @@ def hex_lum(h: str) -> float | None:
 
 
 HUE_DARK = {
-    # Tom legível sobre fundo claro (Tailwind 700/800)
-    "red": "#b91c1c", "rose": "#be123c", "orange": "#c2410c", "amber": "#a16207",
-    "yellow": "#a16207", "lime": "#4d7c0f", "green": "#15803d", "emerald": "#047857",
-    "teal": "#0f766e", "cyan": "#0e7490", "sky": "#0369a1", "blue": "#1d4ed8",
-    "indigo": "#4338ca", "violet": "#6d28d9", "purple": "#7e22ce", "fuchsia": "#a21caf",
-    "pink": "#be185d",
+    # Tom escuro de alto contraste sobre fundo branco puro (Tailwind 800/900)
+    "red": "#991b1b", "rose": "#9f1239", "orange": "#9a3412", "amber": "#92400e",
+    "yellow": "#854d0e", "lime": "#3f6212", "green": "#166534", "emerald": "#065f46",
+    "teal": "#115e59", "cyan": "#155e75", "sky": "#075985", "blue": "#1e40af",
+    "indigo": "#3730a3", "violet": "#5b21b6", "purple": "#6b21a8", "fuchsia": "#86198f",
+    "pink": "#9d174d",
 }
 NEUTRALS = ("slate", "gray", "zinc", "neutral", "stone")
 
@@ -89,16 +89,16 @@ def light_rule(kind: str, value: str) -> str | None:
 
     if kind == "bg":
         if base == "white" and alpha_raw:
-            return f"background-color: rgb(var(--ink-rgb) / {min(0.035 + a * 0.55, 0.16):.3f})"
+            return f"background-color: rgb(var(--ink-rgb) / {min(0.03 + a * 0.45, 0.14):.3f})"
         if base == "black" and alpha_raw:
             if a >= 0.6:
-                return f"background-color: rgb(28 32 42 / {a * 0.55:.3f})"  # backdrops
-            return f"background-color: rgb(var(--ink-rgb) / {0.03 + a * 0.12:.3f})"
+                return f"background-color: rgb(0 0 0 / {a * 0.55:.3f})"  # backdrops
+            return f"background-color: rgb(var(--ink-rgb) / {0.025 + a * 0.10:.3f})"
         if base.startswith("[#"):
             lum = hex_lum(base[1:-1])
             if lum is None or lum > 0.16:
                 return None
-            tier = "--surface-sunken" if lum < 0.025 else ("--surface" if lum < 0.06 else "--surface-raised")
+            tier = "--surface" if lum < 0.06 else "--surface-raised"
             if alpha_raw and a < 0.55:
                 return f"background-color: color-mix(in srgb, var({tier}) {int(a * 100)}%, transparent)"
             return f"background-color: var({tier}); background-image: none"
@@ -114,7 +114,7 @@ def light_rule(kind: str, value: str) -> str | None:
         if base == "white" and not alpha_raw:
             return "color: var(--ink)"
         if base == "white":
-            return f"color: rgb(var(--ink-rgb) / {max(a, 0.5):.2f})"
+            return f"color: rgb(var(--ink-rgb) / {max(a, 0.82):.2f})"
         if base == "[#a1a1a6]":
             return "color: var(--ink-muted)"
         for n in NEUTRALS:
@@ -122,10 +122,10 @@ def light_rule(kind: str, value: str) -> str | None:
             if mm:
                 s = int(mm.group(1))
                 if s <= 300:
-                    return "color: var(--ink-2)"
+                    return "color: var(--ink)"
                 if s == 400:
                     return "color: var(--ink-muted)"
-                if s == 500:
+                if s in (500, 600, 700):
                     return "color: var(--ink-faint)"
                 return None
         mm = re.match(r"^([a-z]+)-(\d+)$", base)
@@ -136,13 +136,13 @@ def light_rule(kind: str, value: str) -> str | None:
     if kind in ("border", "divide"):
         prop = "border-color"
         if base == "white" and alpha_raw:
-            return f"{prop}: rgb(var(--ink-rgb) / {min(0.06 + a * 0.6, 0.24):.3f})"
+            return f"{prop}: rgb(var(--ink-rgb) / {min(0.12 + a * 0.65, 0.32):.3f})"
         if base.startswith("[#"):
             lum = hex_lum(base[1:-1])
-            if lum is not None and lum < 0.16:
+            if lum is not None and lum < 0.22:
                 return f"{prop}: var(--hairline)"
         for n in NEUTRALS:
-            if re.match(rf"^{n}-([7-9]\d\d)$", base):
+            if re.match(rf"^{n}-([6-9]\d\d)$", base):
                 return f"{prop}: var(--hairline)"
         return None
 

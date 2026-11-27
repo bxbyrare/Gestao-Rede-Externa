@@ -59,18 +59,17 @@ export default function GsapSecurityBackground() {
       const isLight = currentTheme === 'light';
       const isDim = currentTheme === 'dim';
 
-      // 1. Base Canvas Surface (Obsidian #030305, Grafite #131519, or Pearl Slate #e3e6eb)
-      const baseColor = isLight ? '#e3e6eb' : isDim ? '#131519' : '#030305';
+      // 1. Base Canvas Surface (Obsidian #030305, Grafite #131519, or Pure White #ffffff)
+      const baseColor = isLight ? '#ffffff' : isDim ? '#131519' : '#030305';
       ctx.fillStyle = baseColor;
       ctx.fillRect(0, 0, width, height);
 
       // 2. Soft Ambient Studio Radial Vignette
       const centerGlow = ctx.createRadialGradient(cx, cy, 0, cx, cy, Math.max(width, height) * 0.75);
       if (isLight) {
-        centerGlow.addColorStop(0, 'rgba(255, 255, 255, 0.55)');
-        centerGlow.addColorStop(0.4, 'rgba(236, 238, 242, 0.45)');
-        centerGlow.addColorStop(0.8, 'rgba(227, 230, 235, 0.92)');
-        centerGlow.addColorStop(1, '#e3e6eb');
+        centerGlow.addColorStop(0, 'rgba(255, 255, 255, 1)');
+        centerGlow.addColorStop(0.5, 'rgba(255, 255, 255, 1)');
+        centerGlow.addColorStop(1, '#ffffff');
       } else if (isDim) {
         centerGlow.addColorStop(0, 'rgba(255, 255, 255, 0.04)');
         centerGlow.addColorStop(0.4, 'rgba(27, 30, 36, 0.45)');
@@ -85,8 +84,8 @@ export default function GsapSecurityBackground() {
       ctx.fillStyle = centerGlow;
       ctx.fillRect(0, 0, width, height);
 
-      const lineRgb = isLight ? '26, 31, 41' : '255, 255, 255';
-      const alphaMult = isLight ? 1.35 : 1;
+      const lineRgb = isLight ? '0, 0, 0' : '255, 255, 255';
+      const alphaMult = isLight ? 1.15 : 1;
 
       // 3. Precision Cardinal Axes Crosshair
       ctx.save();
