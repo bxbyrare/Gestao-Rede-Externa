@@ -679,6 +679,15 @@ export default function GrafanaPage() {
     }
   }
 
+  function extractTicketNumberOnly(raw: string): string {
+    const clean = (raw || '').trim();
+    if (!clean) return '';
+    const beforeSlash = clean.split('/')[0].trim();
+    const stripped = beforeSlash.replace(/^[A-Za-z]+[-\s]*0*/, '');
+    const digitsOnly = stripped.replace(/\D+/g, '');
+    return digitsOnly || stripped || clean;
+  }
+
   async function copyQuickText(key: string, value: string) {
     const clean = (value || '').trim();
     if (!clean || clean === '-') return;
@@ -1396,9 +1405,9 @@ export default function GrafanaPage() {
                             type="button"
                             onClick={(e) => {
                               e.stopPropagation();
-                              copyQuickText(`feed-ral-num-${item.id}`, item.ticket_number);
+                              copyQuickText(`feed-ral-num-${item.id}`, extractTicketNumberOnly(item.ticket_number));
                             }}
-                            title={`Copiar RAL ${item.ticket_number}`}
+                            title={`Copiar numeração: ${extractTicketNumberOnly(item.ticket_number)}`}
                             className="p-0.5 rounded hover:bg-white/10 text-slate-400 hover:text-sky-300 transition cursor-pointer"
                           >
                             {copiedId === `feed-ral-num-${item.id}` ? (
@@ -1475,9 +1484,9 @@ export default function GrafanaPage() {
                             type="button"
                             onClick={(e) => {
                               e.stopPropagation();
-                              copyQuickText(`feed-rec-num-${item.id}`, item.ticket_number);
+                              copyQuickText(`feed-rec-num-${item.id}`, extractTicketNumberOnly(item.ticket_number));
                             }}
-                            title={`Copiar REC ${item.ticket_number}`}
+                            title={`Copiar numeração: ${extractTicketNumberOnly(item.ticket_number)}`}
                             className="p-0.5 rounded hover:bg-white/10 text-slate-400 hover:text-sky-300 transition cursor-pointer"
                           >
                             {copiedId === `feed-rec-num-${item.id}` ? (
@@ -1859,12 +1868,25 @@ export default function GrafanaPage() {
                                 {t.cf}
                               </span>
 
-                              <span
-                                className="text-[15px] font-extrabold text-white tracking-tight truncate select-text"
-                                title={t.ticket_number}
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  copyQuickText(`num-${t.id}`, extractTicketNumberOnly(t.ticket_number));
+                                }}
+                                title={`Copiar apenas numeração: ${extractTicketNumberOnly(t.ticket_number)}`}
+                                className="group/num inline-flex items-center gap-1.5 text-[15px] font-extrabold text-white hover:text-sky-300 tracking-tight truncate select-text transition cursor-pointer"
                               >
-                                {t.ticket_number}
-                              </span>
+                                <span className="truncate">{t.ticket_number}</span>
+                                {copiedId === `num-${t.id}` ? (
+                                  <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-emerald-400 shrink-0">
+                                    <Check className="w-3.5 h-3.5" />
+                                    {extractTicketNumberOnly(t.ticket_number)}
+                                  </span>
+                                ) : (
+                                  <Copy className="w-3.5 h-3.5 text-slate-400 group-hover/num:text-sky-300 shrink-0 transition" />
+                                )}
+                              </button>
                             </div>
 
                             {/* SLA Badge (identical to screenshot) */}
@@ -2039,9 +2061,27 @@ export default function GrafanaPage() {
                   </span>
                   <div>
                     <div className="flex items-center gap-2 flex-wrap">
-                      <h3 className="text-lg font-extrabold text-white tracking-tight">
-                        {detailTicket.ticket_number}
-                      </h3>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          copyQuickText(
+                            `detail-num-${detailTicket.id}`,
+                            extractTicketNumberOnly(detailTicket.ticket_number),
+                          )
+                        }
+                        title={`Copiar apenas numeração: ${extractTicketNumberOnly(detailTicket.ticket_number)}`}
+                        className="group/dnum inline-flex items-center gap-1.5 text-lg font-extrabold text-white hover:text-sky-300 tracking-tight transition cursor-pointer"
+                      >
+                        <span>{detailTicket.ticket_number}</span>
+                        {copiedId === `detail-num-${detailTicket.id}` ? (
+                          <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-400">
+                            <Check className="w-3.5 h-3.5" />
+                            Copiado ({extractTicketNumberOnly(detailTicket.ticket_number)})
+                          </span>
+                        ) : (
+                          <Copy className="w-4 h-4 text-slate-400 group-hover/dnum:text-sky-300 transition" />
+                        )}
+                      </button>
                       <span
                         className={`px-2.5 py-0.5 rounded-lg text-[11px] font-bold border ${
                           detailTicket.sla_status === 'overdue'
@@ -2867,9 +2907,9 @@ export default function GrafanaPage() {
                             type="button"
                             onClick={(e) => {
                               e.stopPropagation();
-                              copyQuickText(`tl-num-${item.ticket_number}`, item.ticket_number);
+                              copyQuickText(`tl-num-${item.ticket_number}`, extractTicketNumberOnly(item.ticket_number));
                             }}
-                            title={`Copiar ${timelineTypeFilter} ${item.ticket_number}`}
+                            title={`Copiar numeração: ${extractTicketNumberOnly(item.ticket_number)}`}
                             className="p-0.5 rounded hover:bg-white/10 text-slate-400 hover:text-sky-300 transition cursor-pointer"
                           >
                             {copiedId === `tl-num-${item.ticket_number}` ? (
@@ -2990,8 +3030,8 @@ export default function GrafanaPage() {
                           </span>
                           <button
                             type="button"
-                            onClick={() => copyQuickText(`clr-num-${item.id}`, item.ticket_number)}
-                            title={`Copiar número ${item.ticket_type}: ${item.ticket_number}`}
+                            onClick={() => copyQuickText(`clr-num-${item.id}`, extractTicketNumberOnly(item.ticket_number))}
+                            title={`Copiar numeração: ${extractTicketNumberOnly(item.ticket_number)}`}
                             className="inline-flex items-center gap-1 text-xs font-bold text-white hover:text-sky-300 transition select-text cursor-pointer"
                           >
                             <span>{item.ticket_number}</span>
