@@ -339,6 +339,7 @@ export default function GrafanaPage() {
   const [editingNoteId, setEditingNoteId] = useState<number | null>(null);
   const [editNoteText, setEditNoteText] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [copiedToast, setCopiedToast] = useState<string | null>(null);
   const [distRefDrafts, setDistRefDrafts] = useState<Record<number, { distancia: string; referencia: string; endereco: string }>>({});
   const [savedDistRefId, setSavedDistRefId] = useState<number | null>(null);
   const [clearedDistRefDrafts, setClearedDistRefDrafts] = useState<Record<number, { distancia: string; referencia: string; endereco: string }>>({});
@@ -688,27 +689,50 @@ export default function GrafanaPage() {
     return digitsOnly || stripped || clean;
   }
 
-  async function copyQuickText(key: string, value: string) {
+  function writeTextToSystemClipboard(text: string) {
+    // 1. Execução síncrona imediata durante o clique do usuário (garante Ctrl+V em qualquer navegador)
+    let execOk = false;
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.setAttribute('data-allow-copy', 'true');
+      ta.style.position = 'fixed';
+      ta.style.top = '0';
+      ta.style.left = '0';
+      ta.style.width = '1px';
+      ta.style.height = '1px';
+      ta.style.opacity = '0';
+      ta.style.pointerEvents = 'none';
+      document.body.appendChild(ta);
+      ta.focus({ preventScroll: true });
+      ta.select();
+      ta.setSelectionRange(0, text.length);
+      execOk = document.execCommand('copy');
+      document.body.removeChild(ta);
+    } catch {
+      // fallback para Clipboard API
+    }
+
+    // 2. Clipboard API moderna
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).catch(() => {
+        if (!execOk) {
+          // ignore
+        }
+      });
+    }
+  }
+
+  function copyQuickText(key: string, value: string, isTicketNum = false) {
     const clean = (value || '').trim();
     if (!clean || clean === '-') return;
-    try {
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        await navigator.clipboard.writeText(clean);
-      } else {
-        const ta = document.createElement('textarea');
-        ta.value = clean;
-        ta.style.position = 'fixed';
-        ta.style.opacity = '0';
-        document.body.appendChild(ta);
-        ta.select();
-        document.execCommand('copy');
-        document.body.removeChild(ta);
-      }
-      setCopiedId(key);
-      setTimeout(() => setCopiedId((curr) => (curr === key ? null : curr)), 1800);
-    } catch {
-      // ignore clipboard errors
-    }
+    const finalVal = isTicketNum ? extractTicketNumberOnly(clean) : clean;
+    writeTextToSystemClipboard(finalVal);
+    setCopiedId(key);
+    setCopiedToast(`Copiado (Ctrl+V): ${finalVal}`);
+    setTimeout(() => setCopiedId((curr) => (curr === key ? null : curr)), 2000);
+    setTimeout(() => setCopiedToast((curr) => (curr === `Copiado (Ctrl+V): ${finalVal}` ? null : curr)), 2600);
   }
 
   async function handleSaveDistRef(ticket: GrafanaTicket) {
@@ -831,9 +855,11 @@ export default function GrafanaPage() {
   }
 
   function copyText(key: string, text: string) {
-    navigator.clipboard.writeText(text);
+    writeTextToSystemClipboard(text);
     setCopiedId(key);
+    setCopiedToast('Resumo copiado para a área de transferência (Ctrl+V)!');
     setTimeout(() => setCopiedId((curr) => (curr === key ? null : curr)), 2000);
+    setTimeout(() => setCopiedToast((curr) => (curr === 'Resumo copiado para a área de transferência (Ctrl+V)!' ? null : curr)), 2600);
   }
 
   function handleCopyAllArea() {
@@ -1039,6 +1065,12 @@ export default function GrafanaPage() {
 
   return (
     <div className="space-y-6 pb-10">
+      {copiedToast && (
+        <div className="fixed bottom-5 right-5 z-[100] flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-[#090C13] border border-emerald-500/40 text-emerald-300 text-xs font-bold shadow-2xl animate-in">
+          <Check className="w-4 h-4 text-emerald-400 shrink-0" />
+          <span>{copiedToast}</span>
+        </div>
+      )}
       {/* Header Bar */}
       <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 bg-[#090C13]/90 border border-white/10 rounded-2xl p-5 backdrop-blur-xl">
         <div>
@@ -1398,22 +1430,25 @@ export default function GrafanaPage() {
                     >
                       <div className="flex items-center justify-between gap-1">
                         <div className="flex items-center gap-1 min-w-0">
-                          <span className="text-xs font-bold text-white select-text" data-allow-copy="true">
-                            {item.ticket_number}
-                          </span>
                           <button
                             type="button"
                             onClick={(e) => {
                               e.stopPropagation();
-                              copyQuickText(`feed-ral-num-${item.id}`, extractTicketNumberOnly(item.ticket_number));
+                              copyQuickText(`feed-ral-num-${item.id}`, item.ticket_number, true);
                             }}
-                            title={`Copiar numeração: ${extractTicketNumberOnly(item.ticket_number)}`}
-                            className="p-0.5 rounded hover:bg-white/10 text-slate-400 hover:text-sky-300 transition cursor-pointer"
+                            onCopy={(e) => {
+                              e.preventDefault();
+                              e.clipboardData.setData('text/plain', extractTicketNumberOnly(item.ticket_number));
+                            }}
+                            title={`Clique para copiar apenas o número: ${extractTicketNumberOnly(item.ticket_number)}`}
+                            className="inline-flex items-center gap-1 text-xs font-bold text-white hover:text-sky-300 transition select-text cursor-pointer"
+                            data-allow-copy="true"
                           >
+                            <span>{item.ticket_number}</span>
                             {copiedId === `feed-ral-num-${item.id}` ? (
-                              <Check className="w-3 h-3 text-emerald-400" />
+                              <Check className="w-3 h-3 text-emerald-400 shrink-0" />
                             ) : (
-                              <Copy className="w-3 h-3" />
+                              <Copy className="w-3 h-3 text-slate-400 shrink-0" />
                             )}
                           </button>
                         </div>
@@ -1477,22 +1512,25 @@ export default function GrafanaPage() {
                     >
                       <div className="flex items-center justify-between gap-1">
                         <div className="flex items-center gap-1 min-w-0">
-                          <span className="text-xs font-bold text-white select-text" data-allow-copy="true">
-                            {item.ticket_number}
-                          </span>
                           <button
                             type="button"
                             onClick={(e) => {
                               e.stopPropagation();
-                              copyQuickText(`feed-rec-num-${item.id}`, extractTicketNumberOnly(item.ticket_number));
+                              copyQuickText(`feed-rec-num-${item.id}`, item.ticket_number, true);
                             }}
-                            title={`Copiar numeração: ${extractTicketNumberOnly(item.ticket_number)}`}
-                            className="p-0.5 rounded hover:bg-white/10 text-slate-400 hover:text-sky-300 transition cursor-pointer"
+                            onCopy={(e) => {
+                              e.preventDefault();
+                              e.clipboardData.setData('text/plain', extractTicketNumberOnly(item.ticket_number));
+                            }}
+                            title={`Clique para copiar apenas o número: ${extractTicketNumberOnly(item.ticket_number)}`}
+                            className="inline-flex items-center gap-1 text-xs font-bold text-white hover:text-sky-300 transition select-text cursor-pointer"
+                            data-allow-copy="true"
                           >
+                            <span>{item.ticket_number}</span>
                             {copiedId === `feed-rec-num-${item.id}` ? (
-                              <Check className="w-3 h-3 text-emerald-400" />
+                              <Check className="w-3 h-3 text-emerald-400 shrink-0" />
                             ) : (
-                              <Copy className="w-3 h-3" />
+                              <Copy className="w-3 h-3 text-slate-400 shrink-0" />
                             )}
                           </button>
                         </div>
@@ -1872,9 +1910,14 @@ export default function GrafanaPage() {
                                 type="button"
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  copyQuickText(`num-${t.id}`, extractTicketNumberOnly(t.ticket_number));
+                                  copyQuickText(`num-${t.id}`, t.ticket_number, true);
                                 }}
-                                title={`Copiar apenas numeração: ${extractTicketNumberOnly(t.ticket_number)}`}
+                                onCopy={(e) => {
+                                  e.preventDefault();
+                                  e.clipboardData.setData('text/plain', extractTicketNumberOnly(t.ticket_number));
+                                }}
+                                data-allow-copy="true"
+                                title={`Clique para copiar apenas o número: ${extractTicketNumberOnly(t.ticket_number)}`}
                                 className="group/num inline-flex items-center gap-1.5 text-[15px] font-extrabold text-white hover:text-sky-300 tracking-tight truncate select-text transition cursor-pointer"
                               >
                                 <span className="truncate">{t.ticket_number}</span>
@@ -2066,11 +2109,17 @@ export default function GrafanaPage() {
                         onClick={() =>
                           copyQuickText(
                             `detail-num-${detailTicket.id}`,
-                            extractTicketNumberOnly(detailTicket.ticket_number),
+                            detailTicket.ticket_number,
+                            true,
                           )
                         }
-                        title={`Copiar apenas numeração: ${extractTicketNumberOnly(detailTicket.ticket_number)}`}
-                        className="group/dnum inline-flex items-center gap-1.5 text-lg font-extrabold text-white hover:text-sky-300 tracking-tight transition cursor-pointer"
+                        onCopy={(e) => {
+                          e.preventDefault();
+                          e.clipboardData.setData('text/plain', extractTicketNumberOnly(detailTicket.ticket_number));
+                        }}
+                        data-allow-copy="true"
+                        title={`Clique para copiar apenas o número: ${extractTicketNumberOnly(detailTicket.ticket_number)}`}
+                        className="group/dnum inline-flex items-center gap-1.5 text-lg font-extrabold text-white hover:text-sky-300 tracking-tight select-text transition cursor-pointer"
                       >
                         <span>{detailTicket.ticket_number}</span>
                         {copiedId === `detail-num-${detailTicket.id}` ? (
@@ -2900,22 +2949,25 @@ export default function GrafanaPage() {
                     >
                       <div className="flex items-center justify-between gap-1">
                         <div className="flex items-center gap-1 min-w-0">
-                          <span className="text-xs font-bold text-white select-text" data-allow-copy="true">
-                            {item.ticket_number}
-                          </span>
                           <button
                             type="button"
                             onClick={(e) => {
                               e.stopPropagation();
-                              copyQuickText(`tl-num-${item.ticket_number}`, extractTicketNumberOnly(item.ticket_number));
+                              copyQuickText(`tl-num-${item.ticket_number}`, item.ticket_number, true);
                             }}
-                            title={`Copiar numeração: ${extractTicketNumberOnly(item.ticket_number)}`}
-                            className="p-0.5 rounded hover:bg-white/10 text-slate-400 hover:text-sky-300 transition cursor-pointer"
+                            onCopy={(e) => {
+                              e.preventDefault();
+                              e.clipboardData.setData('text/plain', extractTicketNumberOnly(item.ticket_number));
+                            }}
+                            data-allow-copy="true"
+                            title={`Clique para copiar apenas o número: ${extractTicketNumberOnly(item.ticket_number)}`}
+                            className="inline-flex items-center gap-1 text-xs font-bold text-white hover:text-sky-300 transition select-text cursor-pointer"
                           >
+                            <span>{item.ticket_number}</span>
                             {copiedId === `tl-num-${item.ticket_number}` ? (
-                              <Check className="w-3 h-3 text-emerald-400" />
+                              <Check className="w-3 h-3 text-emerald-400 shrink-0" />
                             ) : (
-                              <Copy className="w-3 h-3" />
+                              <Copy className="w-3 h-3 text-slate-400 shrink-0" />
                             )}
                           </button>
                         </div>
@@ -3030,8 +3082,13 @@ export default function GrafanaPage() {
                           </span>
                           <button
                             type="button"
-                            onClick={() => copyQuickText(`clr-num-${item.id}`, extractTicketNumberOnly(item.ticket_number))}
-                            title={`Copiar numeração: ${extractTicketNumberOnly(item.ticket_number)}`}
+                            onClick={() => copyQuickText(`clr-num-${item.id}`, item.ticket_number, true)}
+                            onCopy={(e) => {
+                              e.preventDefault();
+                              e.clipboardData.setData('text/plain', extractTicketNumberOnly(item.ticket_number));
+                            }}
+                            data-allow-copy="true"
+                            title={`Clique para copiar apenas o número: ${extractTicketNumberOnly(item.ticket_number)}`}
                             className="inline-flex items-center gap-1 text-xs font-bold text-white hover:text-sky-300 transition select-text cursor-pointer"
                           >
                             <span>{item.ticket_number}</span>
