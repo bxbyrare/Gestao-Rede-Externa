@@ -7483,6 +7483,54 @@ def api_delete_favorite(fav_id):
         print("Backend error log:", e)
         return jsonify({"error": "Erro interno ao processar a requisição."}), 500
 
+
+@app.route('/api/favorites/export', methods=['GET'])
+@login_required
+def api_export_favorites():
+    conn = None
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        cur.execute("""
+            SELECT id, title, link, color, COALESCE(access_count, 0) AS access_count, created_at
+            FROM favorites
+            ORDER BY COALESCE(access_count, 0) DESC, id DESC;
+        """)
+        rows = cur.fetchall()
+        cur.close()
+        conn.close()
+
+        output = io.StringIO()
+        output.write('\ufeff')
+        writer = safe_csv_writer(output, delimiter=';')
+        writer.writerow(['ID', 'Nome', 'Link', 'Cor', 'Acessos', 'Data de Cadastro'])
+
+        for r in rows:
+            dt = r.get('created_at')
+            dt_str = dt.strftime('%d/%m/%Y %H:%M') if hasattr(dt, 'strftime') else str(dt or '')
+            writer.writerow([
+                r.get('id') or '',
+                r.get('title') or '',
+                r.get('link') or '',
+                r.get('color') or 'Vermelho',
+                r.get('access_count') or 0,
+                dt_str,
+            ])
+
+        csv_bytes = output.getvalue().encode('utf-8')
+        filename = f"favoritos_claro_{datetime.datetime.now().strftime('%Y%m%d_%H%M')}.csv"
+        return Response(
+            csv_bytes,
+            mimetype='text/csv; charset=utf-8',
+            headers={'Content-Disposition': f'attachment; filename="{filename}"'},
+        )
+    except Exception as e:
+        if conn:
+            try: conn.close()
+            except Exception: pass
+        print("Error exporting favorites:", e)
+        return jsonify({"error": "Erro ao exportar favoritos."}), 500
+
 # --- ROUTES API ---
 @app.route('/api/routes', methods=['GET', 'POST'], strict_slashes=False)
 @login_required

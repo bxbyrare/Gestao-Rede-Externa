@@ -213,6 +213,7 @@ html[data-theme="light"] .hover\:bg-white\/\[0\.09\]:hover { background-color: r
 html[data-theme="light"] .hover\:bg-white\/\[0\.12\]:hover { background-color: rgb(var(--ink-rgb) / 0.084) !important; }
 html[data-theme="light"] .hover\:bg-white\/\[0\.14\]:hover { background-color: rgb(var(--ink-rgb) / 0.093) !important; }
 html[data-theme="light"] .hover\:bg-white\/\[0\.1\]:hover { background-color: rgb(var(--ink-rgb) / 0.075) !important; }
+html[data-theme="light"] .hover\:border-\[\#e20613\]:hover { border-color: var(--hairline) !important; }
 html[data-theme="light"] .hover\:border-\[\#e20613\]\/30:hover { border-color: var(--hairline) !important; }
 html[data-theme="light"] .hover\:border-\[\#e20613\]\/60:hover { border-color: var(--hairline) !important; }
 html[data-theme="light"] .hover\:border-white\/10:hover { border-color: rgb(var(--ink-rgb) / 0.185) !important; }

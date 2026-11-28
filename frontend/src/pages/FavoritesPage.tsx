@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { ExternalLink, Pencil, Plus, Search, Trash2, Eye } from 'lucide-react';
+import { Download, ExternalLink, Pencil, Plus, Search, Trash2, Eye } from 'lucide-react';
 import { api, ApiError } from '../api/client';
 import type { Favorite } from '../api/types';
 import { Button, Card, Field, Input, PageHeader, Select } from '../components/ui';
@@ -98,17 +98,49 @@ export default function FavoritesPage() {
     window.open(parsedUrl.toString(), '_blank', 'noopener,noreferrer');
   }
 
+  function handleExportFavorites() {
+    if (filtered && filtered.length > 0 && search.trim()) {
+      const header = ['Nome', 'Link', 'Cor', 'Acessos'];
+      const escapeCell = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+      const lines = [
+        header.join(';'),
+        ...filtered.map((f) => [escapeCell(f.title), escapeCell(f.link), escapeCell(f.color), f.access_count ?? 0].join(';')),
+      ];
+      const blob = new Blob(['\ufeff' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `favoritos_filtrados_${new Date().toISOString().slice(0, 10)}.csv`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      return;
+    }
+    window.open('/api/favorites/export', '_blank', 'noopener,noreferrer');
+  }
+
   return (
     <div>
       <PageHeader
         title="Favoritos"
         subtitle="Links e ferramentas de uso frequente da operação"
         actions={
-          canCreate ? (
-            <Button onClick={openCreate} className="bg-white hover:bg-neutral-100 text-black shadow-sm font-semibold rounded-xl">
-              <Plus className="w-4 h-4" /> Cadastrar Favorito
+          <div className="flex items-center gap-2 flex-wrap">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={handleExportFavorites}
+              disabled={!favorites || favorites.length === 0}
+            >
+              <Download className="w-4 h-4" /> Exportar Favoritos
             </Button>
-          ) : undefined
+            {canCreate && (
+              <Button type="button" onClick={openCreate}>
+                <Plus className="w-4 h-4" /> Cadastrar Favorito
+              </Button>
+            )}
+          </div>
         }
       />
 
@@ -159,9 +191,9 @@ export default function FavoritesPage() {
                 <div className="flex items-center gap-2 pt-3 border-t border-white/[0.06]">
                   <button
                     onClick={() => handleAccess(fav)}
-                    className="flex-1 h-9 px-3 rounded-xl bg-white/[0.05] hover:bg-white text-neutral-200 hover:text-black border border-white/10 hover:border-transparent text-xs font-semibold flex items-center justify-center gap-2 transition-all active:scale-[0.98] cursor-pointer"
+                    className="flex-1 h-9 px-3 rounded-xl bg-white/[0.05] hover:bg-[#e20613] text-neutral-200 hover:text-white border border-white/10 hover:border-[#e20613] text-xs font-semibold flex items-center justify-center gap-2 transition-all active:scale-[0.98] cursor-pointer"
                   >
-                    <ExternalLink className="w-3.5 h-3.5 text-neutral-400 group-hover:text-black transition-colors" /> Acessar Link
+                    <ExternalLink className="w-3.5 h-3.5 text-neutral-400 group-hover:text-current transition-colors" /> Acessar Link
                   </button>
                   {canEdit && (
                     <button

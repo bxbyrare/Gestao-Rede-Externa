@@ -167,6 +167,10 @@ html[data-theme="light"] [class~="bg-white"][class~="text-black"] {
   background-color: #000000 !important;
   color: #ffffff !important;
 }
+html[data-theme="light"] [class~="bg-white"][class~="text-black"]:hover {
+  background-color: #1f2937 !important;
+  color: #ffffff !important;
+}
 html[data-theme="light"] [class~="bg-white"][class~="text-black"] * { color: inherit !important; }
 
 html[data-theme="light"] select option { background: #ffffff; color: #000000; }
