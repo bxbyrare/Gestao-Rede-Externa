@@ -398,7 +398,7 @@ export default function PreventivaPage() {
       setPreviewPoints(res.points || []);
       setPreviewKm(res.distance_km || 0);
     } catch (err) {
-      setModalError(err instanceof ApiError ? err.message : 'Não foi possível processar o arquivo KMZ.');
+      setModalError(err instanceof ApiError ? err.message : 'Não foi possível processar o arquivo enviado.');
       setPreviewPaths([]);
       setPreviewPoints([]);
       setPreviewKm(0);
@@ -1005,15 +1005,15 @@ export default function PreventivaPage() {
             </Field>
           </div>
 
-          {/* 3. Carregar KMZ */}
+          {/* 3. Carregar KMZ / KML / CSV */}
           <div>
             <label className="block text-[11px] font-bold text-neutral-400 uppercase tracking-[0.1em] mb-1.5">
-              Carregar KMZ {editingItem ? '(Opcional para substituir)' : '*'}
+              Carregar KMZ ou CSV {editingItem ? '(Opcional para substituir)' : '*'}
             </label>
             <input
               ref={fileInputRef}
               type="file"
-              accept=".kmz,.kml"
+              accept=".kmz,.kml,.csv"
               className="hidden"
               onChange={(e) => handleSelectKmzFile(e.target.files?.[0] || null)}
             />
@@ -1028,10 +1028,10 @@ export default function PreventivaPage() {
                 </div>
                 <div className="min-w-0">
                   <div className="text-sm font-bold text-white truncate">
-                    {previewFilename || 'Clique para selecionar o arquivo .KMZ'}
+                    {previewFilename || 'Clique para selecionar o arquivo .KMZ, .KML ou .CSV'}
                   </div>
                   <div className="text-xs text-neutral-400">
-                    Plotagem automática em vermelho (linha tamanho 4) e cálculo de KM
+                    Plotagem automática em vermelho (linha tamanho 4) e cálculo de KM (.kmz, .kml, .csv)
                   </div>
                 </div>
               </div>

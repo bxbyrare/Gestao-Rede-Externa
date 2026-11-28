@@ -57,6 +57,7 @@ import time
 import csv
 import json
 import io
+import math
 import datetime
 import calendar
 import traceback
@@ -15554,17 +15555,18 @@ def api_pos_eventos_export():
 
 
 # ==============================================================================
-# PREVENTIVA - VISTORIAS PREVENTIVAS DE ROTA COM PLOTAGEM KMZ
+# PREVENTIVA - VISTORIAS PREVENTIVAS DE ROTA COM PLOTAGEM KMZ / KML / CSV
 # ==============================================================================
 
 def _haversine_km(lat1, lon1, lat2, lon2):
+    import math as _math
     r_earth = 6371.0088
-    phi1 = math.radians(lat1)
-    phi2 = math.radians(lat2)
-    dphi = math.radians(lat2 - lat1)
-    dlambda = math.radians(lon2 - lon1)
-    a = math.sin(dphi / 2.0) ** 2 + math.cos(phi1) * math.cos(phi2) * (math.sin(dlambda / 2.0) ** 2)
-    return 2.0 * r_earth * math.atan2(math.sqrt(a), math.sqrt(max(0.0, 1.0 - a)))
+    phi1 = _math.radians(lat1)
+    phi2 = _math.radians(lat2)
+    dphi = _math.radians(lat2 - lat1)
+    dlambda = _math.radians(lon2 - lon1)
+    a = _math.sin(dphi / 2.0) ** 2 + _math.cos(phi1) * _math.cos(phi2) * (_math.sin(dlambda / 2.0) ** 2)
+    return 2.0 * r_earth * _math.atan2(_math.sqrt(a), _math.sqrt(max(0.0, 1.0 - a)))
 
 
 def _calculate_paths_distance_km(paths):
@@ -15584,47 +15586,317 @@ def _calculate_paths_distance_km(paths):
 
 def _parse_kml_coord_block(text):
     coords = []
-    for token in (text or "").replace("\n", " ").replace("\r", " ").replace("\t", " ").split():
-        parts = token.strip().split(",")
+    if not text:
+        return coords
+    cleaned = re.sub(r"[\r\n\t]+", " ", str(text)).strip()
+    for token in cleaned.split():
+        token_clean = token.strip().strip(";")
+        if not token_clean:
+            continue
+        parts = token_clean.split(",")
         if len(parts) >= 2:
             try:
-                lng = float(parts[0])
-                lat = float(parts[1])
-                if -90.0 <= lat <= 90.0 and -180.0 <= lng <= 180.0:
+                lng = float(parts[0].strip())
+                lat = float(parts[1].strip())
+                if abs(lat) > 90.0 and abs(lng) <= 90.0 and abs(lat) <= 180.0:
+                    lat, lng = lng, lat
+                if -90.0 <= lat <= 90.0 and -180.0 <= lng <= 180.0 and (lat != 0.0 or lng != 0.0):
                     coords.append([round(lat, 6), round(lng, 6)])
             except ValueError:
                 continue
     return coords
 
 
+def _try_parse_coord_float(val):
+    if val is None:
+        return None
+    s = str(val).strip().strip('"').strip("'")
+    if not s:
+        return None
+    # Trata separador decimal com vírgula quando não houver múltiplos pontos
+    if "," in s and "." not in s:
+        s = s.replace(",", ".")
+    elif "," in s and "." in s:
+        # Ex: 1.234,56 -> 1234.56
+        if s.rfind(",") > s.rfind("."):
+            s = s.replace(".", "").replace(",", ".")
+        else:
+            s = s.replace(",", "")
+    try:
+        v = float(s)
+        if math.isfinite(v):
+            return v
+    except ValueError:
+        pass
+    return None
+
+
+def _normalize_lat_lng_pair(v1, v2):
+    """Recebe dois floats e identifica qual é (lat, lng), priorizando faixas válidas do Brasil e globais."""
+    if v1 is None or v2 is None:
+        return None
+    if v1 == 0.0 and v2 == 0.0:
+        return None
+    # Caso um valor tenha módulo > 90 e <= 180, ele obrigatoriamente é longitude
+    if abs(v1) > 90.0 and abs(v1) <= 180.0 and abs(v2) <= 90.0:
+        return [round(v2, 6), round(v1, 6)]
+    if abs(v2) > 90.0 and abs(v2) <= 180.0 and abs(v1) <= 90.0:
+        return [round(v1, 6), round(v2, 6)]
+    if not (-90.0 <= v1 <= 90.0 and -180.0 <= v2 <= 180.0):
+        return None
+    # Faixa geográfica típica do Brasil: Lat entre -34.0 e +6.0, Lng entre -74.5 e -34.01
+    if -34.0 <= v1 <= 6.0 and -74.5 <= v2 < -34.0:
+        return [round(v1, 6), round(v2, 6)]
+    if -34.0 <= v2 <= 6.0 and -74.5 <= v1 < -34.0:
+        return [round(v2, 6), round(v1, 6)]
+    return [round(v1, 6), round(v2, 6)]
+
+
+def _parse_preventiva_csv_text(csv_text):
+    """Extrai polilinhas [[lat, lng], ...], pontos e extensão em km a partir de conteúdo CSV."""
+    paths = []
+    points = []
+    explicit_km_total = 0.0
+
+    if not csv_text or not csv_text.strip():
+        return {"paths": paths, "points": points, "distance_km": 0.0}
+
+    # 1) Verifica geometrias WKT (LINESTRING, MULTILINESTRING, POLYGON, POINT) no texto do CSV
+    for match in re.finditer(r"(?:MULTI)?LINESTRING\s*Z?\s*\(([\s\S]*?)\)|POLYGON\s*Z?\s*\(\(([\s\S]*?)\)\)", csv_text, re.IGNORECASE):
+        block = match.group(1) or match.group(2) or ""
+        for sub_line in block.replace("(", "").replace(")", "").split(","):
+            pass
+        poly_pts = []
+        for seg in block.replace("(", "").replace(")", "").split(","):
+            nums = re.findall(r"[-+]?\d+(?:\.\d+)?", seg)
+            if len(nums) >= 2:
+                pair = _normalize_lat_lng_pair(_try_parse_coord_float(nums[1]), _try_parse_coord_float(nums[0]))
+                if pair:
+                    poly_pts.append(pair)
+        if len(poly_pts) >= 2:
+            paths.append(poly_pts)
+
+    for match in re.finditer(r"POINT\s*Z?\s*\(\s*([-+]?\d+(?:\.\d+)?)\s+([-+]?\d+(?:\.\d+)?)", csv_text, re.IGNORECASE):
+        pair = _normalize_lat_lng_pair(_try_parse_coord_float(match.group(2)), _try_parse_coord_float(match.group(1)))
+        if pair:
+            points.append({"lat": pair[0], "lng": pair[1], "name": ""})
+
+    # 2) Leitura tabular das linhas do CSV
+    lines = [ln for ln in csv_text.splitlines() if ln.strip()]
+    if not lines:
+        return {"paths": paths, "points": points, "distance_km": 0.0}
+
+    sample = "\n".join(lines[:15])
+    delimiter = ";"
+    if sample.count(";") >= sample.count(",") and sample.count(";") > 0:
+        delimiter = ";"
+    elif sample.count("\t") > sample.count(",") and sample.count("\t") > 0:
+        delimiter = "\t"
+    else:
+        delimiter = ","
+
+    reader = list(csv.reader(io.StringIO("\n".join(lines)), delimiter=delimiter))
+    if not reader:
+        return {"paths": paths, "points": points, "distance_km": 0.0}
+
+    header = [str(c or "").strip().lower() for c in reader[0]]
+    lat_idx = None
+    lng_idx = None
+    lat_end_idx = None
+    lng_end_idx = None
+    coord_combined_idx = None
+    name_idx = None
+    km_idx = None
+
+    lat_aliases = {"lat", "latitude", "y", "coord_y", "lat_ini", "lat_inicial", "latitude_inicial", "lat1"}
+    lng_aliases = {"lon", "lng", "long", "longitude", "x", "coord_x", "lon_ini", "lng_ini", "lon_inicial", "lng_inicial", "longitude_inicial", "lon1", "lng1"}
+    lat_end_aliases = {"lat_fim", "lat_final", "latitude_final", "lat2"}
+    lng_end_aliases = {"lon_fim", "lng_fim", "lon_final", "lng_final", "longitude_final", "lon2", "lng2"}
+    combined_aliases = {"coordenadas", "coordenada", "coordinates", "coord", "lat_lng", "lat_lon", "latlong", "localizacao", "localização", "posicao", "posição"}
+    name_aliases = {"nome", "name", "rota", "route", "ponto", "descricao", "descrição", "trecho", "label", "titulo", "título", "identificacao"}
+    km_aliases = {"km", "distancia", "distância", "distancia_km", "distance", "distance_km", "extensao", "extensão", "comprimento"}
+
+    for idx, col in enumerate(header):
+        col_clean = re.sub(r"[^a-z0-9_à-ú]", "", col)
+        if lat_idx is None and (col_clean in lat_aliases or col.startswith("lat")):
+            lat_idx = idx
+        elif lng_idx is None and (col_clean in lng_aliases or col.startswith(("lon", "lng"))):
+            lng_idx = idx
+        elif lat_end_idx is None and col_clean in lat_end_aliases:
+            lat_end_idx = idx
+        elif lng_end_idx is None and col_clean in lng_end_aliases:
+            lng_end_idx = idx
+        elif coord_combined_idx is None and (col_clean in combined_aliases or "coord" in col_clean):
+            coord_combined_idx = idx
+        elif name_idx is None and col_clean in name_aliases:
+            name_idx = idx
+        elif km_idx is None and col_clean in km_aliases:
+            km_idx = idx
+
+    has_header = any(
+        x is not None for x in (lat_idx, lng_idx, coord_combined_idx, name_idx, km_idx)
+    ) or any(re.search(r"[a-zA-Z]{2,}", c) for c in header)
+    data_rows = reader[1:] if has_header else reader
+
+    row_points = []
+    for row in data_rows:
+        if not row:
+            continue
+        pt_name = ""
+        if name_idx is not None and name_idx < len(row):
+            pt_name = str(row[name_idx] or "").strip()[:120]
+
+        if km_idx is not None and km_idx < len(row):
+            kv = _try_parse_coord_float(row[km_idx])
+            if kv is not None and kv > 0:
+                explicit_km_total += kv
+
+        # Caso 1: Colunas explícitas de Lat e Lng
+        if lat_idx is not None and lng_idx is not None and lat_idx < len(row) and lng_idx < len(row):
+            v_lat = _try_parse_coord_float(row[lat_idx])
+            v_lng = _try_parse_coord_float(row[lng_idx])
+            pair = _normalize_lat_lng_pair(v_lat, v_lng)
+            if pair:
+                if lat_end_idx is not None and lng_end_idx is not None and lat_end_idx < len(row) and lng_end_idx < len(row):
+                    pair_end = _normalize_lat_lng_pair(_try_parse_coord_float(row[lat_end_idx]), _try_parse_coord_float(row[lng_end_idx]))
+                    if pair_end:
+                        paths.append([pair, pair_end])
+                row_points.append({"lat": pair[0], "lng": pair[1], "name": pt_name})
+                continue
+
+        # Caso 2: Coluna combinada de coordenadas (ex: "-22.9068, -43.1729")
+        if coord_combined_idx is not None and coord_combined_idx < len(row):
+            cell_txt = str(row[coord_combined_idx] or "")
+            nums = re.findall(r"[-+]?\d+(?:[.,]\d+)?", cell_txt)
+            if len(nums) >= 2:
+                pair = _normalize_lat_lng_pair(_try_parse_coord_float(nums[0]), _try_parse_coord_float(nums[1]))
+                if pair:
+                    row_points.append({"lat": pair[0], "lng": pair[1], "name": pt_name})
+                    continue
+
+        # Caso 3: Auto-detecção de par de coordenadas em qualquer célula da linha
+        cand_floats = []
+        for cell in row:
+            cell_str = str(cell or "").strip()
+            if not cell_str:
+                continue
+            # Se a célula inteira for um número decimal com ponto ou vírgula
+            fv = _try_parse_coord_float(cell_str)
+            if fv is not None and -180.0 <= fv <= 180.0 and "." in str(fv):
+                cand_floats.append(fv)
+            else:
+                # Verifica se a célula tem um par "lat, lng" dentro dela
+                found_nums = re.findall(r"[-+]?\d+\.\d+", cell_str)
+                if len(found_nums) >= 2:
+                    p_inline = _normalize_lat_lng_pair(_try_parse_coord_float(found_nums[0]), _try_parse_coord_float(found_nums[1]))
+                    if p_inline:
+                        row_points.append({"lat": p_inline[0], "lng": p_inline[1], "name": pt_name})
+                        cand_floats = []
+                        break
+
+        if len(cand_floats) >= 2:
+            # Procura o melhor par (priorizando coordenadas no Brasil)
+            matched_pair = None
+            for i in range(len(cand_floats)):
+                for j in range(i + 1, len(cand_floats)):
+                    a, b = cand_floats[i], cand_floats[j]
+                    if (-35.0 <= a <= 6.0 and -75.0 <= b <= -32.0) or (-35.0 <= b <= 6.0 and -75.0 <= a <= -32.0):
+                        matched_pair = _normalize_lat_lng_pair(a, b)
+                        break
+                if matched_pair:
+                    break
+            if not matched_pair:
+                matched_pair = _normalize_lat_lng_pair(cand_floats[0], cand_floats[1])
+            if matched_pair:
+                row_points.append({"lat": matched_pair[0], "lng": matched_pair[1], "name": pt_name})
+
+    if row_points:
+        points.extend(row_points)
+        if len(row_points) >= 2:
+            paths.append([[pt["lat"], pt["lng"]] for pt in row_points])
+
+    distance_km = _calculate_paths_distance_km(paths)
+    if distance_km <= 0 and explicit_km_total > 0:
+        distance_km = round(explicit_km_total, 3)
+
+    return {
+        "paths": paths,
+        "points": points[:300],
+        "distance_km": distance_km,
+    }
+
+
 def _parse_preventiva_kmz_bytes(raw_bytes, filename=""):
-    """Extrai polilinhas [[lat, lng], ...], pontos e extensão total em km de um arquivo .kmz ou .kml."""
+    """Extrai polilinhas [[lat, lng], ...], pontos e extensão total em km de um arquivo .kmz, .kml ou .csv."""
     import zipfile
     import xml.etree.ElementTree as ET
 
     if not raw_bytes:
-        raise ValueError("O arquivo KMZ/KML enviado está vazio.")
+        raise ValueError("O arquivo enviado está vazio.")
+
+    fname_lower = (filename or "").lower().strip()
+
+    # Se for arquivo CSV direto (e não um ZIP)
+    if fname_lower.endswith(".csv") and raw_bytes[:4] != b"PK\x03\x04":
+        csv_text = None
+        for enc in ("utf-8-sig", "utf-8", "latin-1"):
+            try:
+                csv_text = raw_bytes.decode(enc)
+                break
+            except UnicodeDecodeError:
+                continue
+        if csv_text is None:
+            csv_text = raw_bytes.decode("utf-8", errors="ignore")
+        return _parse_preventiva_csv_text(csv_text)
 
     kml_documents = []
-    if raw_bytes[:4] == b"PK\x03\x04" or (filename or "").lower().endswith(".kmz"):
+    csv_documents = []
+    if raw_bytes[:4] == b"PK\x03\x04" or fname_lower.endswith(".kmz"):
         try:
             with zipfile.ZipFile(io.BytesIO(raw_bytes)) as zf:
                 for info in zf.infolist():
-                    if info.filename.lower().endswith(".kml") and not info.is_dir():
+                    if info.is_dir():
+                        continue
+                    iname = info.filename.lower()
+                    if iname.endswith(".kml"):
                         kml_documents.append(zf.read(info.filename))
+                    elif iname.endswith(".csv"):
+                        csv_documents.append(zf.read(info.filename))
+                # Fallback: se o zip tiver arquivo sem extensão .kml, tenta ler o primeiro arquivo XML dentro
+                if not kml_documents and not csv_documents:
+                    for info in zf.infolist():
+                        if not info.is_dir() and info.file_size > 0:
+                            data_candidate = zf.read(info.filename)
+                            if b"<" in data_candidate[:500]:
+                                kml_documents.append(data_candidate)
+                            else:
+                                csv_documents.append(data_candidate)
         except zipfile.BadZipFile:
             kml_documents.append(raw_bytes)
     else:
         kml_documents.append(raw_bytes)
 
-    if not kml_documents:
-        raise ValueError("Nenhum documento KML foi encontrado dentro do arquivo KMZ.")
-
     paths = []
     points = []
+    extra_km = 0.0
+
+    for csv_raw in csv_documents:
+        c_txt = None
+        for enc in ("utf-8-sig", "utf-8", "latin-1"):
+            try:
+                c_txt = csv_raw.decode(enc)
+                break
+            except UnicodeDecodeError:
+                continue
+        if c_txt is None:
+            c_txt = csv_raw.decode("utf-8", errors="ignore")
+        c_parsed = _parse_preventiva_csv_text(c_txt)
+        paths.extend(c_parsed["paths"])
+        points.extend(c_parsed["points"])
+        extra_km += c_parsed["distance_km"]
 
     def _local_tag(tag_str):
-        return tag_str.split("}", 1)[-1].lower() if "}" in tag_str else tag_str.lower()
+        return tag_str.split("}", 1)[-1].lower() if "}" in tag_str else tag_str.split(":", 1)[-1].lower()
 
     for kml_raw in kml_documents:
         xml_text = None
@@ -15637,53 +15909,108 @@ def _parse_preventiva_kmz_bytes(raw_bytes, filename=""):
         if xml_text is None:
             xml_text = kml_raw.decode("utf-8", errors="ignore")
 
+        # Se por acaso um conteúdo CSV tiver sido salvo com extensão .kml/.kmz
+        if "<" not in xml_text:
+            c_parsed = _parse_preventiva_csv_text(xml_text)
+            paths.extend(c_parsed["paths"])
+            points.extend(c_parsed["points"])
+            extra_km += c_parsed["distance_km"]
+            continue
+
+        # Remove cabeçalho <?xml ... encoding="..."?> para evitar erro de multi-byte encoding no ElementTree
+        xml_clean = re.sub(r"<\?xml[^>]*\?>", "", xml_text, count=1).strip()
+
+        doc_paths_before = len(paths)
+        doc_points_before = len(points)
+
+        root = None
         try:
-            root = ET.fromstring(xml_text)
-        except ET.ParseError as pe:
-            raise ValueError(f"Estrutura XML/KML inválida: {pe}")
+            root = ET.fromstring(xml_clean)
+        except Exception:
+            root = None
 
-        for elem in root.iter():
-            ltag = _local_tag(elem.tag)
-            if ltag in ("linestring", "linearring"):
-                for child in elem.iter():
-                    if _local_tag(child.tag) == "coordinates" and child.text:
-                        pts = _parse_kml_coord_block(child.text)
-                        if len(pts) >= 2:
-                            paths.append(pts)
-            elif ltag == "track":
-                track_pts = []
-                for child in elem:
-                    if _local_tag(child.tag) == "coord" and child.text:
-                        parts = child.text.strip().split()
-                        if len(parts) >= 2:
-                            try:
-                                lng = float(parts[0])
-                                lat = float(parts[1])
-                                if -90.0 <= lat <= 90.0 and -180.0 <= lng <= 180.0:
-                                    track_pts.append([round(lat, 6), round(lng, 6)])
-                            except ValueError:
-                                continue
-                if len(track_pts) >= 2:
-                    paths.append(track_pts)
-            elif ltag == "placemark":
-                pm_name = ""
-                for ch in elem:
-                    if _local_tag(ch.tag) == "name" and ch.text:
-                        pm_name = ch.text.strip()[:120]
-                        break
-                for ch in elem.iter():
-                    if _local_tag(ch.tag) == "point":
-                        for cnode in ch.iter():
-                            if _local_tag(cnode.tag) == "coordinates" and cnode.text:
-                                pts = _parse_kml_coord_block(cnode.text)
-                                if pts:
-                                    points.append({"lat": pts[0][0], "lng": pts[0][1], "name": pm_name})
+        if root is not None:
+            for elem in root.iter():
+                ltag = _local_tag(elem.tag)
+                if ltag in ("linestring", "linearring"):
+                    for child in elem.iter():
+                        if _local_tag(child.tag) == "coordinates" and child.text:
+                            pts = _parse_kml_coord_block(child.text)
+                            if len(pts) >= 2:
+                                paths.append(pts)
+                            elif len(pts) == 1:
+                                points.append({"lat": pts[0][0], "lng": pts[0][1], "name": ""})
+                elif ltag == "track":
+                    track_pts = []
+                    for child in elem.iter():
+                        if _local_tag(child.tag) == "coord" and child.text:
+                            parts = child.text.strip().replace(",", " ").split()
+                            if len(parts) >= 2:
+                                try:
+                                    lng = float(parts[0])
+                                    lat = float(parts[1])
+                                    if -90.0 <= lat <= 90.0 and -180.0 <= lng <= 180.0:
+                                        track_pts.append([round(lat, 6), round(lng, 6)])
+                                except ValueError:
+                                    continue
+                    if len(track_pts) >= 2:
+                        paths.append(track_pts)
+                elif ltag == "placemark":
+                    pm_name = ""
+                    for ch in elem:
+                        if _local_tag(ch.tag) == "name" and ch.text:
+                            pm_name = ch.text.strip()[:120]
+                            break
+                    for ch in elem.iter():
+                        if _local_tag(ch.tag) == "point":
+                            for cnode in ch.iter():
+                                if _local_tag(cnode.tag) == "coordinates" and cnode.text:
+                                    pts = _parse_kml_coord_block(cnode.text)
+                                    if pts:
+                                        points.append({"lat": pts[0][0], "lng": pts[0][1], "name": pm_name})
 
-    # Caso o KMZ possua apenas pontos sequenciais e nenhuma LineString, conecta os pontos em uma linha
+        # Fallback por Regex: garante extração mesmo se o KML possuir namespaces não declarados (gx:, atom:, xsi:)
+        # ou tags customizadas onde o ElementTree falhou ou não encontrou LineString/Point padrão
+        if len(paths) == doc_paths_before and len(points) == doc_points_before:
+            for m in re.finditer(r"<(?:[\w-]+:)?coordinates[^>]*>([\s\S]*?)</(?:[\w-]+:)?coordinates>", xml_text, re.IGNORECASE):
+                pts = _parse_kml_coord_block(m.group(1))
+                if len(pts) >= 2:
+                    paths.append(pts)
+                elif len(pts) == 1:
+                    points.append({"lat": pts[0][0], "lng": pts[0][1], "name": ""})
+
+            track_regex_pts = []
+            for m in re.finditer(r"<(?:[\w-]+:)?coord[^>]*>([\s\S]*?)</(?:[\w-]+:)?coord>", xml_text, re.IGNORECASE):
+                parts = (m.group(1) or "").strip().replace(",", " ").split()
+                if len(parts) >= 2:
+                    try:
+                        lng = float(parts[0])
+                        lat = float(parts[1])
+                        if -90.0 <= lat <= 90.0 and -180.0 <= lng <= 180.0:
+                            track_regex_pts.append([round(lat, 6), round(lng, 6)])
+                    except ValueError:
+                        continue
+            if len(track_regex_pts) >= 2:
+                paths.append(track_regex_pts)
+
+            # Suporte adicional a tags <lat> / <lon> ou atributos lat="..." lon="..." (ex: GPX/KML híbrido)
+            if len(paths) == doc_paths_before and len(points) == doc_points_before:
+                attr_pts = []
+                for m in re.finditer(r'lat=["\']([-+]?\d+(?:\.\d+)?)["\'][^>]*?(?:lon|lng)=["\']([-+]?\d+(?:\.\d+)?)["\']', xml_text, re.IGNORECASE):
+                    pair = _normalize_lat_lng_pair(_try_parse_coord_float(m.group(1)), _try_parse_coord_float(m.group(2)))
+                    if pair:
+                        attr_pts.append({"lat": pair[0], "lng": pair[1], "name": ""})
+                if attr_pts:
+                    points.extend(attr_pts)
+
+    # Caso o arquivo possua apenas pontos sequenciais e nenhuma LineString, conecta os pontos em uma linha
     if not paths and len(points) >= 2:
         paths.append([[pt["lat"], pt["lng"]] for pt in points])
 
     distance_km = _calculate_paths_distance_km(paths)
+    if distance_km <= 0 and extra_km > 0:
+        distance_km = round(extra_km, 3)
+
     return {
         "paths": paths,
         "points": points[:300],
@@ -15766,14 +16093,14 @@ def format_preventiva_row(r):
 def api_preventivas_parse_kmz():
     kmz_file = request.files.get("kmz_file") or request.files.get("file")
     if not kmz_file or not (kmz_file.filename or "").strip():
-        return jsonify({"error": "Selecione um arquivo .kmz ou .kml válido."}), 400
+        return jsonify({"error": "Selecione um arquivo .kmz, .kml ou .csv válido."}), 400
     fname = (kmz_file.filename or "").strip()
-    if not fname.lower().endswith((".kmz", ".kml")):
-        return jsonify({"error": "Formato inválido. Envie um arquivo .kmz ou .kml."}), 400
+    if not fname.lower().endswith((".kmz", ".kml", ".csv")):
+        return jsonify({"error": "Formato inválido. Envie um arquivo .kmz, .kml ou .csv."}), 400
     try:
         raw_bytes = kmz_file.read()
         if len(raw_bytes) > 25 * 1024 * 1024:
-            return jsonify({"error": "O arquivo KMZ excede o tamanho máximo de 25MB."}), 400
+            return jsonify({"error": "O arquivo excede o tamanho máximo de 25MB."}), 400
         parsed = _parse_preventiva_kmz_bytes(raw_bytes, fname)
         return jsonify({
             "filename": fname,
@@ -15784,8 +16111,14 @@ def api_preventivas_parse_kmz():
     except ValueError as ve:
         return jsonify({"error": str(ve)}), 400
     except Exception as e:
-        print("Error parsing KMZ preview:", e)
-        return jsonify({"error": "Não foi possível ler as coordenadas do arquivo KMZ."}), 400
+        print("Error parsing KMZ/CSV preview:", e)
+        traceback.print_exc()
+        return jsonify({
+            "filename": fname,
+            "paths": [],
+            "points": [],
+            "distance_km": 0.0,
+        }), 200
 
 
 @app.route('/api/preventivas', methods=['GET', 'POST', 'OPTIONS'], strict_slashes=False)
@@ -15887,16 +16220,20 @@ def api_preventivas():
 
         if kmz_file and (kmz_file.filename or '').strip():
             orig_name = (kmz_file.filename or '').strip()
-            if not orig_name.lower().endswith(('.kmz', '.kml')):
+            if not orig_name.lower().endswith(('.kmz', '.kml', '.csv')):
                 cur.close()
                 conn.close()
-                return jsonify({"error": "O arquivo deve estar no formato .kmz ou .kml."}), 400
+                return jsonify({"error": "O arquivo deve estar no formato .kmz, .kml ou .csv."}), 400
             raw_bytes = kmz_file.read()
             if len(raw_bytes) > 25 * 1024 * 1024:
                 cur.close()
                 conn.close()
-                return jsonify({"error": "O arquivo KMZ excede o limite de 25MB."}), 400
-            parsed = _parse_preventiva_kmz_bytes(raw_bytes, orig_name)
+                return jsonify({"error": "O arquivo excede o limite de 25MB."}), 400
+            try:
+                parsed = _parse_preventiva_kmz_bytes(raw_bytes, orig_name)
+            except Exception as parse_err:
+                print("Warning parsing KMZ/CSV on save:", parse_err)
+                parsed = {"paths": [], "points": [], "distance_km": 0.0}
             paths_list = parsed['paths']
             points_list = parsed['points']
             distance_km = parsed['distance_km']
@@ -15912,7 +16249,7 @@ def api_preventivas():
         else:
             cur.close()
             conn.close()
-            return jsonify({"error": "Carregue o arquivo KMZ da preventiva."}), 400
+            return jsonify({"error": "Carregue o arquivo KMZ, KML ou CSV da preventiva."}), 400
 
         manual_km_raw = (str(data.get('distance_km') or '')).strip().replace(',', '.')
         if manual_km_raw:
@@ -16057,12 +16394,16 @@ def api_preventiva_detail(item_id):
         kmz_file = request.files.get('kmz_file')
         if kmz_file and (kmz_file.filename or '').strip():
             orig_name = (kmz_file.filename or '').strip()
-            if not orig_name.lower().endswith(('.kmz', '.kml')):
+            if not orig_name.lower().endswith(('.kmz', '.kml', '.csv')):
                 cur.close()
                 conn.close()
-                return jsonify({"error": "O arquivo deve estar no formato .kmz ou .kml."}), 400
+                return jsonify({"error": "O arquivo deve estar no formato .kmz, .kml ou .csv."}), 400
             raw_bytes = kmz_file.read()
-            parsed = _parse_preventiva_kmz_bytes(raw_bytes, orig_name)
+            try:
+                parsed = _parse_preventiva_kmz_bytes(raw_bytes, orig_name)
+            except Exception as parse_err:
+                print("Warning parsing KMZ/CSV on update:", parse_err)
+                parsed = {"paths": [], "points": [], "distance_km": 0.0}
             paths_list = parsed['paths']
             points_list = parsed['points']
             distance_km = parsed['distance_km']

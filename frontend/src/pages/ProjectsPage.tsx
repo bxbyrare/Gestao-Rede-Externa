@@ -530,12 +530,12 @@ export default function ProjectsPage() {
         <Field label="Descrição">
           <Textarea rows={3} value={projectForm.description} onChange={(e) => setProjectForm((f) => ({ ...f, description: e.target.value }))} />
         </Field>
-        {/* MAPAS (.KMZ, .KML) */}
+        {/* MAPAS (.KMZ, .KML, .CSV) */}
         <div className="space-y-2">
           <label className="text-xs font-bold text-white flex items-center justify-between">
             <span className="flex items-center gap-1.5">
               <MapPin className="w-3.5 h-3.5 text-rose-400" />
-              <span>Mapas de Rede (.kmz, .kml)</span>
+              <span>Mapas de Rede (.kmz, .kml, .csv)</span>
             </span>
             <span className="text-[11px] font-normal text-zinc-400">{kmzFiles.length} selecionado(s)</span>
           </label>
@@ -547,7 +547,7 @@ export default function ProjectsPage() {
               if (e.dataTransfer.files) {
                 const dropped = Array.from(e.dataTransfer.files).filter(f => {
                   const ext = f.name.toLowerCase();
-                  return ext.endsWith('.kmz') || ext.endsWith('.kml');
+                  return ext.endsWith('.kmz') || ext.endsWith('.kml') || ext.endsWith('.csv');
                 });
                 if (dropped.length > 0) setKmzFiles(prev => [...prev, ...dropped]);
               }
@@ -558,7 +558,7 @@ export default function ProjectsPage() {
               type="file"
               id="kmz-upload-input"
               multiple
-              accept=".kmz,.kml"
+              accept=".kmz,.kml,.csv"
               onChange={(e) => {
                 if (e.target.files) setKmzFiles(prev => [...prev, ...Array.from(e.target.files!)]);
               }}
@@ -567,7 +567,7 @@ export default function ProjectsPage() {
             <label htmlFor="kmz-upload-input" className="cursor-pointer flex flex-col items-center gap-1.5">
               <Upload className="w-5 h-5 text-rose-400" />
               <span className="text-xs font-semibold text-white">Clique para selecionar mapas ou arraste aqui</span>
-              <span className="text-[11px] text-zinc-500">Aceita arquivos KMZ e KML do Google Earth / Autocad</span>
+              <span className="text-[11px] text-zinc-500">Aceita arquivos KMZ, KML e CSV</span>
             </label>
           </div>
 
