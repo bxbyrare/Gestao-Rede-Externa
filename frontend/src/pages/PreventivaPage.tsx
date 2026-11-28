@@ -388,7 +388,7 @@ export default function PreventivaPage() {
     try {
       const fd = new FormData();
       fd.append('kmz_file', file);
-      const res = await api.post<{
+      const res = await api.postFormData<{
         filename: string;
         paths: [number, number][][];
         points: PreventivaPoint[];
@@ -447,11 +447,11 @@ export default function PreventivaPage() {
       }
 
       if (editingItem) {
-        const res = await api.post<{ item: PreventivaItem }>(`/api/preventivas/${editingItem.id}`, fd);
+        const res = await api.postFormData<{ item: PreventivaItem }>(`/api/preventivas/${editingItem.id}`, fd);
         showToast('Preventiva atualizada com sucesso!');
         if (res?.item) setFocusedItemId(res.item.id);
       } else {
-        const res = await api.post<{ item: PreventivaItem }>('/api/preventivas', fd);
+        const res = await api.postFormData<{ item: PreventivaItem }>('/api/preventivas', fd);
         showToast('Preventiva cadastrada e KMZ plotado com sucesso!');
         if (res?.item) setFocusedItemId(res.item.id);
       }

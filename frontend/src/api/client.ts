@@ -105,6 +105,13 @@ async function executeFetch<T>(
 
 async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
   const method = options.method || 'GET';
+  if (options.body instanceof FormData) {
+    return executeFetch<T>(
+      path,
+      { method, body: options.body },
+      { query: options.query, signal: options.signal, timeoutMs: options.timeoutMs ?? 120000 },
+    );
+  }
   const headers: Record<string, string> = {};
   let body: string | undefined;
 
