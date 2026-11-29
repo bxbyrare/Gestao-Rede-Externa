@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Download, MessageCircle, Pencil, Search, Upload, X } from 'lucide-react';
+import { Check, Copy, Download, MessageCircle, Pencil, Search, Upload, X } from 'lucide-react';
 import { api, ApiError } from '../api/client';
 import { Button, Card, Field, Input, PageHeader } from '../components/ui';
 import Modal from '../components/Modal';
@@ -7,6 +7,48 @@ import { hasPermission, useAuth } from '../state/AuthContext';
 
 const TOPICS = ['RAL', 'REC', 'HFC', 'GPON'];
 const MAX_ROUTE_SUGGESTIONS = 30;
+
+function extractTicketNumberOnly(raw: string): string {
+  const clean = (raw || '').trim();
+  if (!clean) return '';
+  const beforeSlash = clean.split('/')[0].trim();
+  const stripped = beforeSlash.replace(/^[A-Za-z]+[-\s]*0*/, '');
+  const digitsOnly = stripped.replace(/\D+/g, '');
+  return digitsOnly || stripped || beforeSlash || clean;
+}
+
+function writeTextToSystemClipboard(text: string) {
+  let execOk = false;
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.setAttribute('data-allow-copy', 'true');
+    ta.style.position = 'fixed';
+    ta.style.top = '0';
+    ta.style.left = '0';
+    ta.style.width = '1px';
+    ta.style.height = '1px';
+    ta.style.opacity = '0';
+    ta.style.pointerEvents = 'none';
+    document.body.appendChild(ta);
+    ta.focus({ preventScroll: true });
+    ta.select();
+    ta.setSelectionRange(0, text.length);
+    execOk = document.execCommand('copy');
+    document.body.removeChild(ta);
+  } catch {
+    // fallback para Clipboard API
+  }
+
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).catch(() => {
+      if (!execOk) {
+        // ignore
+      }
+    });
+  }
+}
 
 // A plain <select> with tens of thousands of <option>s (this base has
 // 60k+ records → ~29k distinct routes) freezes the browser on open.
@@ -99,6 +141,21 @@ export default function BuscadorPage() {
   const [uploadFile, setUploadFile] = useState<File | null>(null);
   const [isUploading, setIsUploading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [copiedToast, setCopiedToast] = useState<string | null>(null);
+
+  function handleCopyTicketNumber(key: string, rawVal: string) {
+    const clean = (rawVal || '').trim();
+    if (!clean || clean === '-') return;
+    const numOnly = extractTicketNumberOnly(clean);
+    writeTextToSystemClipboard(numOnly);
+    setCopiedKey(key);
+    setCopiedToast(`Copiado (Ctrl+V): ${numOnly}`);
+    setTimeout(() => {
+      setCopiedKey((curr) => (curr === key ? null : curr));
+      setCopiedToast((curr) => (curr === `Copiado (Ctrl+V): ${numOnly}` ? null : curr));
+    }, 2200);
+  }
 
   const load = useCallback((signal?: AbortSignal) => {
     setLoading(true);
@@ -196,6 +253,12 @@ export default function BuscadorPage() {
 
   return (
     <div>
+      {copiedToast && (
+        <div className="fixed bottom-5 right-5 z-[100] flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 text-white text-xs font-extrabold shadow-2xl border border-emerald-400/50 animate-in">
+          <Check className="w-4 h-4 shrink-0" />
+          <span>{copiedToast}</span>
+        </div>
+      )}
       <PageHeader
         title="Buscador"
         subtitle="Consulta de bases de falhas RAL, REC, HFC e GPON"
@@ -257,8 +320,8 @@ export default function BuscadorPage() {
       ) : rows.length === 0 ? (
         <Card className="p-10 text-center text-sm text-[var(--color-text-muted)]">Nenhum registro encontrado para esta base.</Card>
       ) : (
-        <Card className="overflow-x-auto">
-          <table className="w-full text-sm whitespace-nowrap">
+        <Card className="overflow-x-auto select-text" data-allow-copy="true">
+          <table className="w-full text-sm whitespace-nowrap select-text" data-allow-copy="true">
             <thead>
               <tr className="text-left text-[10px] uppercase tracking-wider text-[var(--color-text-faint)] border-b border-white/10">
                 {columns.map((c) => <th key={c} className="px-4 py-3">{c}</th>)}
@@ -278,17 +341,45 @@ export default function BuscadorPage() {
                 const c6 = r[6];
                 const c7 = r[7];
                 const c8 = r[8];
+                const copyId = `busc-num-${id}`;
+                const extractedNum = extractTicketNumberOnly(c2 || '');
                 return (
                   <tr key={id} className={`border-b border-white/5 last:border-0 hover:bg-white/[0.02] ${isEdited ? 'bg-[var(--color-accent)]/5' : ''}`}>
-                    <td className="px-4 py-2.5">{c1 || '-'}</td>
-                    <td className="px-4 py-2.5 mono">{c2 || '-'}</td>
-                    <td className="px-4 py-2.5">{c3 || '-'}</td>
-                    <td className="px-4 py-2.5">{c4 || '-'}</td>
-                    <td className="px-4 py-2.5 font-semibold text-emerald-400">{dist || '-'}</td>
-                    <td className="px-4 py-2.5 text-cyan-300 font-mono">{ref || '-'}</td>
-                    <td className="px-4 py-2.5">{c6 || '-'}</td>
-                    <td className="px-4 py-2.5">{c7 || '-'}</td>
-                    <td className="px-4 py-2.5">{c8 || '-'}</td>
+                    <td className="px-4 py-2.5 select-text" data-allow-copy="true">{c1 || '-'}</td>
+                    <td className="px-4 py-2.5 mono select-text" data-allow-copy="true">
+                      {c2 && c2 !== '-' ? (
+                        <button
+                          type="button"
+                          onClick={() => handleCopyTicketNumber(copyId, c2)}
+                          onCopy={(e) => {
+                            e.preventDefault();
+                            e.clipboardData.setData('text/plain', extractedNum);
+                          }}
+                          data-allow-copy="true"
+                          title={`Clique para copiar o número: ${extractedNum}`}
+                          className="group/bnum inline-flex items-center gap-1.5 font-mono font-bold hover:text-sky-400 transition select-text cursor-pointer"
+                        >
+                          <span>{c2}</span>
+                          {copiedKey === copyId ? (
+                            <span className="inline-flex items-center gap-0.5 text-[11px] font-bold text-emerald-400">
+                              <Check className="w-3.5 h-3.5 shrink-0" />
+                              <span>{extractedNum}</span>
+                            </span>
+                          ) : (
+                            <Copy className="w-3.5 h-3.5 opacity-60 group-hover/bnum:opacity-100 group-hover/bnum:text-sky-400 shrink-0 transition" />
+                          )}
+                        </button>
+                      ) : (
+                        '-'
+                      )}
+                    </td>
+                    <td className="px-4 py-2.5 select-text" data-allow-copy="true">{c3 || '-'}</td>
+                    <td className="px-4 py-2.5 select-text" data-allow-copy="true">{c4 || '-'}</td>
+                    <td className="px-4 py-2.5 font-semibold text-emerald-400 select-text" data-allow-copy="true">{dist || '-'}</td>
+                    <td className="px-4 py-2.5 text-cyan-300 font-mono select-text" data-allow-copy="true">{ref || '-'}</td>
+                    <td className="px-4 py-2.5 select-text" data-allow-copy="true">{c6 || '-'}</td>
+                    <td className="px-4 py-2.5 select-text" data-allow-copy="true">{c7 || '-'}</td>
+                    <td className="px-4 py-2.5 select-text" data-allow-copy="true">{c8 || '-'}</td>
                     <td className="px-4 py-2.5">
                       {canEdit && (
                         <button onClick={() => openEdit(id, dist, ref)} aria-label="Editar distância e ref" className="w-8 h-8 rounded-full flex items-center justify-center text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-white/[0.07] cursor-pointer">
