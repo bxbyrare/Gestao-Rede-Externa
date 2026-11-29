@@ -175,6 +175,24 @@ html[data-theme="light"] [class~="bg-white"][class~="text-black"] * { color: inh
 
 html[data-theme="light"] select option { background: #ffffff; color: #000000; }
 
+/* Preserva as cores exclusivas de cada Status do Acionamento (Aba Grafana) em qualquer tema (Branco, Grafite ou Escuro) */
+[data-status-badge="true"] {
+  background-color: var(--status-bg) !important;
+  color: var(--status-fg) !important;
+  border-color: var(--status-border) !important;
+}
+[data-status-badge="true"] * {
+  color: var(--status-fg) !important;
+}
+[data-status-menu="true"] {
+  background-color: #22262e !important;
+  border-color: rgba(255, 255, 255, 0.22) !important;
+  color: #f8fafc !important;
+}
+[data-status-menu-title="true"] {
+  color: #cbd5e1 !important;
+}
+
 /* ---------- Superfícies ---------- */
 .glass {
   background: var(--surface-glass);

@@ -18029,6 +18029,7 @@ GRAFANA_ALLOWED_STATUSES = [
     "Conjunta",
     "Área de Risco",
     "Pendencia Encerramento",
+    "Pend. Encerramento",
     "Acesso",
     "Indisp. Técnica",
     "Capex",

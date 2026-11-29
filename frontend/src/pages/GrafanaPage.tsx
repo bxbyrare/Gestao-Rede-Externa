@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Archive,
@@ -170,18 +170,88 @@ interface RalTimelineItem {
 type QueueType = 'RAL' | 'REC' | 'QUALIDADE';
 type SortField = 'classification' | 'abertura' | 'cliente';
 
-const STATUS_STYLES: Record<string, { bg: string; text: string; dot: string; border: string }> = {
-  'Equipe acionada': { bg: 'bg-[#3b82f6]', text: 'text-white', dot: 'bg-[#3b82f6]', border: 'border-[#3b82f6]/50' },
-  'Transferir': { bg: 'bg-[#c4b5fd]', text: 'text-slate-950', dot: 'bg-[#c4b5fd]', border: 'border-[#c4b5fd]/50' },
-  'Falha concorrente': { bg: 'bg-[#fed7aa]', text: 'text-slate-950', dot: 'bg-[#fed7aa]', border: 'border-[#fed7aa]/50' },
-  'Validação': { bg: 'bg-[#fde047]', text: 'text-slate-950', dot: 'bg-[#fde047]', border: 'border-[#fde047]/50' },
-  'Conjunta': { bg: 'bg-[#fb923c]', text: 'text-slate-950', dot: 'bg-[#fb923c]', border: 'border-[#fb923c]/50' },
-  'Área de Risco': { bg: 'bg-[#ef4444]', text: 'text-white', dot: 'bg-[#ef4444]', border: 'border-[#ef4444]/50' },
-  'Pendencia Encerramento': { bg: 'bg-[#bef264]', text: 'text-slate-950', dot: 'bg-[#bef264]', border: 'border-[#bef264]/50' },
-  'Acesso': { bg: 'bg-[#9ca3af]', text: 'text-white', dot: 'bg-[#9ca3af]', border: 'border-[#9ca3af]/50' },
-  'Indisp. Técnica': { bg: 'bg-[#b91c1c]', text: 'text-white', dot: 'bg-[#b91c1c]', border: 'border-[#b91c1c]/50' },
-  'Capex': { bg: 'bg-[#06b6d4]', text: 'text-slate-950', dot: 'bg-[#06b6d4]', border: 'border-[#06b6d4]/50' },
-  'Sem classificação': { bg: 'bg-white/10', text: 'text-slate-300', dot: 'bg-slate-400', border: 'border-white/15' },
+interface StatusStyleConfig {
+  label: string;
+  bgHex: string;
+  textHex: string;
+  borderHex: string;
+  isUnclassified?: boolean;
+}
+
+const STATUS_STYLES: Record<string, StatusStyleConfig> = {
+  'Equipe acionada': {
+    label: 'EQUIPE ACIONADA',
+    bgHex: '#5B9BD5',
+    textHex: '#FFFFFF',
+    borderHex: '#4A89C4',
+  },
+  'Transferir': {
+    label: 'TRANSFERIR',
+    bgHex: '#CCC1DA',
+    textHex: '#1E1B2E',
+    borderHex: '#B5A6C9',
+  },
+  'Falha concorrente': {
+    label: 'FALHA CONCORRENTE',
+    bgHex: '#F8CBAD',
+    textHex: '#2C1810',
+    borderHex: '#E8B28F',
+  },
+  'Validação': {
+    label: 'VALIDAÇÃO',
+    bgHex: '#FFFF00',
+    textHex: '#141400',
+    borderHex: '#D9D900',
+  },
+  'Conjunta': {
+    label: 'CONJUNTA',
+    bgHex: '#F79646',
+    textHex: '#1F1206',
+    borderHex: '#E07F2E',
+  },
+  'Área de Risco': {
+    label: 'ÁREA DE RISCO',
+    bgHex: '#FF0000',
+    textHex: '#FFFFFF',
+    borderHex: '#D40000',
+  },
+  'Pendencia Encerramento': {
+    label: 'PEND. ENCERRAMENTO',
+    bgHex: '#C4D79B',
+    textHex: '#18220D',
+    borderHex: '#A9C176',
+  },
+  'Pend. Encerramento': {
+    label: 'PEND. ENCERRAMENTO',
+    bgHex: '#C4D79B',
+    textHex: '#18220D',
+    borderHex: '#A9C176',
+  },
+  'Acesso': {
+    label: 'ACESSO',
+    bgHex: '#808080',
+    textHex: '#FFFFFF',
+    borderHex: '#6B6B6B',
+  },
+  'Indisp. Técnica': {
+    label: 'INDISP. TÉCNICA',
+    bgHex: '#C00000',
+    textHex: '#FFFFFF',
+    borderHex: '#990000',
+  },
+  'Capex': {
+    label: 'CAPEX',
+    bgHex: '#00B0F0',
+    textHex: '#082F49',
+    borderHex: '#0284C7',
+  },
+  'Sem classificação': {
+    label: 'Sem classificação',
+    bgHex: '#1E222A',
+    textHex: '#F8FAFC',
+    borderHex: '#CBD5E1',
+    isUnclassified: true,
+  },
 };
 
 const ALL_STATUSES = [
@@ -194,9 +264,19 @@ const ALL_STATUSES = [
   'Pendencia Encerramento',
   'Acesso',
   'Indisp. Técnica',
-  'Capex',
   'Sem classificação',
 ];
+
+function getStatusBadgeInlineStyle(st: StatusStyleConfig): CSSProperties {
+  return {
+    '--status-bg': st.bgHex,
+    '--status-fg': st.textHex,
+    '--status-border': st.borderHex,
+    backgroundColor: st.bgHex,
+    color: st.textHex,
+    borderColor: st.borderHex,
+  } as CSSProperties;
+}
 
 function formatCountdown(sec: number): string {
   const s = Math.max(0, sec);
@@ -334,6 +414,7 @@ export default function GrafanaPage() {
   const exportMenuRef = useRef<HTMLDivElement>(null);
 
   // Per-ticket UI state
+  const [openStatusFor, setOpenStatusFor] = useState<number | null>(null);
   const [addingNoteFor, setAddingNoteFor] = useState<number | null>(null);
   const [newNoteText, setNewNoteText] = useState('');
   const [editingNoteId, setEditingNoteId] = useState<number | null>(null);
@@ -595,6 +676,7 @@ export default function GrafanaPage() {
   }
 
   async function handleUpdateStatus(ticketId: number, statusVal: string) {
+    setOpenStatusFor(null);
     try {
       await api.put(`/api/grafana/tickets/${ticketId}/status`, { status_andamento: statusVal });
       setTickets((prev) =>
@@ -1984,11 +2066,19 @@ export default function GrafanaPage() {
                           {hasExtraInfo && (
                             <div className="flex flex-wrap items-center gap-1.5 pt-1">
                               {t.status_andamento && t.status_andamento !== 'Sem classificação' && (
-                                <span
-                                  className={`px-2 py-0.5 rounded-md text-[10px] font-bold border ${stStyle.bg} ${stStyle.text} ${stStyle.border}`}
+                                <button
+                                  type="button"
+                                  data-status-badge="true"
+                                  style={getStatusBadgeInlineStyle(stStyle)}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setOpenStatusFor((curr) => (curr === t.id ? null : t.id));
+                                  }}
+                                  title="Clique para alterar o status do acionamento"
+                                  className="px-2.5 py-0.5 rounded-md text-[10px] font-extrabold uppercase tracking-wide border shadow-sm transition hover:brightness-105 cursor-pointer"
                                 >
-                                  {t.status_andamento}
-                                </span>
+                                  {stStyle.label}
+                                </button>
                               )}
                               {t.responsible_name && (
                                 <span className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-blue-500/15 text-blue-300 border border-blue-500/30 truncate max-w-[150px]">
@@ -2009,7 +2099,7 @@ export default function GrafanaPage() {
                           )}
                         </div>
 
-                        {/* Bottom Action Row: [+] on left, [...] and [Copiar] on right */}
+                        {/* Bottom Action Row: [+] on left, [...] (Classificar Ticket) and [Copiar] on right */}
                         <div
                           className="flex items-center justify-between pt-2 border-t border-white/10"
                           onClick={(e) => e.stopPropagation()}
@@ -2017,6 +2107,7 @@ export default function GrafanaPage() {
                           <button
                             type="button"
                             onClick={() => {
+                              setOpenStatusFor(null);
                               setDetailTicketId(t.id);
                               setAddingNoteFor(t.id);
                             }}
@@ -2026,15 +2117,71 @@ export default function GrafanaPage() {
                             <Plus className="w-4 h-4" />
                           </button>
 
-                          <div className="flex items-center gap-2">
+                          <div className="flex items-center gap-2 relative">
                             <button
                               type="button"
-                              onClick={() => setDetailTicketId(t.id)}
-                              className="px-3 h-8 rounded-full bg-white/[0.04] hover:bg-white/[0.12] border border-white/15 flex items-center justify-center text-slate-300 hover:text-white transition cursor-pointer"
-                              title="Abrir janela de detalhamento completo do RAL/REC"
+                              onClick={() =>
+                                setOpenStatusFor((curr) => (curr === t.id ? null : t.id))
+                              }
+                              data-status-badge={
+                                t.status_andamento && t.status_andamento !== 'Sem classificação'
+                                  ? 'true'
+                                  : undefined
+                              }
+                              style={
+                                t.status_andamento && t.status_andamento !== 'Sem classificação'
+                                  ? getStatusBadgeInlineStyle(stStyle)
+                                  : undefined
+                              }
+                              className={`px-3 h-8 rounded-full border flex items-center justify-center gap-1.5 text-[11px] font-extrabold transition cursor-pointer ${
+                                t.status_andamento && t.status_andamento !== 'Sem classificação'
+                                  ? 'shadow-sm hover:brightness-105'
+                                  : 'bg-white/[0.04] hover:bg-white/[0.12] border-white/15 text-slate-300 hover:text-white'
+                              }`}
+                              title="Classificar status do acionamento"
                             >
                               <MoreHorizontal className="w-4 h-4" />
                             </button>
+
+                            {/* Menu Pop-up CLASSIFICAR TICKET (idêntico à imagem de referência) */}
+                            {openStatusFor === t.id && (
+                              <div
+                                data-status-menu="true"
+                                className="absolute right-0 bottom-10 w-60 rounded-2xl border shadow-2xl p-2.5 z-50 space-y-1.5 animate-in"
+                              >
+                                <div
+                                  data-status-menu-title="true"
+                                  className="px-1.5 py-1 text-[11px] font-bold uppercase tracking-[0.14em]"
+                                >
+                                  CLASSIFICAR TICKET
+                                </div>
+                                {ALL_STATUSES.map((st) => {
+                                  const itemStyle =
+                                    STATUS_STYLES[st] || STATUS_STYLES['Sem classificação'];
+                                  const isActive =
+                                    (t.status_andamento || 'Sem classificação') === st;
+                                  return (
+                                    <button
+                                      key={st}
+                                      type="button"
+                                      data-status-badge="true"
+                                      style={getStatusBadgeInlineStyle(itemStyle)}
+                                      onClick={() => handleUpdateStatus(t.id, st)}
+                                      className={`w-full py-2 px-3 rounded-lg text-[11px] font-extrabold tracking-wide flex items-center justify-center relative border transition hover:brightness-105 cursor-pointer ${
+                                        itemStyle.isUnclassified ? '' : 'uppercase'
+                                      } ${isActive ? 'ring-2 ring-white/80' : ''}`}
+                                    >
+                                      <span className="text-center leading-tight">
+                                        {itemStyle.label}
+                                      </span>
+                                      {isActive && (
+                                        <Check className="w-3.5 h-3.5 absolute right-2.5" />
+                                      )}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            )}
 
                             <button
                               type="button"
@@ -2261,29 +2408,43 @@ export default function GrafanaPage() {
 
                 {/* 2. Classificação de Status & Técnico Responsável */}
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  {/* Status de Andamento */}
+                  {/* Status de Andamento / Classificar Ticket */}
                   <div className="rounded-2xl bg-white/[0.03] border border-white/10 p-4 space-y-2.5">
                     <div className="flex items-center justify-between">
                       <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                        Status de Andamento
+                        Classificar Ticket (Status do Acionamento)
                       </span>
                       <span
-                        className={`px-2.5 py-0.5 rounded-lg text-[11px] font-bold border ${stStyle.bg} ${stStyle.text} ${stStyle.border}`}
+                        data-status-badge="true"
+                        style={getStatusBadgeInlineStyle(stStyle)}
+                        className="px-2.5 py-0.5 rounded-lg text-[10px] font-extrabold uppercase border"
                       >
-                        {detailTicket.status_andamento}
+                        {stStyle.label}
                       </span>
                     </div>
-                    <select
-                      value={detailTicket.status_andamento}
-                      onChange={(e) => handleUpdateStatus(detailTicket.id, e.target.value)}
-                      className="w-full h-10 px-3 rounded-xl bg-[#0d111a] border border-white/15 text-xs font-bold text-white focus:outline-none focus:border-[#e20613]"
-                    >
-                      {ALL_STATUSES.map((st) => (
-                        <option key={st} value={st}>
-                          {st}
-                        </option>
-                      ))}
-                    </select>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pt-1">
+                      {ALL_STATUSES.map((st) => {
+                        const itemStyle = STATUS_STYLES[st] || STATUS_STYLES['Sem classificação'];
+                        const isActive = (detailTicket.status_andamento || 'Sem classificação') === st;
+                        return (
+                          <button
+                            key={st}
+                            type="button"
+                            data-status-badge="true"
+                            style={getStatusBadgeInlineStyle(itemStyle)}
+                            onClick={() => handleUpdateStatus(detailTicket.id, st)}
+                            className={`w-full py-2 px-2.5 rounded-lg text-[11px] font-extrabold tracking-wide flex items-center justify-center relative border transition hover:brightness-105 cursor-pointer ${
+                              itemStyle.isUnclassified ? 'sm:col-span-2' : 'uppercase'
+                            } ${isActive ? 'ring-2 ring-white/80 shadow-md' : 'opacity-90 hover:opacity-100'}`}
+                          >
+                            <span className="text-center leading-tight truncate pr-4">
+                              {itemStyle.label}
+                            </span>
+                            {isActive && <Check className="w-3.5 h-3.5 absolute right-2.5 shrink-0" />}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
 
                   {/* Responsável / Técnico Acionado */}
@@ -3131,8 +3292,16 @@ export default function GrafanaPage() {
                         <div className="text-[11px] font-semibold text-amber-300">
                           Sanada em {item.cleared_at}
                         </div>
-                        <div className="text-[10px] text-slate-500">
-                          Status final: {item.status_andamento}
+                        <div className="text-[10px] text-slate-500 mt-1 flex justify-end">
+                          <span
+                            data-status-badge="true"
+                            style={getStatusBadgeInlineStyle(
+                              STATUS_STYLES[item.status_andamento] || STATUS_STYLES['Sem classificação']
+                            )}
+                            className="px-2 py-0.5 rounded-md text-[10px] font-extrabold uppercase border"
+                          >
+                            {(STATUS_STYLES[item.status_andamento] || STATUS_STYLES['Sem classificação']).label}
+                          </span>
                         </div>
                       </div>
                     </div>
