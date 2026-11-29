@@ -775,6 +775,7 @@ export default function GrafanaPage() {
     rawTicketNumber: string,
     ticketType: 'RAL' | 'REC' = 'RAL',
     aberturaRaw?: string,
+    designation?: string,
   ): string {
     const clean = (rawTicketNumber || '').trim();
     const numRecup = extractTicketNumberOnly(clean);
@@ -788,9 +789,21 @@ export default function GrafanaPage() {
     if (!anoRecup) {
       anoRecup = String(new Date().getFullYear());
     }
+    const numInt = parseInt(numRecup, 10);
+    const recuperacaoId =
+      Number.isFinite(numInt) && numInt > 0 ? String(numInt + 17267511) : '18024106';
     const tipo =
       clean.toUpperCase().startsWith('REC') || ticketType === 'REC' ? 'REC' : 'RAL';
-    return `http://10.13.54.150:20020/navegacao/framesetNivel2TarefaRal.cfm?iorigem=Consulta&tipo=${encodeURIComponent(tipo)}&num_recup=${encodeURIComponent(numRecup)}&ano_recup=${encodeURIComponent(anoRecup)}&recuperacao=18024106&acaoDesc=&flag=999`;
+    if (tipo === 'REC') {
+      const desigEnc = encodeURIComponent((designation || '').trim());
+      return `http://10.13.54.150:20020/navegacao/framesetNivel2TarefaRec.cfm?exibe_msg=SIM&iorigem=Consulta&itemAtual=1&tipo=REC&num_recup=${encodeURIComponent(numRecup)}&designacao=${desigEnc}&ano_recup=${encodeURIComponent(anoRecup)}&recuperacao=${encodeURIComponent(recuperacaoId)}&acaoDesc=&flag=999`;
+    }
+    return `http://10.13.54.150:20020/navegacao/framesetNivel2TarefaRal.cfm?iorigem=Consulta&tipo=RAL&num_recup=${encodeURIComponent(numRecup)}&ano_recup=${encodeURIComponent(anoRecup)}&recuperacao=${encodeURIComponent(recuperacaoId)}&acaoDesc=&flag=999`;
+  }
+
+  function buildCritelDesignationUrl(designation?: string): string {
+    const clean = (designation || '').trim();
+    return `http://200.255.253.12/grb/critel/index.php?submitted=1&mcid=&query=${encodeURIComponent(clean)}&cliente=1&backbone=1&grafico=0&exibir=designacao&agrupar=nao&range=0.25&tipo=medias&plotar=1`;
   }
 
   function writeTextToSystemClipboard(text: string) {
@@ -1573,9 +1586,26 @@ export default function GrafanaPage() {
                         </span>
                       </div>
                       <div className="flex items-center justify-between gap-1 mt-0.5">
-                        <div className="text-[11px] text-slate-400 truncate select-text" data-allow-copy="true">
-                          {item.designation}
-                        </div>
+                        {item.designation && item.designation !== '-' ? (
+                          <a
+                            href={buildCritelDesignationUrl(item.designation)}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              copyQuickText(`feed-ral-desig-${item.id}`, item.designation);
+                            }}
+                            title={`Abrir trecho ${item.designation} no Critel`}
+                            className="text-[11px] text-slate-400 hover:text-sky-300 hover:underline truncate select-text transition cursor-pointer"
+                            data-allow-copy="true"
+                          >
+                            {item.designation}
+                          </a>
+                        ) : (
+                          <div className="text-[11px] text-slate-400 truncate select-text" data-allow-copy="true">
+                            {item.designation}
+                          </div>
+                        )}
                         {item.designation && item.designation !== '-' && (
                           <button
                             type="button"
@@ -1629,7 +1659,7 @@ export default function GrafanaPage() {
                       <div className="flex items-center justify-between gap-1">
                         <div className="flex items-center gap-1 min-w-0">
                           <a
-                            href={buildSirTicketUrl(item.ticket_number, 'REC', item.abertura_raw)}
+                            href={buildSirTicketUrl(item.ticket_number, 'REC', item.abertura_raw, item.designation)}
                             target="_blank"
                             rel="noopener noreferrer"
                             onClick={(e) => {
@@ -1667,9 +1697,26 @@ export default function GrafanaPage() {
                         </span>
                       </div>
                       <div className="flex items-center justify-between gap-1 mt-0.5">
-                        <div className="text-[11px] text-slate-400 truncate select-text" data-allow-copy="true">
-                          {item.cliente || item.designation}
-                        </div>
+                        {item.designation && item.designation !== '-' ? (
+                          <a
+                            href={buildCritelDesignationUrl(item.designation)}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              copyQuickText(`feed-rec-desig-${item.id}`, item.designation || item.cliente);
+                            }}
+                            title={`Abrir trecho ${item.designation} no Critel`}
+                            className="text-[11px] text-slate-400 hover:text-sky-300 hover:underline truncate select-text transition cursor-pointer"
+                            data-allow-copy="true"
+                          >
+                            {item.designation || item.cliente}
+                          </a>
+                        ) : (
+                          <div className="text-[11px] text-slate-400 truncate select-text" data-allow-copy="true">
+                            {item.cliente || item.designation}
+                          </div>
+                        )}
                         {(item.designation || item.cliente) && (
                           <button
                             type="button"
@@ -2041,7 +2088,7 @@ export default function GrafanaPage() {
 
                               <div className="inline-flex items-center gap-1.5 min-w-0">
                                 <a
-                                  href={buildSirTicketUrl(t.ticket_number, t.ticket_type, t.abertura_raw)}
+                                  href={buildSirTicketUrl(t.ticket_number, t.ticket_type, t.abertura_raw, t.designation)}
                                   target="_blank"
                                   rel="noopener noreferrer"
                                   onClick={(e) => {
@@ -2116,15 +2163,32 @@ export default function GrafanaPage() {
                             </span>
                           </div>
 
-                          {/* Middle Row 2: Green Dot + Monospace Designation */}
+                          {/* Middle Row 2: Green Dot + Monospace Designation (clickable to Critel) */}
                           <div className="flex items-center gap-2 min-w-0">
                             <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
-                            <span
-                              className="text-xs font-mono font-bold text-slate-200 truncate select-text"
-                              title={t.designation || '-'}
-                            >
-                              {t.designation || '-'}
-                            </span>
+                            {t.designation && t.designation !== '-' ? (
+                              <a
+                                href={buildCritelDesignationUrl(t.designation)}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  copyQuickText(`card-desig-${t.id}`, t.designation);
+                                }}
+                                data-allow-copy="true"
+                                className="text-xs font-mono font-bold text-slate-200 hover:text-sky-300 hover:underline truncate select-text transition cursor-pointer"
+                                title={`Abrir trecho ${t.designation} no Critel`}
+                              >
+                                {t.designation}
+                              </a>
+                            ) : (
+                              <span
+                                className="text-xs font-mono font-bold text-slate-200 truncate select-text"
+                                title={t.designation || '-'}
+                              >
+                                {t.designation || '-'}
+                              </span>
+                            )}
                           </div>
 
                           {/* Compact Preview Badges when operator has added info/details */}
@@ -2321,6 +2385,7 @@ export default function GrafanaPage() {
                           detailTicket.ticket_number,
                           detailTicket.ticket_type,
                           detailTicket.abertura_raw,
+                          detailTicket.designation,
                         )}
                         target="_blank"
                         rel="noopener noreferrer"
@@ -2443,9 +2508,25 @@ export default function GrafanaPage() {
 
                   <div className="p-3 rounded-xl bg-[#0d111a] border border-white/10 flex items-center gap-2.5">
                     <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 shrink-0" />
-                    <span className="text-sm font-mono font-bold text-white break-all select-text">
-                      {detailTicket.designation || '-'}
-                    </span>
+                    {detailTicket.designation && detailTicket.designation !== '-' ? (
+                      <a
+                        href={buildCritelDesignationUrl(detailTicket.designation)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={() =>
+                          copyQuickText(`detail-desig-${detailTicket.id}`, detailTicket.designation)
+                        }
+                        data-allow-copy="true"
+                        title={`Abrir trecho ${detailTicket.designation} no Critel`}
+                        className="text-sm font-mono font-bold text-white hover:text-sky-300 hover:underline break-all select-text transition cursor-pointer"
+                      >
+                        {detailTicket.designation}
+                      </a>
+                    ) : (
+                      <span className="text-sm font-mono font-bold text-white break-all select-text">
+                        {detailTicket.designation || '-'}
+                      </span>
+                    )}
                   </div>
 
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
@@ -3199,6 +3280,7 @@ export default function GrafanaPage() {
                               item.ticket_number,
                               item.ticket_type || timelineTypeFilter,
                               item.abertura_raw,
+                              item.designation,
                             )}
                             target="_blank"
                             rel="noopener noreferrer"
@@ -3237,9 +3319,26 @@ export default function GrafanaPage() {
                         </span>
                       </div>
                       <div className="flex items-center justify-between gap-1 mt-0.5">
-                        <div className="text-[11px] font-mono text-slate-300 truncate select-text" data-allow-copy="true">
-                          {item.designation}
-                        </div>
+                        {item.designation && item.designation !== '-' ? (
+                          <a
+                            href={buildCritelDesignationUrl(item.designation)}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              copyQuickText(`tl-desig-${item.ticket_number}`, item.designation);
+                            }}
+                            title={`Abrir trecho ${item.designation} no Critel`}
+                            className="text-[11px] font-mono text-slate-300 hover:text-sky-300 hover:underline truncate select-text transition cursor-pointer"
+                            data-allow-copy="true"
+                          >
+                            {item.designation}
+                          </a>
+                        ) : (
+                          <div className="text-[11px] font-mono text-slate-300 truncate select-text" data-allow-copy="true">
+                            {item.designation}
+                          </div>
+                        )}
                         {item.designation && item.designation !== '-' && (
                           <button
                             type="button"
@@ -3342,7 +3441,7 @@ export default function GrafanaPage() {
                             {item.cf}
                           </span>
                           <a
-                            href={buildSirTicketUrl(item.ticket_number, item.ticket_type, item.abertura_raw)}
+                            href={buildSirTicketUrl(item.ticket_number, item.ticket_type, item.abertura_raw, item.designation)}
                             target="_blank"
                             rel="noopener noreferrer"
                             onClick={() => copyQuickText(`clr-num-${item.id}`, item.ticket_number, true)}
@@ -3373,9 +3472,23 @@ export default function GrafanaPage() {
                           </span>
                         </div>
                         <div className="flex items-center gap-2 mt-1">
-                          <div className="text-xs font-mono text-slate-300 truncate select-text">
-                            {item.designation}
-                          </div>
+                          {item.designation && item.designation !== '-' ? (
+                            <a
+                              href={buildCritelDesignationUrl(item.designation)}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              onClick={() => copyQuickText(`clr-desig-${item.id}`, item.designation)}
+                              title={`Abrir trecho ${item.designation} no Critel`}
+                              className="text-xs font-mono text-slate-300 hover:text-sky-300 hover:underline truncate select-text transition cursor-pointer"
+                              data-allow-copy="true"
+                            >
+                              {item.designation}
+                            </a>
+                          ) : (
+                            <div className="text-xs font-mono text-slate-300 truncate select-text">
+                              {item.designation}
+                            </div>
+                          )}
                           {item.designation && item.designation !== '-' && (
                             <button
                               type="button"
