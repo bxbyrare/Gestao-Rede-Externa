@@ -92,7 +92,7 @@ export default function FormResponderPage() {
     setError(null);
 
     api
-      .get<FormDetail>(`/api/public/forms/${slug}`)
+      .get<FormDetail>(`/api/public/forms/${encodeURIComponent(slug)}`)
       .then((data) => {
         setForm(data);
         // Initialize default empty answers
@@ -218,7 +218,7 @@ export default function FormResponderPage() {
         formData.append(key, file);
       });
 
-      await api.postFormData(`/f/${slug}/submit`, formData);
+      await api.postFormData(`/api/public/forms/${encodeURIComponent(slug)}/submit`, formData);
 
       // Generate random protocol
       const now = new Date();
@@ -427,17 +427,19 @@ export default function FormResponderPage() {
                 >
                   Enviar Outra Resposta
                 </button>
-                <button
-                  type="button"
-                  onClick={() => navigate('/')}
-                  className={`w-full sm:w-auto px-6 py-3 rounded-xl font-semibold text-xs tracking-wide uppercase transition-colors border cursor-pointer ${
-                    isLightMode
-                      ? 'bg-slate-100 hover:bg-slate-200 text-slate-800 border-slate-300'
-                      : 'bg-white/[0.05] hover:bg-white/[0.1] text-white border-white/10'
-                  }`}
-                >
-                  Ir para o Portal
-                </button>
+                {user && (
+                  <button
+                    type="button"
+                    onClick={() => navigate('/formularios')}
+                    className={`w-full sm:w-auto px-6 py-3 rounded-xl font-semibold text-xs tracking-wide uppercase transition-colors border cursor-pointer ${
+                      isLightMode
+                        ? 'bg-slate-100 hover:bg-slate-200 text-slate-800 border-slate-300'
+                        : 'bg-white/[0.05] hover:bg-white/[0.1] text-white border-white/10'
+                    }`}
+                  >
+                    Voltar aos Formulários
+                  </button>
+                )}
               </div>
             </div>
           </div>

@@ -1368,7 +1368,11 @@ def enforce_security_policies():
 
     # 1.1 Strict Origin / Referer Validation against Cross-Site Request Forgery (CSRF)
     if request.method in ('POST', 'PUT', 'DELETE', 'PATCH'):
-        is_public_form = request.path.startswith('/f/') and request.path.endswith('/submit')
+        req_p_clean = request.path.rstrip('/')
+        is_public_form = (
+            (req_p_clean.startswith(('/f/', '/form/', '/forms/', '/formulario/', '/formularios/', '/responder/', '/api/public/forms/')) and req_p_clean.endswith('/submit'))
+            or req_p_clean.startswith('/api/public/')
+        )
         if not is_public_form and not request.path.startswith('/static/'):
             origin = request.headers.get('Origin')
             referer = request.headers.get('Referer')
@@ -1473,7 +1477,7 @@ if DATABASE_URL.upper().startswith("DATABASE_URL="):
 if DATABASE_URL.startswith("postgres://"):
     DATABASE_URL = DATABASE_URL.replace("postgres://", "postgresql://", 1)
 UPLOAD_FOLDER = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'uploads')
-ALLOWED_FORM_UPLOAD_EXTS = {'png', 'jpg', 'jpeg', 'webp', 'gif', 'pdf'}
+ALLOWED_FORM_UPLOAD_EXTS = {'png', 'jpg', 'jpeg', 'webp', 'gif', 'heic', 'heif', 'jfif', 'bmp', 'pdf'}
 MAX_FORM_UPLOAD_SIZE = 20 * 1024 * 1024  # 20MB per file
 
 def sanitize_csv_cell(value):
@@ -2523,7 +2527,10 @@ def init_db():
                 {"title": "Número do WFC", "type": "text", "options": [], "required": False, "hint": "Insira a combinação de textos e números do WFC"}
             ]
 
-            cur.execute("SELECT id, slug, title, questions FROM forms WHERE slug IN ('inspecao-visual', 'inspecao-visual-2026') OR title ILIKE '%%inspeção visual%%' OR title ILIKE '%%inspecao visual%%';")
+            cur.execute(
+                "SELECT id, slug, title, questions FROM forms WHERE slug IN ('inspecao-visual', 'inspecao-visual-2026') OR title ILIKE %s OR title ILIKE %s;",
+                ('%inspeção visual%', '%inspecao visual%')
+            )
             inspecao_rows = cur.fetchall()
             if not inspecao_rows:
                 cur.execute("""
@@ -2597,12 +2604,29 @@ def init_db():
             print("Error seeding/updating Inspeção Visual form:", e_seed)
             conn.rollback()
 
-        # Garante link nativo e remove menções de links externos em todos os formulários da base
+        # Garante slug único, link público nativo (/f/<slug>) e remove menções de links externos em todos os formulários pré-existentes da base
         try:
+            import unicodedata as _ud
+            cur.execute("SELECT id, title, slug, link FROM forms ORDER BY id ASC;")
+            all_existing_forms = cur.fetchall() or []
+            used_slugs = {str(r.get('slug') or '').strip().lower() for r in all_existing_forms if str(r.get('slug') or '').strip()}
+            for f_row in all_existing_forms:
+                f_id = f_row['id']
+                cur_slug = str(f_row.get('slug') or '').strip()
+                if not cur_slug:
+                    raw_t = str(f_row.get('title') or '').strip()
+                    ascii_t = _ud.normalize('NFKD', raw_t).encode('ascii', 'ignore').decode('ascii')
+                    base_slug = re.sub(r'[^a-z0-9]+', '-', ascii_t.lower()).strip('-') or f"form-{f_id}"
+                    cand_slug = base_slug
+                    if cand_slug in used_slugs:
+                        cand_slug = f"{base_slug}-{f_id}"
+                    used_slugs.add(cand_slug)
+                    cur.execute("UPDATE forms SET slug = %s, link = %s WHERE id = %s;", (cand_slug, f"/f/{cand_slug}", f_id))
+
             cur.execute("""
                 UPDATE forms
                 SET link = CONCAT('/f/', slug)
-                WHERE link IS NULL OR link LIKE 'http%' OR link != CONCAT('/f/', slug);
+                WHERE slug IS NOT NULL AND slug <> '' AND (link IS NULL OR link LIKE 'http%' OR link != CONCAT('/f/', slug));
 
                 UPDATE forms
                 SET title = TRIM(REPLACE(REPLACE(REPLACE(title, '(Google Forms)', ''), '(Google Form)', ''), '(Microsoft Forms)', ''))
@@ -3452,7 +3476,7 @@ def _resolve_required_permission(path, method):
     if method not in ('POST', 'PUT', 'DELETE'):
         return None
     p = path.rstrip('/')
-    if p.startswith('/api/auth/') or p == '/api/users/me/profile':
+    if p.startswith('/api/auth/') or p.startswith('/api/public/') or p == '/api/users/me/profile':
         return None
     if p.startswith('/api/favorites/') and p.endswith('/click') and method == 'POST':
         return None
@@ -7933,6 +7957,96 @@ def api_convert_google_form():
         "count": len(parsed.get('questions') or [])
     })
 
+def _slugify_form_title(title, fallback_id=None):
+    import unicodedata as _ud
+    raw = str(title or '').strip()
+    ascii_str = _ud.normalize('NFKD', raw).encode('ascii', 'ignore').decode('ascii')
+    s = re.sub(r'[^a-z0-9]+', '-', ascii_str.lower()).strip('-')
+    if not s:
+        s = f"form-{fallback_id}" if fallback_id is not None else f"form-{int(time.time())}"
+    return s
+
+
+def _default_fallback_form_questions():
+    return [
+        {"title": "E-mail (Opcional)", "type": "text", "options": [], "required": False},
+        {"title": "Data", "type": "date", "options": [], "required": True},
+        {"title": "Região / Rota / Localização", "type": "text", "options": [], "required": False},
+        {"title": "Descrição / Informações do Registro", "type": "textarea", "options": [], "required": True},
+        {"title": "Fotos / Evidências", "type": "file", "options": [], "required": False},
+        {"title": "Observações Adicionais", "type": "textarea", "options": [], "required": False},
+    ]
+
+
+def _resolve_public_form_row(cur, raw_slug):
+    """Localiza qualquer formulário pré-existente ou novo por slug, alias legado, link ou ID numérico (100% público, sem login)."""
+    slug = str(raw_slug or '').strip().strip('/')
+    if not slug:
+        return None
+
+    # 1. Busca direta case-insensitive pelo slug
+    cur.execute(
+        "SELECT id, title, slug, category, description, link, questions FROM forms WHERE LOWER(TRIM(slug)) = LOWER(%s) LIMIT 1;",
+        (slug,)
+    )
+    f = cur.fetchone()
+    if f:
+        return f
+
+    # 2. Aliases conhecidos dos formulários pré-existentes
+    slug_low = slug.lower()
+    alias_groups = [
+        {'inspecao-visual-2026', 'inspecao-visual', 'inspe-o-visual-2026', 'inspe-o-visual'},
+        {'vistoria-externa', 'formulario-vistoria-google', 'formulario-de-vistoria-externa', 'formul-rio-de-vistoria-externa'},
+        {'inventario-maquinario', 'invent-rio-maquin-rio', 'inventario-de-maquinario'},
+        {'cadastro-equipe', 'cadastro-de-equipe'},
+    ]
+    for group in alias_groups:
+        if slug_low in group:
+            cur.execute(
+                "SELECT id, title, slug, category, description, link, questions FROM forms WHERE LOWER(TRIM(slug)) = ANY(%s) ORDER BY id ASC LIMIT 1;",
+                (list(group),)
+            )
+            f = cur.fetchone()
+            if f:
+                return f
+
+    # 3. Busca pelo campo link (ex: '/f/<slug>')
+    cur.execute(
+        "SELECT id, title, slug, category, description, link, questions FROM forms WHERE LOWER(TRIM(link)) = LOWER(%s) LIMIT 1;",
+        (f"/f/{slug}",)
+    )
+    f = cur.fetchone()
+    if f:
+        return f
+
+    # 4. Busca por ID numérico (/f/1, /f/2, etc.) — totalmente público sem exigir sessão
+    if slug.isdigit():
+        cur.execute(
+            "SELECT id, title, slug, category, description, link, questions FROM forms WHERE id = %s LIMIT 1;",
+            (int(slug),)
+        )
+        f = cur.fetchone()
+        if f:
+            return f
+
+    # 5. Fallback universal: compara contra o título/slug normalizado sem acentos de todos os formulários pré-existentes
+    norm_target = _slugify_form_title(slug)
+    legacy_ascii_target = re.sub(r'[^a-z0-9]+', '-', slug_low).strip('-')
+    cur.execute("SELECT id, title, slug, category, description, link, questions FROM forms ORDER BY id ASC;")
+    for cand in (cur.fetchall() or []):
+        c_slug = str(cand.get('slug') or '').strip()
+        c_title = str(cand.get('title') or '').strip()
+        if (
+            _slugify_form_title(c_slug) == norm_target
+            or _slugify_form_title(c_title) == norm_target
+            or re.sub(r'[^a-z0-9]+', '-', c_title.lower()).strip('-') == legacy_ascii_target
+        ):
+            return cand
+
+    return None
+
+
 @app.route('/api/forms', methods=['GET', 'POST'], strict_slashes=False)
 @login_required
 def api_forms():
@@ -7946,7 +8060,16 @@ def api_forms():
             else:
                 cur.execute("SELECT id, title, slug, category, description, link, questions, created_at FROM forms ORDER BY id DESC;")
             forms = cur.fetchall()
+            dirty_slug = False
             for f in forms:
+                if not str(f.get('slug') or '').strip():
+                    gen_slug = _slugify_form_title(f.get('title'), f['id'])
+                    cur.execute("SELECT id FROM forms WHERE slug = %s AND id <> %s;", (gen_slug, f['id']))
+                    if cur.fetchone():
+                        gen_slug = f"{gen_slug}-{f['id']}"
+                    cur.execute("UPDATE forms SET slug = %s, link = %s WHERE id = %s;", (gen_slug, f"/f/{gen_slug}", f['id']))
+                    f['slug'] = gen_slug
+                    dirty_slug = True
                 q_data = f.get('questions')
                 if isinstance(q_data, str):
                     try:
@@ -7956,6 +8079,8 @@ def api_forms():
                 f['questions'] = q_data or []
                 f['questions_count'] = len(q_data) if q_data else 0
                 f['link'] = f"/f/{f['slug']}"
+            if dirty_slug:
+                conn.commit()
             cur.close()
             conn.close()
             return jsonify(forms)
@@ -7991,9 +8116,7 @@ def api_forms():
                 return jsonify({"error": "Nome do formulário é obrigatório."}), 400
 
             # Generate unique slug for form
-            slug = re.sub(r'[^a-z0-9]+', '-', title.lower()).strip('-')
-            if not slug:
-                slug = f"form-{int(time.time())}"
+            slug = _slugify_form_title(title)
 
             conn = get_db()
             cur = conn.cursor()
@@ -8030,6 +8153,14 @@ def api_form_detail(form_id):
             cur = conn.cursor()
             cur.execute("SELECT id, title, slug, category, description, link, questions, created_at FROM forms WHERE id = %s;", (form_id,))
             f = cur.fetchone()
+            if f and not str(f.get('slug') or '').strip():
+                gen_slug = _slugify_form_title(f.get('title'), form_id)
+                cur.execute("SELECT id FROM forms WHERE slug = %s AND id <> %s;", (gen_slug, form_id))
+                if cur.fetchone():
+                    gen_slug = f"{gen_slug}-{form_id}"
+                cur.execute("UPDATE forms SET slug = %s, link = %s WHERE id = %s;", (gen_slug, f"/f/{gen_slug}", form_id))
+                conn.commit()
+                f['slug'] = gen_slug
             cur.close()
             conn.close()
             if not f:
@@ -8066,9 +8197,6 @@ def api_form_detail(form_id):
             if not title:
                 return jsonify({"error": "Nome do formulário é obrigatório."}), 400
 
-            new_slug = re.sub(r'[^a-z0-9]+', '-', title.lower()).strip('-') or f"form-{form_id}"
-            native_link = f"/f/{new_slug}"
-
             questions = data.get('questions')
             if not questions and link and ('forms.gle' in link or 'docs.google.com/forms' in link or 'forms.office.com' in link or 'forms.microsoft.com' in link):
                 if 'forms.office.com' in link.lower() or 'forms.microsoft.com' in link.lower():
@@ -8082,30 +8210,44 @@ def api_form_detail(form_id):
 
             conn = get_db()
             cur = conn.cursor()
+            cur.execute("SELECT slug FROM forms WHERE id = %s;", (form_id,))
+            existing_row = cur.fetchone()
+            existing_slug = str((existing_row or {}).get('slug') or '').strip()
+            if not existing_slug:
+                cand_slug = _slugify_form_title(title, form_id)
+                cur.execute("SELECT id FROM forms WHERE slug = %s AND id <> %s;", (cand_slug, form_id))
+                existing_slug = f"{cand_slug}-{form_id}" if cur.fetchone() else cand_slug
+            native_link = f"/f/{existing_slug}"
+
             if questions_json is not None:
                 cur.execute(
-                    "UPDATE forms SET title = %s, slug = COALESCE(NULLIF(slug, ''), %s), category = %s, description = %s, link = %s, questions = %s WHERE id = %s;",
-                    (title, new_slug, category, description, native_link, questions_json, form_id)
+                    "UPDATE forms SET title = %s, slug = %s, category = %s, description = %s, link = %s, questions = %s WHERE id = %s;",
+                    (title, existing_slug, category, description, native_link, questions_json, form_id)
                 )
             else:
                 cur.execute(
-                    "UPDATE forms SET title = %s, slug = COALESCE(NULLIF(slug, ''), %s), category = %s, description = %s, link = %s WHERE id = %s;",
-                    (title, new_slug, category, description, native_link, form_id)
+                    "UPDATE forms SET title = %s, slug = %s, category = %s, description = %s, link = %s WHERE id = %s;",
+                    (title, existing_slug, category, description, native_link, form_id)
                 )
             conn.commit()
             cur.close()
             conn.close()
 
             log_action(session['user_id'], session['username'], f"Atualizou formulário: {title} (ID: {form_id})")
-            return jsonify({"success": True}), 200
+            return jsonify({"success": True, "slug": existing_slug, "link": native_link}), 200
         except Exception as e:
             print("Backend error log:", e)
         return jsonify({"error": "Erro interno ao processar a requisição."}), 500
 
 # --- PUBLIC FORM RESPONDER ROUTES (NO LOGIN OR AUTHENTICATOR REQUIRED) ---
 @app.route('/f/<slug>', methods=['GET'], strict_slashes=False)
+@app.route('/form/<slug>', methods=['GET'], strict_slashes=False)
+@app.route('/forms/<slug>', methods=['GET'], strict_slashes=False)
+@app.route('/formulario/<slug>', methods=['GET'], strict_slashes=False)
+@app.route('/formularios/<slug>', methods=['GET'], strict_slashes=False)
+@app.route('/responder/<slug>', methods=['GET'], strict_slashes=False)
 def public_form_view(slug):
-    # Route into React SPA so the form is rendered natively inside Claro Gestão
+    # Route into React SPA so any form response link opens directly without requiring site login
     return serve_react_app()
 
 @app.route('/api/public/forms/<slug>', methods=['GET'], strict_slashes=False)
@@ -8113,24 +8255,15 @@ def api_public_form_get(slug):
     try:
         conn = get_db()
         cur = conn.cursor()
-        cur.execute("SELECT id, title, slug, category, description, link, questions FROM forms WHERE slug = %s;", (slug,))
-        f = cur.fetchone()
-        if not f:
-            if slug == 'inspecao-visual-2026':
-                cur.execute("SELECT id, title, slug, category, description, link, questions FROM forms WHERE slug = 'inspecao-visual';")
-                f = cur.fetchone()
-            elif slug == 'inspecao-visual':
-                cur.execute("SELECT id, title, slug, category, description, link, questions FROM forms WHERE slug = 'inspecao-visual-2026';")
-                f = cur.fetchone()
-            elif slug == 'vistoria-externa':
-                cur.execute("SELECT id, title, slug, category, description, link, questions FROM forms WHERE slug = 'formulario-vistoria-google';")
-                f = cur.fetchone()
-            elif slug == 'formulario-vistoria-google':
-                cur.execute("SELECT id, title, slug, category, description, link, questions FROM forms WHERE slug = 'vistoria-externa';")
-                f = cur.fetchone()
-        if not f and slug.isdigit():
-            cur.execute("SELECT id, title, slug, category, description, link, questions FROM forms WHERE id = %s;", (int(slug),))
-            f = cur.fetchone()
+        f = _resolve_public_form_row(cur, slug)
+        if f and not str(f.get('slug') or '').strip():
+            gen_slug = _slugify_form_title(f.get('title'), f['id'])
+            cur.execute("SELECT id FROM forms WHERE slug = %s AND id <> %s;", (gen_slug, f['id']))
+            if cur.fetchone():
+                gen_slug = f"{gen_slug}-{f['id']}"
+            cur.execute("UPDATE forms SET slug = %s, link = %s WHERE id = %s;", (gen_slug, f"/f/{gen_slug}", f['id']))
+            conn.commit()
+            f['slug'] = gen_slug
         cur.close()
         conn.close()
 
@@ -8171,42 +8304,36 @@ def api_public_form_get(slug):
                     if isinstance(q, dict) and ('número do wfc' in str(q.get('title', '')).strip().lower() or 'numero do wfc' in str(q.get('title', '')).strip().lower()):
                         q['type'] = 'text'
 
+        if not questions:
+            questions = _default_fallback_form_questions()
+
+        final_slug = f.get('slug') or str(f['id'])
         return jsonify({
             "id": f['id'],
             "title": f['title'],
-            "slug": f['slug'],
+            "slug": final_slug,
             "category": f.get('category') or 'Inspeção',
             "description": f.get('description') or '',
-            "link": f"/f/{f['slug']}",
-            "questions": questions or []
+            "link": f"/f/{final_slug}",
+            "public_access": True,
+            "questions": questions
         })
     except Exception as e:
         print("API public form get error:", e)
         return jsonify({"error": "Erro ao buscar dados do formulário."}), 500
 
 @app.route('/f/<slug>/submit', methods=['POST'], strict_slashes=False)
+@app.route('/form/<slug>/submit', methods=['POST'], strict_slashes=False)
+@app.route('/forms/<slug>/submit', methods=['POST'], strict_slashes=False)
+@app.route('/formulario/<slug>/submit', methods=['POST'], strict_slashes=False)
+@app.route('/formularios/<slug>/submit', methods=['POST'], strict_slashes=False)
+@app.route('/responder/<slug>/submit', methods=['POST'], strict_slashes=False)
+@app.route('/api/public/forms/<slug>/submit', methods=['POST'], strict_slashes=False)
 def public_form_submit(slug):
     try:
         conn = get_db()
         cur = conn.cursor()
-        cur.execute("SELECT id FROM forms WHERE slug = %s;", (slug,))
-        f = cur.fetchone()
-        if not f:
-            if slug == 'inspecao-visual-2026':
-                cur.execute("SELECT id FROM forms WHERE slug = 'inspecao-visual';")
-                f = cur.fetchone()
-            elif slug == 'inspecao-visual':
-                cur.execute("SELECT id FROM forms WHERE slug = 'inspecao-visual-2026';")
-                f = cur.fetchone()
-            elif slug == 'vistoria-externa':
-                cur.execute("SELECT id FROM forms WHERE slug = 'formulario-vistoria-google';")
-                f = cur.fetchone()
-            elif slug == 'formulario-vistoria-google':
-                cur.execute("SELECT id FROM forms WHERE slug = 'vistoria-externa';")
-                f = cur.fetchone()
-        if not f and slug.isdigit() and 'user_id' in session:
-            cur.execute("SELECT id FROM forms WHERE id = %s;", (int(slug),))
-            f = cur.fetchone()
+        f = _resolve_public_form_row(cur, slug)
 
         if not f:
             cur.close()

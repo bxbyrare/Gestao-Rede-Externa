@@ -6,6 +6,7 @@ import ProtectedRoute from './components/ProtectedRoute';
 import DashboardLayout from './components/DashboardLayout';
 import FullScreenCinematicIntro from './components/FullScreenCinematicIntro';
 import PrivacyCookieBanner, { readPrivacyConsent } from './components/PrivacyCookieBanner';
+import { isPublicFormPathname } from './api/client';
 
 const LandingPage = lazy(() => import('./pages/LandingPage'));
 const PrivacyPolicyPage = lazy(() => import('./pages/PrivacyPolicyPage'));
@@ -95,6 +96,17 @@ export default function App() {
             <Route path="/privacidade" element={<PrivacyPolicyPage />} />
             <Route path="/login" element={<LoginPage />} />
             <Route path="/f/:slug" element={<FormResponderPage />} />
+            <Route path="/f/:slug/*" element={<FormResponderPage />} />
+            <Route path="/form/:slug" element={<FormResponderPage />} />
+            <Route path="/form/:slug/*" element={<FormResponderPage />} />
+            <Route path="/forms/:slug" element={<FormResponderPage />} />
+            <Route path="/forms/:slug/*" element={<FormResponderPage />} />
+            <Route path="/formulario/:slug" element={<FormResponderPage />} />
+            <Route path="/formulario/:slug/*" element={<FormResponderPage />} />
+            <Route path="/formularios/:slug" element={<FormResponderPage />} />
+            <Route path="/formularios/:slug/*" element={<FormResponderPage />} />
+            <Route path="/responder/:slug" element={<FormResponderPage />} />
+            <Route path="/responder/:slug/*" element={<FormResponderPage />} />
             <Route
               element={
                 <ProtectedRoute>
@@ -128,7 +140,7 @@ export default function App() {
             </Route>
           </Routes>
         </Suspense>
-        <PrivacyCookieBanner />
+        {!isPublicFormPathname(location.pathname) && <PrivacyCookieBanner />}
       </NotificationProvider>
     </AuthProvider>
   );

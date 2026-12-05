@@ -375,10 +375,11 @@ export default function FormulariosPage() {
   }
 
   function copyLink(f: FormItem) {
-    const url = `${window.location.origin}/f/${f.slug}`;
+    const targetSlug = (f.slug || String(f.id)).trim();
+    const url = `${window.location.origin}/f/${targetSlug}`;
     navigator.clipboard.writeText(url).then(
-      () => alert(`Link oficial do formulário copiado!\n${url}`),
-      () => prompt('Copie o link do formulário:', url)
+      () => alert(`Link público do formulário copiado (não exige login)!\n${url}`),
+      () => prompt('Copie o link público do formulário (não exige login):', url)
     );
   }
 
@@ -760,6 +761,9 @@ export default function FormulariosPage() {
                         Formulário Gestão
                       </span>
                     )}
+                    <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-sky-500/10 border border-sky-500/25 text-sky-300">
+                      Link Público · Sem Login
+                    </span>
                   </div>
                   <div className="flex items-center gap-1 shrink-0">
                     {canEdit && (
@@ -788,11 +792,11 @@ export default function FormulariosPage() {
                 </p>
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mt-auto pt-3 border-t border-white/5">
                   <a
-                    href={`/f/${f.slug}`}
+                    href={`/f/${(f.slug || String(f.id)).trim()}`}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="h-9 rounded-full bg-white/[0.04] border border-white/10 flex items-center justify-center gap-1 text-xs font-semibold text-[var(--color-text-muted)] hover:text-white hover:bg-white/[0.08] transition-colors"
-                    title="Abrir e responder formulário no Gestão"
+                    title="Abrir link público de resposta do formulário (sem login)"
                   >
                     <ExternalLink className="w-3.5 h-3.5 text-blue-400" /> Abrir
                   </a>

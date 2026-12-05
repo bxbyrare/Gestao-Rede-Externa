@@ -26,14 +26,34 @@ function buildUrl(path: string, query?: RequestOptions['query']): string {
   return url.toString();
 }
 
+export function isPublicFormPathname(pathname: string): boolean {
+  const p = (pathname || '').replace(/\/+$/, '');
+  return (
+    p.startsWith('/f/') ||
+    p.startsWith('/form/') ||
+    p.startsWith('/forms/') ||
+    p.startsWith('/formulario/') ||
+    p.startsWith('/formularios/') ||
+    p.startsWith('/responder/')
+  );
+}
+
 function handleUnauthorized(path: string, status: number): boolean {
+  if (
+    (status === 401 || status === 403) &&
+    (isPublicFormPathname(window.location.pathname) ||
+      path.startsWith('/api/public/') ||
+      path.includes('/submit'))
+  ) {
+    return false;
+  }
   if (
     status === 401 &&
     !path.startsWith('/api/auth/') &&
     !path.startsWith('/api/public/') &&
     !path.includes('/submit') &&
     window.location.pathname !== '/login' &&
-    !window.location.pathname.startsWith('/f/')
+    !isPublicFormPathname(window.location.pathname)
   ) {
     if (!redirectingToLogin) {
       redirectingToLogin = true;
