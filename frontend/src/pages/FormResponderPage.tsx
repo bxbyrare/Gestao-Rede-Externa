@@ -218,7 +218,7 @@ export default function FormResponderPage() {
         formData.append(key, file);
       });
 
-      await api.postFormData(`/api/public/forms/${encodeURIComponent(slug)}/submit`, formData);
+      await api.postFormData(`/api/public/forms/${encodeURIComponent(slug || '')}/submit`, formData);
 
       // Generate random protocol
       const now = new Date();
