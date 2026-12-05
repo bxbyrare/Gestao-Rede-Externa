@@ -19141,6 +19141,9 @@ def api_grafana_tickets():
         if cf and cf in GRAFANA_CF_META:
             where_clauses.append("cf = %s")
             params.append(cf)
+        elif cf in ("REG:ES", "ES", "REG:INTERIOR", "INTERIOR", "REG:CAPITAL", "CAPITAL"):
+            where_clauses.append("regional = %s")
+            params.append(cf.replace("REG:", ""))
         if queue == "RAL":
             where_clauses.append("(ticket_type = 'RAL' AND COALESCE(is_qualidade, FALSE) = FALSE AND UPPER(COALESCE(tipo_ral, '')) <> 'QUALIDADE')")
         elif queue == "REC":
@@ -19255,6 +19258,9 @@ def api_grafana_cleared():
         if cf and cf in GRAFANA_CF_META:
             where_clauses.append("cf = %s")
             params.append(cf)
+        elif cf in ("REG:ES", "ES", "REG:INTERIOR", "INTERIOR", "REG:CAPITAL", "CAPITAL"):
+            where_clauses.append("regional = %s")
+            params.append(cf.replace("REG:", ""))
         if queue == "RAL":
             where_clauses.append("(ticket_type = 'RAL' AND COALESCE(is_qualidade, FALSE) = FALSE AND UPPER(COALESCE(tipo_ral, '')) <> 'QUALIDADE')")
         elif queue == "REC":
@@ -19680,9 +19686,9 @@ def api_grafana_export():
         scope = (request.args.get("scope") or "active").strip().lower()
         if scope not in ("active", "cleared", "all"):
             scope = "active"
-        cf = (request.args.get("cf") or "").strip().upper()
-        if cf not in GRAFANA_CF_META:
-            cf = ""
+        cf_raw = (request.args.get("cf") or "").strip().upper()
+        cf = cf_raw if cf_raw in GRAFANA_CF_META else ""
+        reg_filter = cf_raw.replace("REG:", "") if cf_raw in ("REG:ES", "ES", "REG:INTERIOR", "INTERIOR", "REG:CAPITAL", "CAPITAL") else ""
         queue = (request.args.get("queue") or "ALL").strip().upper()
         if queue not in ("RAL", "REC", "QUALIDADE", "ALL"):
             queue = "ALL"
@@ -19709,6 +19715,9 @@ def api_grafana_export():
             if cf and cf in GRAFANA_CF_META:
                 wc.append("cf = %s")
                 pr.append(cf)
+            elif reg_filter:
+                wc.append("regional = %s")
+                pr.append(reg_filter)
             if queue == "RAL":
                 wc.append("(ticket_type = 'RAL' AND COALESCE(is_qualidade, FALSE) = FALSE AND UPPER(COALESCE(tipo_ral, '')) <> 'QUALIDADE')")
             elif queue == "REC":

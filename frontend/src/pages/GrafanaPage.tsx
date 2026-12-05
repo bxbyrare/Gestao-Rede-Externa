@@ -415,6 +415,8 @@ export default function GrafanaPage() {
 
   // Per-ticket UI state
   const [openStatusFor, setOpenStatusFor] = useState<number | null>(null);
+  const [inlineNoteFor, setInlineNoteFor] = useState<number | null>(null);
+  const [inlineNoteText, setInlineNoteText] = useState('');
   const [addingNoteFor, setAddingNoteFor] = useState<number | null>(null);
   const [newNoteText, setNewNoteText] = useState('');
   const [editingNoteId, setEditingNoteId] = useState<number | null>(null);
@@ -614,6 +616,9 @@ export default function GrafanaPage() {
     setSelectedQueue(queue);
     setSearchTerm('');
     setStatusFilter('');
+    setOpenStatusFor(null);
+    setInlineNoteFor(null);
+    setInlineNoteText('');
     setAddingNoteFor(null);
     setRespEditingFor(null);
     setSelectedTicketIds([]);
@@ -711,8 +716,8 @@ export default function GrafanaPage() {
     }
   }
 
-  async function handleAddNote(ticketId: number) {
-    const content = newNoteText.trim();
+  async function handleAddNote(ticketId: number, customText?: string) {
+    const content = (customText !== undefined ? customText : newNoteText).trim();
     if (!content) return;
     try {
       const data = await api.post<any>(`/api/grafana/tickets/${ticketId}/notes`, { content });
@@ -723,6 +728,8 @@ export default function GrafanaPage() {
       }
       setAddingNoteFor(null);
       setNewNoteText('');
+      setInlineNoteFor(null);
+      setInlineNoteText('');
     } catch (err) {
       console.error('Erro ao adicionar nota:', err);
     }
@@ -982,12 +989,20 @@ export default function GrafanaPage() {
   function handleCopyAllArea() {
     if (!selectedCf || filteredTickets.length === 0) return;
     const cfInfo = cfs.find((c) => c.cf === selectedCf);
-    const cfLabel = cfInfo ? `${selectedCf} - ${cfInfo.label}` : selectedCf;
+    const cfLabel = cfInfo
+      ? `CF ${selectedCf} - ${cfInfo.label}`
+      : selectedCf === 'ALL'
+      ? isMyAreasFiltered
+        ? 'MINHAS ÁREAS'
+        : 'TOTAL RRE'
+      : selectedCf.startsWith('REG:')
+      ? `Regional ${selectedCf.slice(4)}`
+      : `CF ${selectedCf}`;
     const isRec = selectedQueue === 'REC';
-    const typePlural = isRec ? "REC's" : "RAL's";
+    const typePlural = isRec ? "REC's" : selectedQueue === 'QUALIDADE' ? "RAL's de Qualidade" : "RAL's";
     const countLabel = isRec ? 'RECs' : 'RALs';
     const stamp = serverTime || new Date().toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
-    const header = `🚨 *COP REDE — ${typePlural} em tela no CF ${cfLabel}*\n📊 ${filteredTickets.length} ${countLabel} · 📅 ${stamp}`;
+    const header = `🚨 *COP REDE — ${typePlural} em tela (${cfLabel})*\n📊 ${filteredTickets.length} ${countLabel} · 📅 ${stamp}`;
     const body = filteredTickets.map(formatSingleWhatsapp).join('\n\n');
     copyText('batch', `${header}\n\n${body}`);
   }
@@ -1007,20 +1022,33 @@ export default function GrafanaPage() {
     window.open(`/api/grafana/export?${params.toString()}`, '_blank', 'noopener,noreferrer');
   }
 
+  const myAreaSet = useMemo(() => new Set(myAreas), [myAreas]);
+  const isMyAreasFiltered = myAreasActive && myAreas.length > 0;
+
   const filteredTickets = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
+    const isAggregateScope =
+      selectedCf === 'ALL' || Boolean(selectedCf && selectedCf.startsWith('REG:'));
     const list = tickets.filter((t) => {
+      if (isAggregateScope && isMyAreasFiltered && !myAreaSet.has(t.cf)) return false;
       if (statusFilter && t.status_andamento !== statusFilter) return false;
       if (!q) return true;
       return (
         t.ticket_number.toLowerCase().includes(q) ||
+        t.cf.toLowerCase().includes(q) ||
+        (t.cf_label || '').toLowerCase().includes(q) ||
         (t.designation || '').toLowerCase().includes(q) ||
         (t.cliente || '').toLowerCase().includes(q) ||
         (t.tipo_ral || '').toLowerCase().includes(q) ||
         (t.responsible_name || '').toLowerCase().includes(q) ||
         (t.distancia || '').toLowerCase().includes(q) ||
         (t.referencia || '').toLowerCase().includes(q) ||
-        (t.endereco || '').toLowerCase().includes(q)
+        (t.endereco || '').toLowerCase().includes(q) ||
+        (t.notes || []).some(
+          (n) =>
+            (n.content || '').toLowerCase().includes(q) ||
+            (n.author_name || '').toLowerCase().includes(q)
+        )
       );
     });
 
@@ -1037,10 +1065,7 @@ export default function GrafanaPage() {
     });
 
     return list;
-  }, [tickets, searchTerm, statusFilter, sortField, sortAsc]);
-
-  const myAreaSet = useMemo(() => new Set(myAreas), [myAreas]);
-  const isMyAreasFiltered = myAreasActive && myAreas.length > 0;
+  }, [tickets, searchTerm, statusFilter, sortField, sortAsc, selectedCf, isMyAreasFiltered, myAreaSet]);
 
   const visibleCfs = useMemo(() => {
     if (!isMyAreasFiltered) return cfs;
@@ -1092,7 +1117,13 @@ export default function GrafanaPage() {
     } catch {
       // ignore storage errors
     }
-    if (shouldActivate && selectedCf && !clean.includes(selectedCf)) {
+    if (
+      shouldActivate &&
+      selectedCf &&
+      selectedCf !== 'ALL' &&
+      !selectedCf.startsWith('REG:') &&
+      !clean.includes(selectedCf)
+    ) {
       setSelectedCf(null);
     }
     setShowMyAreasModal(false);
@@ -1179,6 +1210,41 @@ export default function GrafanaPage() {
   ];
 
   const selectedCfMeta = cfs.find((c) => c.cf === selectedCf);
+  const selectedScopeHeader = useMemo(() => {
+    if (!selectedCf) {
+      return { title: '', subtitle: '', ral: 0, rec: 0, qualidade: 0 };
+    }
+    if (selectedCf === 'ALL') {
+      const tot = visibleTotals.ALL || { ral: 0, rec: 0, qualidade: 0 };
+      return {
+        title: isMyAreasFiltered ? 'MINHAS ÁREAS' : 'TOTAL RRE — Detalhamento por Área',
+        subtitle: isMyAreasFiltered
+          ? `Áreas selecionadas: ${myAreas.join(', ')}`
+          : 'Todas as 16 áreas (ES · Interior · Capital) com notas e tratativas visíveis',
+        ral: tot.ral,
+        rec: tot.rec,
+        qualidade: tot.qualidade,
+      };
+    }
+    if (selectedCf.startsWith('REG:')) {
+      const regKey = selectedCf.slice(4);
+      const tot = visibleTotals[regKey] || { ral: 0, rec: 0, qualidade: 0 };
+      return {
+        title: `Regional ${regKey} — Detalhamento por Área`,
+        subtitle: `Tickets ativos e notas das áreas da regional ${regKey}`,
+        ral: tot.ral,
+        rec: tot.rec,
+        qualidade: tot.qualidade,
+      };
+    }
+    return {
+      title: `CF ${selectedCf}`,
+      subtitle: selectedCfMeta?.label || selectedCf,
+      ral: selectedCfMeta?.ral ?? 0,
+      rec: selectedCfMeta?.rec ?? 0,
+      qualidade: selectedCfMeta?.qualidade ?? 0,
+    };
+  }, [selectedCf, selectedCfMeta, visibleTotals, isMyAreasFiltered, myAreas]);
 
   return (
     <div className="space-y-6 pb-10">
@@ -1377,18 +1443,39 @@ export default function GrafanaPage() {
                 )}
               </div>
               <div className="grid grid-cols-3 gap-2 mt-3">
-                <div className="bg-white/[0.03] border border-white/5 rounded-xl px-2.5 py-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleSelectQueue(card.key === 'ALL' ? 'ALL' : `REG:${card.key}`, 'RAL')
+                  }
+                  title={`Ver detalhamento e notas de RAL (${card.title})`}
+                  className="text-left bg-white/[0.03] hover:bg-white/[0.08] border border-white/5 hover:border-white/20 rounded-xl px-2.5 py-2 transition cursor-pointer"
+                >
                   <div className="text-[10px] font-semibold text-slate-400">RAL</div>
                   <div className="text-xl font-bold text-white tabular-nums">{t.ral}</div>
-                </div>
-                <div className="bg-white/[0.03] border border-white/5 rounded-xl px-2.5 py-2">
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleSelectQueue(card.key === 'ALL' ? 'ALL' : `REG:${card.key}`, 'REC')
+                  }
+                  title={`Ver detalhamento e notas de REC (${card.title})`}
+                  className="text-left bg-white/[0.03] hover:bg-amber-500/15 border border-white/5 hover:border-amber-400/30 rounded-xl px-2.5 py-2 transition cursor-pointer"
+                >
                   <div className="text-[10px] font-semibold text-slate-400">REC</div>
                   <div className="text-xl font-bold text-amber-300 tabular-nums">{t.rec}</div>
-                </div>
-                <div className="bg-violet-500/10 border border-violet-500/20 rounded-xl px-2.5 py-2">
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleSelectQueue(card.key === 'ALL' ? 'ALL' : `REG:${card.key}`, 'QUALIDADE')
+                  }
+                  title={`Ver detalhamento e notas de RAL de Qualidade (${card.title})`}
+                  className="text-left bg-violet-500/10 hover:bg-violet-500/20 border border-violet-500/20 hover:border-violet-400/40 rounded-xl px-2.5 py-2 transition cursor-pointer"
+                >
                   <div className="text-[10px] font-semibold text-violet-300">QUALID.</div>
                   <div className="text-xl font-bold text-violet-200 tabular-nums">{t.qualidade}</div>
-                </div>
+                </button>
               </div>
             </div>
           );
@@ -1762,10 +1849,10 @@ export default function GrafanaPage() {
                 </div>
                 <div className="min-w-0">
                   <h2 className="text-base sm:text-lg font-extrabold text-white leading-tight tracking-tight">
-                    CF {selectedCf}
+                    {selectedScopeHeader.title}
                   </h2>
                   <p className="text-xs text-slate-400 truncate">
-                    {selectedCfMeta?.label || selectedCf}
+                    {selectedScopeHeader.subtitle}
                   </p>
                 </div>
               </div>
@@ -1892,12 +1979,12 @@ export default function GrafanaPage() {
             <div className="px-5 border-b border-white/10 flex items-center gap-6">
               {(
                 [
-                  { id: 'RAL' as QueueType, label: 'RAL', count: selectedCfMeta?.ral ?? 0 },
-                  { id: 'REC' as QueueType, label: 'REC', count: selectedCfMeta?.rec ?? 0 },
+                  { id: 'RAL' as QueueType, label: 'RAL', count: selectedScopeHeader.ral },
+                  { id: 'REC' as QueueType, label: 'REC', count: selectedScopeHeader.rec },
                   {
                     id: 'QUALIDADE' as QueueType,
                     label: 'RAL Qualidade',
-                    count: selectedCfMeta?.qualidade ?? 0,
+                    count: selectedScopeHeader.qualidade,
                   },
                 ]
               ).map((tab) => {
@@ -2191,60 +2278,235 @@ export default function GrafanaPage() {
                             )}
                           </div>
 
-                          {/* Compact Preview Badges when operator has added info/details */}
+                          {/* Detalhamento Operacional e Notas Visíveis Diretamente (sem precisar de 2º clique) */}
                           {hasExtraInfo && (
-                            <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                              {t.status_andamento && t.status_andamento !== 'Sem classificação' && (
+                            <div className="space-y-2 pt-1.5 border-t border-white/[0.07]">
+                              {/* Badges de Status, Técnico Responsável, DIST e REF */}
+                              {(
+                                (t.status_andamento && t.status_andamento !== 'Sem classificação') ||
+                                Boolean(t.responsible_name) ||
+                                Boolean(t.distancia) ||
+                                Boolean(t.referencia)
+                              ) && (
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  {t.status_andamento && t.status_andamento !== 'Sem classificação' && (
+                                    <button
+                                      type="button"
+                                      data-status-badge="true"
+                                      style={getStatusBadgeInlineStyle(stStyle)}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        setOpenStatusFor((curr) => (curr === t.id ? null : t.id));
+                                      }}
+                                      title="Clique para alterar o status do acionamento"
+                                      className="px-2.5 py-0.5 rounded-md text-[10px] font-extrabold uppercase tracking-wide border shadow-sm transition hover:brightness-105 cursor-pointer"
+                                    >
+                                      {stStyle.label}
+                                    </button>
+                                  )}
+                                  {t.responsible_name && (
+                                    <span className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-blue-500/15 text-blue-300 border border-blue-500/30 truncate max-w-[180px]">
+                                      👷 {t.responsible_name}
+                                    </span>
+                                  )}
+                                  {t.distancia && (
+                                    <span className="px-2 py-0.5 rounded-md text-[10px] font-mono font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                                      DIST: {t.distancia}
+                                    </span>
+                                  )}
+                                  {t.referencia && (
+                                    <span className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-sky-500/15 text-sky-300 border border-sky-500/30 truncate max-w-[200px]" title={t.referencia}>
+                                      REF: {t.referencia}
+                                    </span>
+                                  )}
+                                </div>
+                              )}
+
+                              {/* Endereço visível diretamente no card */}
+                              {t.endereco && (
+                                <div
+                                  className="text-[11px] text-emerald-300/95 bg-emerald-500/10 border border-emerald-500/20 rounded-lg px-2.5 py-1.5 flex items-start gap-1.5 select-text"
+                                  data-allow-copy="true"
+                                >
+                                  <MapPin className="w-3.5 h-3.5 text-emerald-400 shrink-0 mt-0.5" />
+                                  <span className="break-words leading-snug">{t.endereco}</span>
+                                </div>
+                              )}
+
+                              {/* Notas visíveis integralmente no card sem precisar clicar novamente no quadrado */}
+                              {t.notes && t.notes.length > 0 && (
+                                <div
+                                  className="space-y-1.5"
+                                  onClick={(e) => e.stopPropagation()}
+                                >
+                                  <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1">
+                                    <span>📝 Notas ({t.notes.length})</span>
+                                  </div>
+                                  {t.notes.map((n) => (
+                                    <div
+                                      key={n.id}
+                                      className="rounded-xl bg-white/[0.04] border-l-2 border-[#3b82f6] border border-white/10 px-2.5 py-2 space-y-1"
+                                    >
+                                      {editingNoteId === n.id ? (
+                                        <div className="space-y-1.5">
+                                          <textarea
+                                            rows={2}
+                                            value={editNoteText}
+                                            onChange={(e) => setEditNoteText(e.target.value)}
+                                            className="w-full px-2 py-1.5 rounded-lg bg-[#090C13] border border-white/15 text-xs text-white focus:outline-none focus:border-[#3b82f6]"
+                                          />
+                                          <div className="flex justify-end gap-1.5">
+                                            <button
+                                              type="button"
+                                              onClick={() => setEditingNoteId(null)}
+                                              className="px-2 py-0.5 rounded text-[11px] text-slate-400 hover:text-white cursor-pointer"
+                                            >
+                                              Cancelar
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={() => handleSaveEditNote(t.id, n.id)}
+                                              className="px-2.5 py-0.5 rounded bg-[#3b82f6] text-white text-[11px] font-bold cursor-pointer"
+                                            >
+                                              Salvar
+                                            </button>
+                                          </div>
+                                        </div>
+                                      ) : (
+                                        <div className="flex items-start justify-between gap-2">
+                                          <div className="min-w-0 flex-1">
+                                            <p
+                                              className="text-xs text-slate-100 whitespace-pre-wrap break-words leading-snug select-text"
+                                              data-allow-copy="true"
+                                            >
+                                              {n.content}
+                                            </p>
+                                            <p className="text-[10px] text-slate-400 font-mono mt-0.5">
+                                              {n.author_name} · {n.created_at}
+                                            </p>
+                                          </div>
+                                          <div className="flex items-center gap-0.5 shrink-0">
+                                            <button
+                                              type="button"
+                                              onClick={() => {
+                                                setEditingNoteId(n.id);
+                                                setEditNoteText(n.content);
+                                              }}
+                                              className="p-1 rounded hover:bg-white/10 text-slate-400 hover:text-white transition cursor-pointer"
+                                              title="Editar nota"
+                                            >
+                                              <Pencil className="w-3 h-3" />
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={() => handleDeleteNote(t.id, n.id)}
+                                              className="p-1 rounded hover:bg-red-500/20 text-slate-400 hover:text-red-300 transition cursor-pointer"
+                                              title="Excluir nota"
+                                            >
+                                              <X className="w-3 h-3" />
+                                            </button>
+                                          </div>
+                                        </div>
+                                      )}
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          )}
+
+                          {/* Campo rápido de nova nota inline diretamente no card */}
+                          {inlineNoteFor === t.id && (
+                            <div
+                              className="pt-2 border-t border-white/10 space-y-1.5"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              <textarea
+                                rows={2}
+                                autoFocus
+                                value={inlineNoteText}
+                                onChange={(e) => setInlineNoteText(e.target.value)}
+                                placeholder="Digite uma nota rápida para este ticket..."
+                                className="w-full px-2.5 py-1.5 rounded-xl bg-[#090C13] border border-[#3b82f6]/50 text-xs text-white focus:outline-none focus:border-[#3b82f6]"
+                              />
+                              <div className="flex items-center justify-between gap-2">
                                 <button
                                   type="button"
-                                  data-status-badge="true"
-                                  style={getStatusBadgeInlineStyle(stStyle)}
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    setOpenStatusFor((curr) => (curr === t.id ? null : t.id));
+                                  onClick={() => {
+                                    setInlineNoteFor(null);
+                                    setDetailTicketId(t.id);
                                   }}
-                                  title="Clique para alterar o status do acionamento"
-                                  className="px-2.5 py-0.5 rounded-md text-[10px] font-extrabold uppercase tracking-wide border shadow-sm transition hover:brightness-105 cursor-pointer"
+                                  className="text-[11px] font-semibold text-sky-400 hover:underline cursor-pointer"
                                 >
-                                  {stStyle.label}
+                                  Abrir detalhamento completo (DIST/REF)
                                 </button>
-                              )}
-                              {t.responsible_name && (
-                                <span className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-blue-500/15 text-blue-300 border border-blue-500/30 truncate max-w-[150px]">
-                                  👷 {t.responsible_name}
-                                </span>
-                              )}
-                              {t.distancia && (
-                                <span className="px-2 py-0.5 rounded-md text-[10px] font-mono font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30">
-                                  DIST: {t.distancia}
-                                </span>
-                              )}
-                              {t.notes && t.notes.length > 0 && (
-                                <span className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-white/10 text-slate-200 border border-white/15">
-                                  📝 {t.notes.length} {t.notes.length === 1 ? 'nota' : 'notas'}
-                                </span>
-                              )}
+                                <div className="flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setInlineNoteFor(null);
+                                      setInlineNoteText('');
+                                    }}
+                                    className="px-2.5 py-1 rounded-lg text-[11px] text-slate-400 hover:text-white cursor-pointer"
+                                  >
+                                    Cancelar
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={!inlineNoteText.trim()}
+                                    onClick={() => handleAddNote(t.id, inlineNoteText)}
+                                    className="px-3 py-1 rounded-lg bg-[#3b82f6] hover:bg-blue-500 disabled:opacity-40 text-white text-[11px] font-bold cursor-pointer"
+                                  >
+                                    Salvar Nota
+                                  </button>
+                                </div>
+                              </div>
                             </div>
                           )}
                         </div>
 
-                        {/* Bottom Action Row: [+] on left, [...] (Classificar Ticket) and [Copiar] on right */}
+                        {/* Bottom Action Row: [+ Nota] & [Detalhar] on left, [...] (Classificar Ticket) and [Copiar] on right */}
                         <div
                           className="flex items-center justify-between pt-2 border-t border-white/10"
                           onClick={(e) => e.stopPropagation()}
                         >
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setOpenStatusFor(null);
-                              setDetailTicketId(t.id);
-                              setAddingNoteFor(t.id);
-                            }}
-                            className="w-8 h-8 rounded-full bg-white/[0.04] hover:bg-white/[0.12] border border-white/15 flex items-center justify-center text-slate-300 hover:text-white transition cursor-pointer"
-                            title="Adicionar informações e detalhar este RAL/REC"
-                          >
-                            <Plus className="w-4 h-4" />
-                          </button>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setOpenStatusFor(null);
+                                if (inlineNoteFor === t.id) {
+                                  setInlineNoteFor(null);
+                                  setInlineNoteText('');
+                                } else {
+                                  setInlineNoteFor(t.id);
+                                  setInlineNoteText('');
+                                }
+                              }}
+                              className={`h-8 px-2.5 rounded-full border flex items-center justify-center gap-1 text-[11px] font-bold transition cursor-pointer ${
+                                inlineNoteFor === t.id
+                                  ? 'bg-[#3b82f6]/20 border-[#3b82f6]/50 text-blue-300'
+                                  : 'bg-white/[0.04] hover:bg-white/[0.12] border-white/15 text-slate-300 hover:text-white'
+                              }`}
+                              title="Adicionar nota rápida neste card"
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                              <span>Nota</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setOpenStatusFor(null);
+                                setDetailTicketId(t.id);
+                              }}
+                              className="h-8 px-2.5 rounded-full bg-white/[0.04] hover:bg-white/[0.12] border border-white/15 flex items-center justify-center gap-1 text-[11px] font-semibold text-slate-300 hover:text-white transition cursor-pointer"
+                              title="Editar DIST, REF, Endereço e Responsável"
+                            >
+                              <Pencil className="w-3 h-3" />
+                              <span>DIST/REF</span>
+                            </button>
+                          </div>
 
                           <div className="flex items-center gap-2 relative">
                             <button
