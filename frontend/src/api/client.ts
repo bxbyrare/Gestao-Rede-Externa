@@ -155,8 +155,17 @@ async function requestForm<T>(path: string, method: string, fields: Record<strin
   return executeFetch<T>(path, { method, body: form }, { timeoutMs: 60000 });
 }
 
-async function requestFormData<T>(path: string, method: string, formData: FormData): Promise<T> {
-  return executeFetch<T>(path, { method, body: formData }, { timeoutMs: 120000 });
+async function requestFormData<T>(
+  path: string,
+  method: string,
+  formData: FormData,
+  opts?: Pick<RequestOptions, 'signal' | 'timeoutMs'>,
+): Promise<T> {
+  return executeFetch<T>(
+    path,
+    { method, body: formData },
+    { signal: opts?.signal, timeoutMs: opts?.timeoutMs ?? 120000 },
+  );
 }
 
 export const api = {
@@ -172,8 +181,10 @@ export const api = {
     request<T>(path, { method: 'DELETE', ...opts }),
   postForm: <T>(path: string, fields: Record<string, string | undefined>) => requestForm<T>(path, 'POST', fields),
   putForm: <T>(path: string, fields: Record<string, string | undefined>) => requestForm<T>(path, 'PUT', fields),
-  postFormData: <T>(path: string, formData: FormData) => requestFormData<T>(path, 'POST', formData),
-  putFormData: <T>(path: string, formData: FormData) => requestFormData<T>(path, 'PUT', formData),
+  postFormData: <T>(path: string, formData: FormData, opts?: Pick<RequestOptions, 'signal' | 'timeoutMs'>) =>
+    requestFormData<T>(path, 'POST', formData, opts),
+  putFormData: <T>(path: string, formData: FormData, opts?: Pick<RequestOptions, 'signal' | 'timeoutMs'>) =>
+    requestFormData<T>(path, 'PUT', formData, opts),
 };
 
 export function assetUrl(path: string): string {

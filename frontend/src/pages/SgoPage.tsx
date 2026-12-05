@@ -387,6 +387,7 @@ export default function SgoPage() {
   const [chartMode, setChartMode] = useState<SgoQueueType>('FO');
   const [showFilterBar, setShowFilterBar] = useState(false);
   const [compactGrid, setCompactGrid] = useState(false);
+  const [visibleLimit, setVisibleLimit] = useState(120);
 
   // Selection & Detail Modal
   const [selectedTicketIds, setSelectedTicketIds] = useState<number[]>([]);
@@ -557,7 +558,7 @@ export default function SgoPage() {
         new_count: number;
         cleared_now: number;
         updated_hm: string;
-      }>('/api/sgo/manual-upload', fd);
+      }>('/api/sgo/manual-upload', fd, { timeoutMs: 300000 });
       setManualUploadResult(res);
       await fetchDashboard(true);
       if (selectedCf) await fetchTickets(selectedCf, selectedQueue);
@@ -571,6 +572,7 @@ export default function SgoPage() {
   function handleSelectQueue(cf: string, queue: SgoQueueType) {
     setSelectedCf(cf);
     setSelectedQueue(queue);
+    setVisibleLimit(120);
     setSearchTerm('');
     setStatusFilter('');
     setOpenStatusFor(null);
@@ -1851,7 +1853,7 @@ export default function SgoPage() {
                     compactGrid ? 'md:grid-cols-2' : 'md:grid-cols-2 xl:grid-cols-3'
                   } gap-3.5`}
                 >
-                  {filteredTickets.map((t) => {
+                  {filteredTickets.slice(0, visibleLimit).map((t) => {
                     const isSelected = selectedTicketIds.includes(t.id);
                     const hasExtraInfo =
                       Boolean(t.responsible_name) ||
@@ -2290,6 +2292,24 @@ export default function SgoPage() {
                       </div>
                     );
                   })}
+                </div>
+              )}
+              {filteredTickets.length > visibleLimit && (
+                <div className="pt-4 flex items-center justify-center gap-3 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={() => setVisibleLimit((prev) => prev + 120)}
+                    className="px-4 py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/15 text-xs font-bold text-white transition cursor-pointer"
+                  >
+                    Carregar mais (+{Math.min(120, filteredTickets.length - visibleLimit)})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setVisibleLimit(filteredTickets.length)}
+                    className="px-4 py-2 rounded-xl bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/30 text-xs font-bold text-indigo-300 transition cursor-pointer"
+                  >
+                    Mostrar todos ({filteredTickets.length})
+                  </button>
                 </div>
               )}
             </div>

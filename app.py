@@ -20150,75 +20150,164 @@ def _sgo_compute_sla(inicio_dt, now_brt=None):
     }
 
 
-def _read_sgo_uploaded_matrix(file_storage):
-    """Lê planilha SGO (.xlsx, .xlsm, .xls, .csv) preservando os índices posicionais das colunas (A=0, B=1, D=3, L=11, N=13)."""
-    filename = (getattr(file_storage, "filename", "") or "").lower()
-    raw = file_storage.read()
-    if not raw:
-        raise ValueError("O arquivo SGO enviado está vazio.")
+def _sgo_clean_str(val, max_len=None):
+    """Remove bytes NUL (\x00) e normaliza espaços para evitar erros no PostgreSQL/CSV."""
+    if val is None:
+        return ""
+    s = str(val).replace("\x00", "").strip()
+    if max_len is not None and len(s) > max_len:
+        return s[:max_len]
+    return s
 
-    if filename.endswith((".xlsx", ".xlsm")):
-        import openpyxl
-        wb = openpyxl.load_workbook(io.BytesIO(raw), read_only=True, data_only=True)
-        try:
-            ws = wb.active
-            matrix = []
-            for r in ws.iter_rows(values_only=True):
-                if r and any(c is not None and str(c).strip() != "" for c in r):
-                    matrix.append(list(r))
-            return matrix
-        finally:
-            wb.close()
 
-    if filename.endswith(".xls"):
-        try:
-            import xlrd
-            book = xlrd.open_workbook(file_contents=raw)
-            sheet = book.sheet_by_index(0)
-            matrix = []
-            for r_idx in range(sheet.nrows):
-                row_vals = []
-                has_val = False
-                for c_idx in range(sheet.ncols):
-                    cell = sheet.cell(r_idx, c_idx)
-                    val = cell.value
-                    if cell.ctype == xlrd.XL_CELL_DATE and val:
-                        try:
-                            val = xlrd.xldate_as_datetime(val, book.datemode)
-                        except Exception:
-                            pass
-                    if val is not None and str(val).strip() != "":
-                        has_val = True
-                    row_vals.append(val)
-                if has_val:
-                    matrix.append(row_vals)
-            return matrix
-        except ImportError:
-            raise ValueError("Formato .xls legado não suportado diretamente; salve a planilha como .xlsx ou .csv.")
+def _sgo_validate_dt(dt):
+    """Garante datetime naive dentro de faixa segura do PostgreSQL (1990..2100)."""
+    if dt is None:
+        return None
+    if getattr(dt, "tzinfo", None):
+        dt = dt.replace(tzinfo=None)
+    if dt.year < 1990 or dt.year > 2100:
+        return None
+    return dt
+
+
+def _sgo_extract_html_table_rows(raw_bytes):
+    """Extrai linhas de tabelas HTML exportadas como .xls por sistemas web (SGO/Remedy)."""
+    from html.parser import HTMLParser
+
+    class _TableParser(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.rows = []
+            self._cur_row = None
+            self._cur_cell = None
+            self._in_cell = False
+
+        def handle_starttag(self, tag, attrs):
+            t = tag.lower()
+            if t == "tr":
+                self._cur_row = []
+            elif t in ("td", "th") and self._cur_row is not None:
+                self._in_cell = True
+                self._cur_cell = []
+            elif t == "br" and self._in_cell and self._cur_cell is not None:
+                self._cur_cell.append(" ")
+
+        def handle_endtag(self, tag):
+            t = tag.lower()
+            if t in ("td", "th") and self._in_cell:
+                self._in_cell = False
+                cell_text = "".join(self._cur_cell or []).replace("\x00", "").strip()
+                if self._cur_row is not None:
+                    self._cur_row.append(cell_text)
+                self._cur_cell = None
+            elif t == "tr" and self._cur_row is not None:
+                if any(c != "" for c in self._cur_row):
+                    self.rows.append(self._cur_row)
+                self._cur_row = None
+
+        def handle_data(self, data):
+            if self._in_cell and self._cur_cell is not None and data:
+                self._cur_cell.append(data)
 
     text = None
-    for enc in ("utf-8-sig", "utf-8", "latin-1"):
+    for enc in ("utf-8-sig", "utf-8", "cp1252", "latin-1"):
         try:
-            text = raw.decode(enc)
+            text = raw_bytes.decode(enc)
             break
         except UnicodeDecodeError:
             continue
     if text is None:
-        text = raw.decode("utf-8-sig", errors="replace")
+        text = raw_bytes.decode("utf-8-sig", errors="replace")
 
-    lines = [ln for ln in text.splitlines() if ln.strip()]
-    if not lines:
-        return []
-    sample = "\n".join(lines[:10])
+    parser = _TableParser()
+    parser.feed(text.replace("\x00", ""))
+    parser.close()
+    return parser.rows
+
+
+def _sgo_extract_xml_spreadsheet_rows(raw_bytes):
+    """Extrai linhas de XML Spreadsheet 2003 (Exportação Excel XML disfarçada de .xls)."""
+    import xml.etree.ElementTree as ET
+    text = raw_bytes.decode("utf-8-sig", errors="replace").replace("\x00", "")
+    root = ET.fromstring(text)
+    rows = []
+    for elem in root.iter():
+        tag = elem.tag.split("}")[-1].lower()
+        if tag == "row":
+            row_vals = []
+            col_cursor = 0
+            for cell in elem:
+                ctag = cell.tag.split("}")[-1].lower()
+                if ctag != "cell":
+                    continue
+                idx_attr = None
+                for k, v in cell.attrib.items():
+                    if k.split("}")[-1].lower() == "index":
+                        try:
+                            idx_attr = int(v) - 1
+                        except ValueError:
+                            idx_attr = None
+                        break
+                if idx_attr is not None and idx_attr > col_cursor:
+                    row_vals.extend([""] * (idx_attr - col_cursor))
+                    col_cursor = idx_attr
+                val = ""
+                for ch in cell:
+                    if ch.tag.split("}")[-1].lower() == "data":
+                        val = (ch.text or "").replace("\x00", "").strip()
+                        break
+                row_vals.append(val)
+                col_cursor += 1
+            if any(c != "" for c in row_vals):
+                rows.append(row_vals)
+    return rows
+
+
+def _sgo_iter_csv_rows(raw_bytes):
+    """Lê CSV/TSV com suporte a células gigantes, múltiplos encodings e remoção de NUL."""
+    import sys as _sys
+    text = None
+    for enc in ("utf-8-sig", "utf-8", "cp1252", "latin-1"):
+        try:
+            text = raw_bytes.decode(enc)
+            break
+        except UnicodeDecodeError:
+            continue
+    if text is None:
+        text = raw_bytes.decode("utf-8-sig", errors="replace")
+
+    text = text.replace("\x00", "")
+    lines_preview = []
+    for ln in text.splitlines():
+        if ln.strip():
+            lines_preview.append(ln)
+            if len(lines_preview) >= 10:
+                break
+    if not lines_preview:
+        return
+
+    sample = "\n".join(lines_preview)
     delim = ";" if sample.count(";") >= sample.count(",") else ","
     if "\t" in sample and sample.count("\t") > sample.count(delim):
         delim = "\t"
-    return [row for row in csv.reader(io.StringIO(text), delimiter=delim) if row and any(str(c).strip() for c in row)]
+
+    prev_limit = csv.field_size_limit()
+    try:
+        csv.field_size_limit(min(_sys.maxsize, 10 * 1024 * 1024))
+        for row in csv.reader(io.StringIO(text), delimiter=delim):
+            if row and any(c and str(c).strip() for c in row):
+                yield row
+    finally:
+        try:
+            csv.field_size_limit(prev_limit)
+        except Exception:
+            pass
 
 
-def _parse_sgo_matrix_to_tickets(matrix):
+def _parse_sgo_row_stream(rows_iter):
     """
-    Processa matriz SGO extraindo:
+    Processa um iterável de linhas SGO em streaming (sem carregar matriz inteira na RAM):
     - Coluna A (0): Incidente
     - Coluna B (1): Cidade -> CF via SGO_CITY_TO_CF
     - Coluna D (3): Início -> SLA 6h
@@ -20226,10 +20315,6 @@ def _parse_sgo_matrix_to_tickets(matrix):
     - Coluna N (13): Topologia (GPON / HFC / BARAN / MDU)
     """
     parsed = {}
-    if not matrix:
-        return parsed, 0
-
-    # Índices padrão solicitados: A=0, B=1, D=3, L=11, N=13
     idx_inc = 0
     idx_city = 1
     idx_ini = 3
@@ -20238,15 +20323,39 @@ def _parse_sgo_matrix_to_tickets(matrix):
 
     header_tokens = {"INCIDENTE", "CHAMADO", "NUMERO", "ID_INCIDENTE", "OUTAGE", "TICKET", "CIDADE", "MUNICIPIO"}
     raw_data_rows = 0
+    seen_non_empty = 0
+    empty_streak = 0
 
-    for r_i, row in enumerate(matrix):
+    for row in rows_iter:
+        if not row:
+            if seen_non_empty > 0:
+                empty_streak += 1
+                if empty_streak >= 300:
+                    break
+            continue
+
+        # Checagem rápida de linha vazia sem alocar strings para todas as colunas
+        has_content = False
+        for c in row[:40]:
+            if c is not None and (not isinstance(c, str) or c.strip() != ""):
+                has_content = True
+                break
+        if not has_content:
+            if seen_non_empty > 0:
+                empty_streak += 1
+                if empty_streak >= 300:
+                    break
+            continue
+
+        empty_streak = 0
+        row_pos = seen_non_empty
+        seen_non_empty += 1
+
         c0_norm = _sgo_norm_ascii_upper(row[0] if len(row) > 0 else "")
         c1_norm = _sgo_norm_ascii_upper(row[1] if len(row) > 1 else "")
 
-        # Detecta linha de cabeçalho
-        if r_i <= 3 and (c0_norm in header_tokens or c1_norm in ("CIDADE", "MUNICIPIO", "LOCALIDADE")):
-            # Caso a planilha tenha menos de 14 colunas (ex: CSV resumido), mapeia pelos nomes se necessário
-            if len(row) < 12:
+        if row_pos <= 4 and (c0_norm in header_tokens or c1_norm in ("CIDADE", "MUNICIPIO", "LOCALIDADE")):
+            if len(row) < 14:
                 norm_hdrs = [_sgo_norm_ascii_upper(h) for h in row]
                 for h_idx, h_val in enumerate(norm_hdrs):
                     if h_val in ("INCIDENTE", "CHAMADO", "TICKET", "OUTAGE"):
@@ -20261,14 +20370,13 @@ def _parse_sgo_matrix_to_tickets(matrix):
                         idx_topo = h_idx
             continue
 
-        inc_raw = str(row[idx_inc] if idx_inc < len(row) and row[idx_inc] is not None else "").strip()
+        inc_raw = _sgo_clean_str(row[idx_inc] if idx_inc < len(row) else None)
         if not inc_raw:
             continue
-        # Remove sufixo '.0' caso número tenha vindo como float no Excel
         if inc_raw.endswith(".0") and inc_raw[:-2].isdigit():
             inc_raw = inc_raw[:-2]
 
-        city_raw = str(row[idx_city] if idx_city < len(row) and row[idx_city] is not None else "").strip()
+        city_raw = _sgo_clean_str(row[idx_city] if idx_city < len(row) else None)
         if not city_raw:
             continue
 
@@ -20277,8 +20385,8 @@ def _parse_sgo_matrix_to_tickets(matrix):
         if not cf_meta:
             continue
 
-        rede_val = str(row[idx_rede] if idx_rede < len(row) and row[idx_rede] is not None else "").strip()
-        topo_val = str(row[idx_topo] if idx_topo < len(row) and row[idx_topo] is not None else "").strip()
+        rede_val = _sgo_clean_str(row[idx_rede] if idx_rede < len(row) else None, 120)
+        topo_val = _sgo_clean_str(row[idx_topo] if idx_topo < len(row) else None, 120)
 
         queue_type = _sgo_classify_queue(rede_val, topo_val)
         if not queue_type:
@@ -20286,22 +20394,159 @@ def _parse_sgo_matrix_to_tickets(matrix):
 
         ini_cell = row[idx_ini] if idx_ini < len(row) else None
         inicio_raw, inicio_dt = _sgo_parse_inicio(ini_cell)
+        inicio_dt = _sgo_validate_dt(inicio_dt)
+        inicio_raw = _sgo_clean_str(inicio_raw, 60)
 
-        tkey = f"SGO:{inc_raw.upper()}"
+        inc_clean = inc_raw[:80]
+        tkey = f"SGO:{inc_clean.upper()}"[:120]
         parsed[tkey] = {
             "ticket_key": tkey,
-            "incident_number": inc_raw[:80],
+            "incident_number": inc_clean,
             "queue_type": queue_type,
-            "city": _sgo_norm_ascii_upper(city_raw)[:120] or city_raw[:120],
+            "city": (_sgo_norm_ascii_upper(city_raw) or city_raw)[:120],
             "cf": cf_meta["cf"],
             "regional": cf_meta["regional"],
-            "rede_raw": rede_val[:120],
-            "topologia": topo_val[:120],
-            "inicio_raw": inicio_raw[:60],
+            "rede_raw": rede_val,
+            "topologia": topo_val,
+            "inicio_raw": inicio_raw,
             "inicio_dt": inicio_dt,
         }
 
     return parsed, raw_data_rows
+
+
+def _parse_sgo_matrix_to_tickets(matrix):
+    """Compatibilidade para processamento de matriz em memória."""
+    if not matrix:
+        return {}, 0
+    return _parse_sgo_row_stream(matrix)
+
+
+def _parse_sgo_uploaded_file_stream(file_storage):
+    """
+    Lê e processa planilha SGO (.xlsx, .xlsm, .xls, HTML/XML disfarçado de .xls, ou .csv/.tsv)
+    via streaming e detecção por magic bytes para suportar bases grandes (ex: RJ) sem estourar memória.
+    """
+    filename = (getattr(file_storage, "filename", "") or "").lower()
+    raw = file_storage.read()
+    if not raw:
+        raise ValueError("O arquivo SGO enviado está vazio.")
+
+    head_bytes = raw[:2048]
+    head_lower = head_bytes.lstrip().lower()
+    is_zip_xlsx = raw[:4] == b"PK\x03\x04"
+    is_ole_xls = raw[:8] == b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+    is_xml_ss = head_lower.startswith(b"<?xml") and (b"<workbook" in head_lower or b"<worksheet" in head_lower)
+    is_html = (not is_xml_ss) and (head_lower.startswith(b"<html") or head_lower.startswith(b"<!doctype html") or b"<table" in head_lower)
+
+    if is_zip_xlsx or (filename.endswith((".xlsx", ".xlsm")) and not is_html and not is_xml_ss):
+        import openpyxl
+        import zipfile
+        try:
+            wb = openpyxl.load_workbook(io.BytesIO(raw), read_only=True, data_only=True)
+        except (zipfile.BadZipFile, KeyError, ValueError, OSError) as exc:
+            raise ValueError(f"Arquivo Excel (.xlsx/.xlsm) inválido ou corrompido: {exc}")
+        try:
+            sheets_to_try = []
+            if wb.active is not None:
+                sheets_to_try.append(wb.active)
+            for sname in wb.sheetnames:
+                ws_cand = wb[sname]
+                if ws_cand is not wb.active:
+                    sheets_to_try.append(ws_cand)
+
+            best_parsed = {}
+            best_raw = 0
+            for ws in sheets_to_try:
+                parsed, raw_rows = _parse_sgo_row_stream(ws.iter_rows(values_only=True, max_col=40))
+                if parsed:
+                    return parsed, raw_rows
+                if raw_rows > best_raw:
+                    best_raw = raw_rows
+                    best_parsed = parsed
+            return best_parsed, best_raw
+        finally:
+            try:
+                wb.close()
+            except Exception:
+                pass
+
+    if is_html:
+        rows = _sgo_extract_html_table_rows(raw)
+        if not rows:
+            raise ValueError("Nenhuma tabela encontrada no arquivo HTML/.xls enviado.")
+        return _parse_sgo_row_stream(rows)
+
+    if is_xml_ss:
+        try:
+            rows = _sgo_extract_xml_spreadsheet_rows(raw)
+            return _parse_sgo_row_stream(rows)
+        except Exception as exc:
+            raise ValueError(f"Falha ao ler planilha XML (.xls): {exc}")
+
+    if is_ole_xls or filename.endswith(".xls"):
+        try:
+            import xlrd
+            book = xlrd.open_workbook(file_contents=raw, on_demand=True)
+            try:
+                best_parsed = {}
+                best_raw = 0
+                for s_idx in range(book.nsheets):
+                    sheet = book.sheet_by_index(s_idx)
+                    ncols = min(sheet.ncols, 40)
+
+                    def _xlrd_rows(sh=sheet, nc=ncols, bk=book):
+                        empty_streak = 0
+                        for r_idx in range(sh.nrows):
+                            row_vals = []
+                            has_val = False
+                            for c_idx in range(nc):
+                                cell = sh.cell(r_idx, c_idx)
+                                val = cell.value
+                                if cell.ctype == xlrd.XL_CELL_DATE and val:
+                                    try:
+                                        val = xlrd.xldate_as_datetime(val, bk.datemode)
+                                    except Exception:
+                                        pass
+                                if val is not None and (not isinstance(val, str) or val.strip() != ""):
+                                    has_val = True
+                                row_vals.append(val)
+                            if has_val:
+                                empty_streak = 0
+                                yield row_vals
+                            else:
+                                empty_streak += 1
+                                if empty_streak >= 300:
+                                    break
+
+                    parsed, raw_rows = _parse_sgo_row_stream(_xlrd_rows())
+                    if parsed:
+                        return parsed, raw_rows
+                    if raw_rows > best_raw:
+                        best_raw = raw_rows
+                        best_parsed = parsed
+                return best_parsed, best_raw
+            finally:
+                try:
+                    book.release_resources()
+                except Exception:
+                    pass
+        except ImportError:
+            raise ValueError("Formato .xls binário legado não suportado diretamente; salve a planilha como .xlsx ou .csv.")
+        except Exception:
+            # Caso seja um .csv/.tsv salvo com extensão .xls, tenta fallback CSV
+            pass
+
+    return _parse_sgo_row_stream(_sgo_iter_csv_rows(raw))
+
+
+def _read_sgo_uploaded_matrix(file_storage):
+    """Compatibilidade legada: lê planilha SGO como matriz."""
+    filename = (getattr(file_storage, "filename", "") or "").lower()
+    raw = file_storage.read()
+    if not raw:
+        raise ValueError("O arquivo SGO enviado está vazio.")
+    return list(_sgo_iter_csv_rows(raw)) if filename.endswith((".csv", ".txt", ".tsv")) else []
 
 
 @app.route('/api/sgo/dashboard', methods=['GET'])
@@ -20446,15 +20691,12 @@ def api_sgo_manual_upload():
 
     conn = None
     cur = None
+    locked = False
     now_brt = _grafana_now_brt()
     try:
-        matrix = _read_sgo_uploaded_matrix(sgo_file)
-        if not matrix:
-            return jsonify({"error": "A planilha SGO enviada está vazia."}), 400
-
-        parsed_tickets, raw_rows = _parse_sgo_matrix_to_tickets(matrix)
+        parsed_tickets, raw_rows = _parse_sgo_uploaded_file_stream(sgo_file)
         if raw_rows == 0:
-            return jsonify({"error": "Nenhuma linha de dados reconhecida na planilha SGO."}), 400
+            return jsonify({"error": "A planilha SGO enviada está vazia ou não possui linhas de dados reconhecidas."}), 400
         if not parsed_tickets:
             return jsonify({
                 "error": (
@@ -20466,6 +20708,12 @@ def api_sgo_manual_upload():
         conn = get_db()
         cur = conn.cursor()
         _ensure_sgo_tables_ready(cur)
+
+        cur.execute("SELECT pg_try_advisory_lock(984513) AS locked;")
+        lock_row = cur.fetchone()
+        locked = bool(lock_row and lock_row.get("locked"))
+        if not locked:
+            return jsonify({"error": "Atualização da base SGO já está em andamento. Aguarde alguns segundos e tente novamente."}), 409
 
         cur.execute("SELECT ticket_key, first_seen_at FROM sgo_tickets;")
         existing_rows = cur.fetchall()
@@ -20489,8 +20737,8 @@ def api_sgo_manual_upload():
             for n in cur.fetchall():
                 notes_by_key.setdefault(n["ticket_key"], []).append({
                     "id": n["id"],
-                    "content": n["content"],
-                    "author_name": n["author_name"],
+                    "content": _sgo_clean_str(n["content"]),
+                    "author_name": _sgo_clean_str(n["author_name"]),
                     "created_at": n["created_at"].strftime("%d/%m %H:%M") if n.get("created_at") else "",
                 })
             if to_archive:
@@ -20552,11 +20800,12 @@ def api_sgo_manual_upload():
         hfc_cnt = sum(1 for v in parsed_tickets.values() if v["queue_type"] == "HFC")
         new_active = len(new_keys) if had_existing else 0
 
-        uploader = str(
+        uploader = _sgo_clean_str(
             session.get('user_name')
             or session.get('username')
-            or 'Operador'
-        )[:150]
+            or 'Operador',
+            150,
+        ) or 'Operador'
 
         cur.execute("""
             INSERT INTO sgo_sync_meta (
@@ -20577,8 +20826,6 @@ def api_sgo_manual_upload():
                 updated_by = EXCLUDED.updated_by;
         """, (now_brt, fo_cnt, mdu_cnt, gpon_cnt, hfc_cnt, new_active, cleared_now, uploader))
         conn.commit()
-        cur.close()
-        conn.close()
 
         log_action(session.get('user_id'), session.get('username'), f"Base SGO atualizada manualmente ({len(parsed_tickets)} incidentes ativos)")
         return jsonify({
@@ -20598,18 +20845,30 @@ def api_sgo_manual_upload():
         if conn:
             try: conn.rollback()
             except Exception: pass
-            try: conn.close()
-            except Exception: pass
         return jsonify({"error": str(ve)}), 400
+    except MemoryError:
+        if conn:
+            try: conn.rollback()
+            except Exception: pass
+        return jsonify({"error": "Arquivo muito grande para processamento em memória. Tente exportar em .csv ou dividir a base."}), 413
     except Exception as e:
         if conn:
             try: conn.rollback()
             except Exception: pass
-            try: conn.close()
-            except Exception: pass
         print("[SGO MANUAL UPLOAD ERROR]", e)
         traceback.print_exc()
-        return jsonify({"error": "Falha ao processar a planilha SGO enviada."}), 500
+        return jsonify({"error": f"Falha ao processar a planilha SGO enviada ({type(e).__name__})."}), 500
+    finally:
+        if cur and locked:
+            try:
+                cur.execute("SELECT pg_advisory_unlock(984513);")
+            except Exception:
+                pass
+        if cur:
+            try:
+                cur.close()
+            except Exception:
+                pass
 
 
 @app.route('/api/sgo/tickets', methods=['GET'])

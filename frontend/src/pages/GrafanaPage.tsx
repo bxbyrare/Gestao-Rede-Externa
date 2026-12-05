@@ -593,7 +593,7 @@ export default function GrafanaPage() {
         rec_loaded: number;
         new_count: number;
         cleared_now: number;
-      }>('/api/grafana/manual-upload', fd);
+      }>('/api/grafana/manual-upload', fd, { timeoutMs: 300000 });
       setManualUploadResult({
         ral_loaded: res.ral_loaded || 0,
         qua_loaded: res.qua_loaded || 0,
