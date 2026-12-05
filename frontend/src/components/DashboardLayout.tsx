@@ -4,7 +4,7 @@ import {
   Star, Briefcase, Users, Truck, Search, MapPinned, Wallet, CalendarDays,
   ClipboardCheck, FolderKanban, FileText, Route as RouteIcon, BarChart3,
   Settings, Menu, X, LogOut, BellRing, ShieldCheck, CheckSquare,
-  UserCheck, AlertTriangle, ArrowRight, CalendarCheck, Activity, Compass,
+  UserCheck, AlertTriangle, ArrowRight, CalendarCheck, Activity, Compass, Radio,
 } from 'lucide-react';
 import gsap from 'gsap';
 import { useAuth } from '../state/AuthContext';
@@ -39,6 +39,7 @@ function companyLogoNeedsWhiteBg(company: string | null | undefined): boolean {
 
 const NAV_ITEMS = [
   { to: '/grafana', label: 'Grafana', icon: Activity, end: true },
+  { to: '/sgo', label: 'SGO', icon: Radio },
   { to: '/favoritos', label: 'Favoritos', icon: Star },
   { to: '/area-de-trabalho', label: 'Área de Trabalho', icon: Briefcase },
   { to: '/pessoas', label: 'Pessoas', icon: Users },

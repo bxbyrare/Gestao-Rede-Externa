@@ -2002,6 +2002,93 @@ def normalize_all_database_names(cur=None):
                 pass
 
 
+def _ensure_sgo_tables_ddl(cur):
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS sgo_sync_meta (
+            id INTEGER PRIMARY KEY DEFAULT 1,
+            last_sync_at TIMESTAMP,
+            last_sync_status VARCHAR(40) DEFAULT 'pending',
+            last_sync_error TEXT,
+            fo_count INTEGER DEFAULT 0,
+            mdu_count INTEGER DEFAULT 0,
+            gpon_count INTEGER DEFAULT 0,
+            hfc_count INTEGER DEFAULT 0,
+            new_count INTEGER DEFAULT 0,
+            cleared_count INTEGER DEFAULT 0,
+            updated_by VARCHAR(150) DEFAULT ''
+        );
+    """)
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS sgo_tickets (
+            id SERIAL PRIMARY KEY,
+            ticket_key VARCHAR(120) UNIQUE NOT NULL,
+            incident_number VARCHAR(80) NOT NULL,
+            queue_type VARCHAR(20) NOT NULL,
+            city VARCHAR(120) NOT NULL,
+            cf VARCHAR(20) NOT NULL,
+            regional VARCHAR(30) NOT NULL,
+            rede_raw VARCHAR(120) DEFAULT '',
+            topologia VARCHAR(120) DEFAULT '',
+            inicio_raw VARCHAR(60) DEFAULT '',
+            inicio_dt TIMESTAMP,
+            status_andamento VARCHAR(60) DEFAULT 'Sem classificação',
+            responsible_user_id INTEGER,
+            responsible_name VARCHAR(150) DEFAULT '',
+            distancia VARCHAR(120) DEFAULT '',
+            referencia VARCHAR(255) DEFAULT '',
+            endereco VARCHAR(300) DEFAULT '',
+            first_seen_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            last_seen_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            is_new BOOLEAN DEFAULT FALSE,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        );
+    """)
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS sgo_ticket_notes (
+            id SERIAL PRIMARY KEY,
+            ticket_key VARCHAR(120) NOT NULL,
+            content TEXT NOT NULL,
+            author_user_id INTEGER,
+            author_name VARCHAR(150) DEFAULT '',
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        );
+    """)
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS sgo_cleared_tickets (
+            id SERIAL PRIMARY KEY,
+            ticket_key VARCHAR(120),
+            incident_number VARCHAR(80),
+            queue_type VARCHAR(20),
+            city VARCHAR(120),
+            cf VARCHAR(20),
+            regional VARCHAR(30),
+            rede_raw VARCHAR(120) DEFAULT '',
+            topologia VARCHAR(120) DEFAULT '',
+            inicio_raw VARCHAR(60) DEFAULT '',
+            inicio_dt TIMESTAMP,
+            status_andamento VARCHAR(60) DEFAULT 'Sem classificação',
+            responsible_name VARCHAR(150) DEFAULT '',
+            distancia VARCHAR(120) DEFAULT '',
+            referencia VARCHAR(255) DEFAULT '',
+            endereco VARCHAR(300) DEFAULT '',
+            notes_snapshot JSONB DEFAULT '[]'::jsonb,
+            first_seen_at TIMESTAMP,
+            cleared_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        );
+    """)
+    for idx_sgo in (
+        "CREATE INDEX IF NOT EXISTS idx_sgo_tickets_cf_queue ON sgo_tickets(cf, queue_type);",
+        "CREATE INDEX IF NOT EXISTS idx_sgo_tickets_inicio ON sgo_tickets(inicio_dt ASC NULLS LAST, id ASC);",
+        "CREATE INDEX IF NOT EXISTS idx_sgo_notes_ticket_key ON sgo_ticket_notes(ticket_key);",
+        "CREATE INDEX IF NOT EXISTS idx_sgo_cleared_at ON sgo_cleared_tickets(cleared_at DESC);",
+    ):
+        try:
+            cur.execute(idx_sgo)
+        except Exception:
+            pass
+
+
 def init_db():
     try:
         conn = get_db()
@@ -3155,6 +3242,9 @@ def init_db():
             except Exception:
                 conn.rollback()
 
+        # SGO Tables (FO, MDU, GPON, HFC)
+        _ensure_sgo_tables_ddl(cur)
+
         cur.execute("""
             CREATE TABLE IF NOT EXISTS preventivas (
                 id SERIAL PRIMARY KEY,
@@ -3391,6 +3481,7 @@ ALL_PERMISSIONS = [
     'preventiva.create', 'preventiva.edit', 'preventiva.delete',
     'ral_qualidade.create', 'ral_qualidade.edit', 'ral_qualidade.delete',
     'grafana.create', 'grafana.edit', 'grafana.delete',
+    'sgo.create', 'sgo.edit', 'sgo.delete',
 ]
 
 def is_coordenador_role(username, role):
@@ -3400,7 +3491,10 @@ def is_coordenador_role(username, role):
     r = (role or '').strip().lower()
     return r in ['coordenador', 'administrador', 'admin']
 
-DEFAULT_AUTHENTICATED_PERMISSIONS = ('grafana.create', 'grafana.edit', 'grafana.delete')
+DEFAULT_AUTHENTICATED_PERMISSIONS = (
+    'grafana.create', 'grafana.edit', 'grafana.delete',
+    'sgo.create', 'sgo.edit', 'sgo.delete',
+)
 
 def resolve_user_permissions(username, role, raw_permissions):
     uname = (username or '').strip().lower()
@@ -3652,6 +3746,20 @@ def _resolve_required_permission(path, method):
         return 'grafana.edit'
     if p.startswith('/api/grafana/notes/') and method == 'DELETE':
         return 'grafana.delete'
+
+    # SGO (COP REDE - FO / MDU / GPON / HFC)
+    if p == '/api/sgo/manual-upload' and method == 'POST':
+        return 'sgo.edit'
+    if p.startswith('/api/sgo/tickets/') and p.endswith('/notes') and method == 'POST':
+        return 'sgo.create'
+    if p.startswith('/api/sgo/tickets/') and method in ('PUT', 'POST'):
+        return 'sgo.edit'
+    if p.startswith('/api/sgo/cleared/') and method == 'PUT':
+        return 'sgo.edit'
+    if p.startswith('/api/sgo/notes/') and method == 'PUT':
+        return 'sgo.edit'
+    if p.startswith('/api/sgo/notes/') and method == 'DELETE':
+        return 'sgo.delete'
 
     return None
 
@@ -19831,6 +19939,1296 @@ def api_grafana_export():
     except Exception as e:
         print("[GRAFANA EXPORT ERROR]", e)
         return jsonify({"error": "Falha ao exportar CSV."}), 500
+
+
+# --------------------------------------------------------------------------
+# SGO · COP REDE (FO / MDU / GPON / HFC — SLA 6h & EQUIVALÊNCIA CIDADE -> CF)
+# --------------------------------------------------------------------------
+SGO_QUEUES = ("FO", "MDU", "GPON", "HFC")
+
+SGO_CF_LIST = [
+    {"cf": "SUF", "label": "Sul Fluminense - RJ", "regional": "INTERIOR"},
+    {"cf": "SEF", "label": "Serra Fluminense - RJ", "regional": "INTERIOR"},
+    {"cf": "NOF", "label": "Norte Fluminense - RJ", "regional": "INTERIOR"},
+    {"cf": "LGS", "label": "Região dos Lagos - RJ", "regional": "INTERIOR"},
+    {"cf": "BXD", "label": "Baixada Fluminense - RJ", "regional": "INTERIOR"},
+    {"cf": "MTP", "label": "Metropolitana - RJ", "regional": "INTERIOR"},
+    {"cf": "RJ",  "label": "Rio de Janeiro / Itaguaí", "regional": "CAPITAL"},
+]
+SGO_CF_META = {item["cf"]: item for item in SGO_CF_LIST}
+
+# Tabela de equivalência oficial de CFs por Cidade (normalizada sem acentos e em maiúsculas)
+SGO_CITY_TO_CF = {
+    # SUF - RESENDE, VALENCA, PARAIBA DO SUL, VOLTA REDONDA, BARRA MANSA
+    "RESENDE": "SUF",
+    "VALENCA": "SUF",
+    "PARAIBA DO SUL": "SUF",
+    "VOLTA REDONDA": "SUF",
+    "BARRA MANSA": "SUF",
+    # SEF - PETROPOLIS, TERESOPOLIS, NOVA FRIBURGO
+    "PETROPOLIS": "SEF",
+    "TERESOPOLIS": "SEF",
+    "NOVA FRIBURGO": "SEF",
+    # MTP - NITEROI, SAO GONÇALO
+    "NITEROI": "MTP",
+    "SAO GONCALO": "MTP",
+    # LGS - CABO FRIO, SÃO PEDRO DA ALDEIA, ARMACAO DOS BUZIOS
+    "CABO FRIO": "LGS",
+    "SAO PEDRO DA ALDEIA": "LGS",
+    "ARMACAO DOS BUZIOS": "LGS",
+    "ARMACAO DE BUZIOS": "LGS",
+    "BUZIOS": "LGS",
+    # BXD - NOVA IGUACU, BELFORD ROXO, DUQUE DE CAXIAS, NILOPOLIS
+    "NOVA IGUACU": "BXD",
+    "BELFORD ROXO": "BXD",
+    "DUQUE DE CAXIAS": "BXD",
+    "NILOPOLIS": "BXD",
+    # NOF - CAMPOS DOS GOYTACAZES, MACAE, RIO DAS OSTRAS
+    "CAMPOS DOS GOYTACAZES": "NOF",
+    "CAMPOS": "NOF",
+    "MACAE": "NOF",
+    "RIO DAS OSTRAS": "NOF",
+    # RJ - RIO DE JANEIRO, ITAGUAI
+    "RIO DE JANEIRO": "RJ",
+    "ITAGUAI": "RJ",
+}
+
+_SGO_TABLES_READY = False
+
+
+def _ensure_sgo_tables_ready(cur):
+    global _SGO_TABLES_READY
+    if _SGO_TABLES_READY:
+        return
+    _ensure_sgo_tables_ddl(cur)
+    _SGO_TABLES_READY = True
+
+
+def _sgo_norm_ascii_upper(val):
+    import unicodedata as _ud
+    s = str(val or "").strip()
+    if not s:
+        return ""
+    s_ascii = _ud.normalize("NFKD", s).encode("ascii", "ignore").decode("ascii").upper()
+    s_ascii = re.sub(r"\s+", " ", s_ascii).strip()
+    return s_ascii
+
+
+def _sgo_resolve_city_cf(raw_city):
+    norm = _sgo_norm_ascii_upper(raw_city)
+    if not norm:
+        return None
+    # Remove sufixos opcionais de UF (ex: "NITEROI - RJ", "NITEROI/RJ", "NITEROI (RJ)")
+    norm_clean = re.sub(r"\s*(?:[-/]\s*RJ|\(RJ\))\s*$", "", norm).strip()
+    cf_code = SGO_CITY_TO_CF.get(norm_clean)
+    if not cf_code:
+        for city_key, mapped_cf in SGO_CITY_TO_CF.items():
+            if norm_clean == city_key:
+                cf_code = mapped_cf
+                break
+    if not cf_code:
+        return None
+    return SGO_CF_META.get(cf_code)
+
+
+def _sgo_classify_queue(col_l_raw, col_n_raw):
+    """
+    Classifica a linha SGO em uma das 4 caixas: FO, MDU, GPON ou HFC.
+    Regras oficiais:
+    - Coluna L == Coaxial -> HFC
+    - Coluna L == Rede Óptica -> Coluna N == GPON vai para GPON; Coluna N == HFC vai para FO
+    - MDU (Coluna L == MDU ou Topologia MDU em rede não coaxial) -> MDU
+    """
+    l_norm = _sgo_norm_ascii_upper(col_l_raw)
+    n_norm = _sgo_norm_ascii_upper(col_n_raw)
+
+    if "COAXIAL" in l_norm or l_norm == "COAX":
+        return "HFC"
+
+    if "MDU" in l_norm or "PREDIAL" in l_norm:
+        return "MDU"
+
+    if "OPTICA" in l_norm or "OTICA" in l_norm or "FIBRA" in l_norm or l_norm in ("FO", "REDE FO"):
+        if "GPON" in n_norm or "FTTH" in n_norm:
+            return "GPON"
+        if "HFC" in n_norm:
+            return "FO"
+        if "MDU" in n_norm:
+            return "MDU"
+        return "FO"
+
+    if l_norm == "GPON":
+        return "GPON"
+    if l_norm == "HFC":
+        return "HFC"
+    if "MDU" in n_norm:
+        return "MDU"
+    return None
+
+
+def _sgo_parse_inicio(raw_val):
+    if raw_val is None:
+        return "", None
+    if hasattr(raw_val, "strftime"):
+        dt = raw_val.replace(tzinfo=None) if getattr(raw_val, "tzinfo", None) else raw_val
+        return dt.strftime("%d/%m/%Y %H:%M"), dt
+    if isinstance(raw_val, (int, float)) and not isinstance(raw_val, bool):
+        if 25000 < float(raw_val) < 80000:
+            dt = _grafana_datetime(1899, 12, 30) + _grafana_timedelta(days=float(raw_val))
+            return dt.strftime("%d/%m/%Y %H:%M"), dt
+
+    s = str(raw_val).strip()
+    if not s:
+        return "", None
+
+    # Serial numérico Excel salvo como string
+    if re.match(r"^\d{5}(?:\.\d+)?$", s):
+        try:
+            dt = _grafana_datetime(1899, 12, 30) + _grafana_timedelta(days=float(s))
+            return dt.strftime("%d/%m/%Y %H:%M"), dt
+        except ValueError:
+            pass
+
+    for fmt in (
+        "%d/%m/%Y %H:%M:%S",
+        "%d/%m/%Y %H:%M",
+        "%d/%m/%Y - %H:%M:%S",
+        "%d/%m/%Y - %H:%M",
+        "%Y-%m-%d %H:%M:%S",
+        "%Y-%m-%d %H:%M",
+        "%d-%m-%Y %H:%M:%S",
+        "%d-%m-%Y %H:%M",
+        "%d/%m/%y %H:%M:%S",
+        "%d/%m/%y %H:%M",
+    ):
+        try:
+            dt = _grafana_datetime.strptime(s, fmt)
+            return dt.strftime("%d/%m/%Y %H:%M"), dt
+        except ValueError:
+            continue
+
+    return s[:60], None
+
+
+def _sgo_compute_sla(inicio_dt, now_brt=None):
+    """SLA oficial SGO: 6 horas a partir do Início (Coluna D)."""
+    sla_hours = 6
+    sla_limit_min = sla_hours * 60
+    if not inicio_dt:
+        return {
+            "sla_hours": sla_hours,
+            "sla_deadline": "",
+            "sla_status": "unknown",
+            "sla_label": "Sem data (6h)",
+            "sla_whatsapp": "⏳ Sem data (6h)",
+            "sla_delta_minutes": 0,
+        }
+    deadline_dt = inicio_dt + _grafana_timedelta(hours=sla_hours)
+    deadline_str = deadline_dt.strftime("%d/%m/%Y %H:%M")
+    ref = now_brt or _grafana_now_brt()
+    elapsed_min = int((ref - inicio_dt).total_seconds() // 60)
+    if elapsed_min > sla_limit_min:
+        over = elapsed_min - sla_limit_min
+        h, m = divmod(over, 60)
+        return {
+            "sla_hours": sla_hours,
+            "sla_deadline": deadline_str,
+            "sla_status": "overdue",
+            "sla_label": f"SLA PERDIDO (+{h}h{m:02d}m)",
+            "sla_whatsapp": f"⛔️ SLA PERDIDO (+{h}h{m:02d}) · Limite: {deadline_str}",
+            "sla_delta_minutes": -over,
+        }
+    rem = max(0, sla_limit_min - elapsed_min)
+    h, m = divmod(rem, 60)
+    return {
+        "sla_hours": sla_hours,
+        "sla_deadline": deadline_str,
+        "sla_status": "ok",
+        "sla_label": f"{h}h{m:02d}m restantes (6h)",
+        "sla_whatsapp": f"🟢 {h}h{m:02d} restantes (Limite: {deadline_str})",
+        "sla_delta_minutes": rem,
+    }
+
+
+def _read_sgo_uploaded_matrix(file_storage):
+    """Lê planilha SGO (.xlsx, .xlsm, .xls, .csv) preservando os índices posicionais das colunas (A=0, B=1, D=3, L=11, N=13)."""
+    filename = (getattr(file_storage, "filename", "") or "").lower()
+    raw = file_storage.read()
+    if not raw:
+        raise ValueError("O arquivo SGO enviado está vazio.")
+
+    if filename.endswith((".xlsx", ".xlsm")):
+        import openpyxl
+        wb = openpyxl.load_workbook(io.BytesIO(raw), read_only=True, data_only=True)
+        try:
+            ws = wb.active
+            matrix = []
+            for r in ws.iter_rows(values_only=True):
+                if r and any(c is not None and str(c).strip() != "" for c in r):
+                    matrix.append(list(r))
+            return matrix
+        finally:
+            wb.close()
+
+    if filename.endswith(".xls"):
+        try:
+            import xlrd
+            book = xlrd.open_workbook(file_contents=raw)
+            sheet = book.sheet_by_index(0)
+            matrix = []
+            for r_idx in range(sheet.nrows):
+                row_vals = []
+                has_val = False
+                for c_idx in range(sheet.ncols):
+                    cell = sheet.cell(r_idx, c_idx)
+                    val = cell.value
+                    if cell.ctype == xlrd.XL_CELL_DATE and val:
+                        try:
+                            val = xlrd.xldate_as_datetime(val, book.datemode)
+                        except Exception:
+                            pass
+                    if val is not None and str(val).strip() != "":
+                        has_val = True
+                    row_vals.append(val)
+                if has_val:
+                    matrix.append(row_vals)
+            return matrix
+        except ImportError:
+            raise ValueError("Formato .xls legado não suportado diretamente; salve a planilha como .xlsx ou .csv.")
+
+    text = None
+    for enc in ("utf-8-sig", "utf-8", "latin-1"):
+        try:
+            text = raw.decode(enc)
+            break
+        except UnicodeDecodeError:
+            continue
+    if text is None:
+        text = raw.decode("utf-8-sig", errors="replace")
+
+    lines = [ln for ln in text.splitlines() if ln.strip()]
+    if not lines:
+        return []
+    sample = "\n".join(lines[:10])
+    delim = ";" if sample.count(";") >= sample.count(",") else ","
+    if "\t" in sample and sample.count("\t") > sample.count(delim):
+        delim = "\t"
+    return [row for row in csv.reader(io.StringIO(text), delimiter=delim) if row and any(str(c).strip() for c in row)]
+
+
+def _parse_sgo_matrix_to_tickets(matrix):
+    """
+    Processa matriz SGO extraindo:
+    - Coluna A (0): Incidente
+    - Coluna B (1): Cidade -> CF via SGO_CITY_TO_CF
+    - Coluna D (3): Início -> SLA 6h
+    - Coluna L (11): Rede (Coaxial / Rede Óptica / MDU)
+    - Coluna N (13): Topologia (GPON / HFC / BARAN / MDU)
+    """
+    parsed = {}
+    if not matrix:
+        return parsed, 0
+
+    # Índices padrão solicitados: A=0, B=1, D=3, L=11, N=13
+    idx_inc = 0
+    idx_city = 1
+    idx_ini = 3
+    idx_rede = 11
+    idx_topo = 13
+
+    header_tokens = {"INCIDENTE", "CHAMADO", "NUMERO", "ID_INCIDENTE", "OUTAGE", "TICKET", "CIDADE", "MUNICIPIO"}
+    raw_data_rows = 0
+
+    for r_i, row in enumerate(matrix):
+        c0_norm = _sgo_norm_ascii_upper(row[0] if len(row) > 0 else "")
+        c1_norm = _sgo_norm_ascii_upper(row[1] if len(row) > 1 else "")
+
+        # Detecta linha de cabeçalho
+        if r_i <= 3 and (c0_norm in header_tokens or c1_norm in ("CIDADE", "MUNICIPIO", "LOCALIDADE")):
+            # Caso a planilha tenha menos de 14 colunas (ex: CSV resumido), mapeia pelos nomes se necessário
+            if len(row) < 12:
+                norm_hdrs = [_sgo_norm_ascii_upper(h) for h in row]
+                for h_idx, h_val in enumerate(norm_hdrs):
+                    if h_val in ("INCIDENTE", "CHAMADO", "TICKET", "OUTAGE"):
+                        idx_inc = h_idx
+                    elif h_val in ("CIDADE", "MUNICIPIO"):
+                        idx_city = h_idx
+                    elif "INICIO" in h_val or "ABERTURA" in h_val:
+                        idx_ini = h_idx
+                    elif h_val in ("REDE", "TIPO REDE", "TIPO DE REDE", "TECNOLOGIA"):
+                        idx_rede = h_idx
+                    elif "TOPOLOGIA" in h_val:
+                        idx_topo = h_idx
+            continue
+
+        inc_raw = str(row[idx_inc] if idx_inc < len(row) and row[idx_inc] is not None else "").strip()
+        if not inc_raw:
+            continue
+        # Remove sufixo '.0' caso número tenha vindo como float no Excel
+        if inc_raw.endswith(".0") and inc_raw[:-2].isdigit():
+            inc_raw = inc_raw[:-2]
+
+        city_raw = str(row[idx_city] if idx_city < len(row) and row[idx_city] is not None else "").strip()
+        if not city_raw:
+            continue
+
+        raw_data_rows += 1
+        cf_meta = _sgo_resolve_city_cf(city_raw)
+        if not cf_meta:
+            continue
+
+        rede_val = str(row[idx_rede] if idx_rede < len(row) and row[idx_rede] is not None else "").strip()
+        topo_val = str(row[idx_topo] if idx_topo < len(row) and row[idx_topo] is not None else "").strip()
+
+        queue_type = _sgo_classify_queue(rede_val, topo_val)
+        if not queue_type:
+            continue
+
+        ini_cell = row[idx_ini] if idx_ini < len(row) else None
+        inicio_raw, inicio_dt = _sgo_parse_inicio(ini_cell)
+
+        tkey = f"SGO:{inc_raw.upper()}"
+        parsed[tkey] = {
+            "ticket_key": tkey,
+            "incident_number": inc_raw[:80],
+            "queue_type": queue_type,
+            "city": _sgo_norm_ascii_upper(city_raw)[:120] or city_raw[:120],
+            "cf": cf_meta["cf"],
+            "regional": cf_meta["regional"],
+            "rede_raw": rede_val[:120],
+            "topologia": topo_val[:120],
+            "inicio_raw": inicio_raw[:60],
+            "inicio_dt": inicio_dt,
+        }
+
+    return parsed, raw_data_rows
+
+
+@app.route('/api/sgo/dashboard', methods=['GET'])
+@login_required
+def api_sgo_dashboard():
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        _ensure_sgo_tables_ready(cur)
+        now_brt = _grafana_now_brt()
+
+        # Limpa flag is_new após 15 minutos
+        cutoff_new = now_brt - _grafana_timedelta(minutes=15)
+        cur.execute("UPDATE sgo_tickets SET is_new = FALSE WHERE is_new = TRUE AND first_seen_at < %s;", (cutoff_new,))
+
+        cur.execute("""
+            SELECT id, ticket_key, incident_number, queue_type, city, cf, regional,
+                   rede_raw, topologia, inicio_raw, inicio_dt,
+                   status_andamento, responsible_name, is_new, first_seen_at
+            FROM sgo_tickets
+            ORDER BY inicio_dt ASC NULLS LAST, id ASC;
+        """)
+        rows = cur.fetchall()
+
+        cur.execute("SELECT COUNT(*) AS cnt FROM sgo_cleared_tickets;")
+        cleared_total = int((cur.fetchone() or {}).get("cnt") or 0)
+
+        cur.execute("SELECT * FROM sgo_sync_meta WHERE id = 1;")
+        meta = cur.fetchone() or {}
+        conn.commit()
+        cur.close()
+
+        cf_stats = {
+            item["cf"]: {
+                "cf": item["cf"],
+                "label": item["label"],
+                "regional": item["regional"],
+                "fo": 0,
+                "mdu": 0,
+                "gpon": 0,
+                "hfc": 0,
+                "new_fo": 0,
+                "new_mdu": 0,
+                "new_gpon": 0,
+                "new_hfc": 0,
+            }
+            for item in SGO_CF_LIST
+        }
+
+        totals = {
+            "ALL": {"fo": 0, "mdu": 0, "gpon": 0, "hfc": 0},
+            "INTERIOR": {"fo": 0, "mdu": 0, "gpon": 0, "hfc": 0},
+            "CAPITAL": {"fo": 0, "mdu": 0, "gpon": 0, "hfc": 0},
+        }
+
+        timeline = []
+        new_feed = {"fo": [], "mdu": [], "gpon": [], "hfc": []}
+
+        for r in rows:
+            cf_code = r["cf"]
+            if cf_code not in cf_stats:
+                continue
+            qt = (r["queue_type"] or "").upper()
+            q_key = qt.lower()
+            if q_key not in ("fo", "mdu", "gpon", "hfc"):
+                continue
+
+            st = cf_stats[cf_code]
+            reg = st["regional"]
+            sla = _sgo_compute_sla(r.get("inicio_dt"), now_brt)
+
+            st[q_key] += 1
+            totals["ALL"][q_key] += 1
+            if reg in totals:
+                totals[reg][q_key] += 1
+
+            if r.get("is_new"):
+                st[f"new_{q_key}"] += 1
+                new_feed[q_key].append({
+                    "id": r["id"],
+                    "incident_number": r["incident_number"],
+                    "queue_type": qt,
+                    "cf": cf_code,
+                    "regional": reg,
+                    "city": r["city"],
+                    "topologia": r["topologia"] or "",
+                    "inicio_raw": r["inicio_raw"] or "",
+                    "sla_status": sla["sla_status"],
+                    "sla_label": sla["sla_label"],
+                })
+
+            elapsed_min = None
+            if r.get("inicio_dt"):
+                elapsed_min = max(0, int((now_brt - r["inicio_dt"]).total_seconds() // 60))
+
+            timeline.append({
+                "queue_type": qt,
+                "incident_number": r["incident_number"],
+                "cf": cf_code,
+                "regional": reg,
+                "city": r["city"],
+                "topologia": r["topologia"] or "",
+                "inicio_raw": r["inicio_raw"] or "",
+                "elapsed_minutes": elapsed_min,
+            })
+
+        last_sync_dt = meta.get("last_sync_at")
+        updated_hm = last_sync_dt.strftime("%H:%M") if last_sync_dt else "00:00"
+        last_sync_full = last_sync_dt.strftime("%d/%m/%Y às %H:%M") if last_sync_dt else None
+
+        return jsonify({
+            "totals": totals,
+            "cfs": [cf_stats[item["cf"]] for item in SGO_CF_LIST],
+            "timeline": timeline,
+            "new_feed": {
+                "fo": new_feed["fo"][:20],
+                "mdu": new_feed["mdu"][:20],
+                "gpon": new_feed["gpon"][:20],
+                "hfc": new_feed["hfc"][:20],
+            },
+            "cleared_total": cleared_total,
+            "sync": {
+                "updated_hm": updated_hm,
+                "last_sync_at": last_sync_full,
+                "updated_by": meta.get("updated_by") or "",
+                "status": meta.get("last_sync_status") or "pending",
+            },
+            "server_time_brt": now_brt.strftime("%d/%m, %H:%M"),
+        })
+    except Exception as e:
+        print("[SGO DASHBOARD ERROR]", e)
+        traceback.print_exc()
+        return jsonify({"error": "Falha ao carregar painel SGO."}), 500
+
+
+@app.route('/api/sgo/manual-upload', methods=['POST'])
+@login_required
+def api_sgo_manual_upload():
+    sgo_file = request.files.get('sgo_file') or request.files.get('file')
+    if not sgo_file or not (sgo_file.filename or '').strip():
+        return jsonify({"error": "Selecione uma planilha SGO (.xlsx, .xlsm, .xls ou .csv) para carregar."}), 400
+
+    conn = None
+    cur = None
+    now_brt = _grafana_now_brt()
+    try:
+        matrix = _read_sgo_uploaded_matrix(sgo_file)
+        if not matrix:
+            return jsonify({"error": "A planilha SGO enviada está vazia."}), 400
+
+        parsed_tickets, raw_rows = _parse_sgo_matrix_to_tickets(matrix)
+        if raw_rows == 0:
+            return jsonify({"error": "Nenhuma linha de dados reconhecida na planilha SGO."}), 400
+        if not parsed_tickets:
+            return jsonify({
+                "error": (
+                    "Nenhum incidente correspondeu à tabela de equivalência de Cidades/CF e às regras das colunas L (Coaxial / Rede Óptica / MDU) e N (GPON / HFC). "
+                    "Verifique se as colunas A (Incidente), B (Cidade), D (Início), L (Rede) e N (Topologia) estão nas posições corretas."
+                )
+            }), 400
+
+        conn = get_db()
+        cur = conn.cursor()
+        _ensure_sgo_tables_ready(cur)
+
+        cur.execute("SELECT ticket_key, first_seen_at FROM sgo_tickets;")
+        existing_rows = cur.fetchall()
+        existing_keys = {r["ticket_key"] for r in existing_rows}
+        had_existing = len(existing_keys) > 0
+
+        new_keys = set(parsed_tickets.keys()) - existing_keys
+        removed_keys = list(existing_keys - set(parsed_tickets.keys()))
+
+        cleared_now = 0
+        if removed_keys:
+            cur.execute("SELECT * FROM sgo_tickets WHERE ticket_key = ANY(%s);", (removed_keys,))
+            to_archive = cur.fetchall()
+            cur.execute("""
+                SELECT ticket_key, id, content, author_name, created_at
+                FROM sgo_ticket_notes
+                WHERE ticket_key = ANY(%s)
+                ORDER BY created_at ASC;
+            """, (removed_keys,))
+            notes_by_key = {}
+            for n in cur.fetchall():
+                notes_by_key.setdefault(n["ticket_key"], []).append({
+                    "id": n["id"],
+                    "content": n["content"],
+                    "author_name": n["author_name"],
+                    "created_at": n["created_at"].strftime("%d/%m %H:%M") if n.get("created_at") else "",
+                })
+            if to_archive:
+                from psycopg2.extras import execute_values
+                archive_rows = [
+                    (
+                        t["ticket_key"], t["incident_number"], t["queue_type"], t["city"], t["cf"], t["regional"],
+                        t.get("rede_raw") or "", t.get("topologia") or "", t.get("inicio_raw") or "", t.get("inicio_dt"),
+                        t.get("status_andamento") or "Sem classificação", t.get("responsible_name") or "",
+                        t.get("distancia") or "", t.get("referencia") or "", t.get("endereco") or "",
+                        json.dumps(notes_by_key.get(t["ticket_key"], []), ensure_ascii=False),
+                        t.get("first_seen_at"), now_brt
+                    )
+                    for t in to_archive
+                ]
+                execute_values(cur, """
+                    INSERT INTO sgo_cleared_tickets (
+                        ticket_key, incident_number, queue_type, city, cf, regional,
+                        rede_raw, topologia, inicio_raw, inicio_dt,
+                        status_andamento, responsible_name, distancia, referencia, endereco,
+                        notes_snapshot, first_seen_at, cleared_at
+                    ) VALUES %s;
+                """, archive_rows, template="(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s)", page_size=500)
+                cleared_now = len(archive_rows)
+            cur.execute("DELETE FROM sgo_ticket_notes WHERE ticket_key = ANY(%s);", (removed_keys,))
+            cur.execute("DELETE FROM sgo_tickets WHERE ticket_key = ANY(%s);", (removed_keys,))
+
+        from psycopg2.extras import execute_values
+        ticket_rows = [
+            (
+                item["ticket_key"], item["incident_number"], item["queue_type"], item["city"], item["cf"], item["regional"],
+                item["rede_raw"], item["topologia"], item["inicio_raw"], item["inicio_dt"],
+                now_brt, now_brt, bool(had_existing and tkey in new_keys), now_brt
+            )
+            for tkey, item in parsed_tickets.items()
+        ]
+        execute_values(cur, """
+            INSERT INTO sgo_tickets (
+                ticket_key, incident_number, queue_type, city, cf, regional,
+                rede_raw, topologia, inicio_raw, inicio_dt,
+                first_seen_at, last_seen_at, is_new, updated_at
+            ) VALUES %s
+            ON CONFLICT (ticket_key) DO UPDATE SET
+                queue_type = EXCLUDED.queue_type,
+                city = EXCLUDED.city,
+                cf = EXCLUDED.cf,
+                regional = EXCLUDED.regional,
+                rede_raw = EXCLUDED.rede_raw,
+                topologia = EXCLUDED.topologia,
+                inicio_raw = EXCLUDED.inicio_raw,
+                inicio_dt = EXCLUDED.inicio_dt,
+                last_seen_at = EXCLUDED.last_seen_at,
+                updated_at = EXCLUDED.updated_at;
+        """, ticket_rows, page_size=500)
+
+        fo_cnt = sum(1 for v in parsed_tickets.values() if v["queue_type"] == "FO")
+        mdu_cnt = sum(1 for v in parsed_tickets.values() if v["queue_type"] == "MDU")
+        gpon_cnt = sum(1 for v in parsed_tickets.values() if v["queue_type"] == "GPON")
+        hfc_cnt = sum(1 for v in parsed_tickets.values() if v["queue_type"] == "HFC")
+        new_active = len(new_keys) if had_existing else 0
+
+        uploader = str(
+            session.get('user_name')
+            or session.get('username')
+            or 'Operador'
+        )[:150]
+
+        cur.execute("""
+            INSERT INTO sgo_sync_meta (
+                id, last_sync_at, last_sync_status, last_sync_error,
+                fo_count, mdu_count, gpon_count, hfc_count, new_count, cleared_count, updated_by
+            )
+            VALUES (1, %s, 'ok', NULL, %s, %s, %s, %s, %s, %s, %s)
+            ON CONFLICT (id) DO UPDATE SET
+                last_sync_at = EXCLUDED.last_sync_at,
+                last_sync_status = 'ok',
+                last_sync_error = NULL,
+                fo_count = EXCLUDED.fo_count,
+                mdu_count = EXCLUDED.mdu_count,
+                gpon_count = EXCLUDED.gpon_count,
+                hfc_count = EXCLUDED.hfc_count,
+                new_count = EXCLUDED.new_count,
+                cleared_count = sgo_sync_meta.cleared_count + EXCLUDED.cleared_count,
+                updated_by = EXCLUDED.updated_by;
+        """, (now_brt, fo_cnt, mdu_cnt, gpon_cnt, hfc_cnt, new_active, cleared_now, uploader))
+        conn.commit()
+        cur.close()
+        conn.close()
+
+        log_action(session.get('user_id'), session.get('username'), f"Base SGO atualizada manualmente ({len(parsed_tickets)} incidentes ativos)")
+        return jsonify({
+            "success": True,
+            "total_loaded": len(parsed_tickets),
+            "fo_loaded": fo_cnt,
+            "mdu_loaded": mdu_cnt,
+            "gpon_loaded": gpon_cnt,
+            "hfc_loaded": hfc_cnt,
+            "new_count": new_active,
+            "cleared_now": cleared_now,
+            "updated_hm": now_brt.strftime("%H:%M"),
+            "updated_at": now_brt.strftime("%d/%m/%Y às %H:%M"),
+            "updated_by": uploader,
+        })
+    except ValueError as ve:
+        if conn:
+            try: conn.rollback()
+            except Exception: pass
+            try: conn.close()
+            except Exception: pass
+        return jsonify({"error": str(ve)}), 400
+    except Exception as e:
+        if conn:
+            try: conn.rollback()
+            except Exception: pass
+            try: conn.close()
+            except Exception: pass
+        print("[SGO MANUAL UPLOAD ERROR]", e)
+        traceback.print_exc()
+        return jsonify({"error": "Falha ao processar a planilha SGO enviada."}), 500
+
+
+@app.route('/api/sgo/tickets', methods=['GET'])
+@login_required
+def api_sgo_tickets():
+    try:
+        cf = (request.args.get("cf") or "").strip().upper()
+        queue = (request.args.get("queue") or "ALL").strip().upper()
+        status_filter = (request.args.get("status") or "").strip()
+        search = (request.args.get("search") or "").strip().lower()
+
+        where_clauses = []
+        params = []
+        if cf and cf in SGO_CF_META:
+            where_clauses.append("cf = %s")
+            params.append(cf)
+        elif cf in ("REG:INTERIOR", "INTERIOR", "REG:CAPITAL", "CAPITAL"):
+            where_clauses.append("regional = %s")
+            params.append(cf.replace("REG:", ""))
+
+        if queue in SGO_QUEUES:
+            where_clauses.append("queue_type = %s")
+            params.append(queue)
+        if status_filter:
+            where_clauses.append("status_andamento = %s")
+            params.append(status_filter)
+        if search:
+            lk = f"%{search}%"
+            where_clauses.append(
+                "(LOWER(incident_number) LIKE %s OR LOWER(city) LIKE %s OR LOWER(COALESCE(topologia, '')) LIKE %s "
+                "OR LOWER(COALESCE(responsible_name, '')) LIKE %s OR LOWER(COALESCE(distancia, '')) LIKE %s "
+                "OR LOWER(COALESCE(referencia, '')) LIKE %s OR LOWER(COALESCE(endereco, '')) LIKE %s)"
+            )
+            params.extend([lk, lk, lk, lk, lk, lk, lk])
+
+        where_sql = ("WHERE " + " AND ".join(where_clauses)) if where_clauses else ""
+
+        conn = get_db()
+        cur = conn.cursor()
+        _ensure_sgo_tables_ready(cur)
+        cur.execute(f"""
+            SELECT id, ticket_key, incident_number, queue_type, city, cf, regional,
+                   COALESCE(rede_raw, '') AS rede_raw, COALESCE(topologia, '') AS topologia,
+                   COALESCE(inicio_raw, '') AS inicio_raw, inicio_dt,
+                   COALESCE(status_andamento, 'Sem classificação') AS status_andamento,
+                   responsible_user_id, COALESCE(responsible_name, '') AS responsible_name,
+                   COALESCE(distancia, '') AS distancia, COALESCE(referencia, '') AS referencia,
+                   COALESCE(endereco, '') AS endereco,
+                   is_new, first_seen_at
+            FROM sgo_tickets
+            {where_sql}
+            ORDER BY inicio_dt ASC NULLS LAST, id ASC;
+        """, tuple(params))
+        rows = cur.fetchall()
+
+        keys = [r["ticket_key"] for r in rows]
+        notes_by_key = {}
+        if keys:
+            cur.execute("""
+                SELECT id, ticket_key, content, author_user_id, author_name, created_at, updated_at
+                FROM sgo_ticket_notes
+                WHERE ticket_key = ANY(%s)
+                ORDER BY created_at ASC, id ASC;
+            """, (keys,))
+            for n in cur.fetchall():
+                notes_by_key.setdefault(n["ticket_key"], []).append({
+                    "id": n["id"],
+                    "content": n["content"],
+                    "author_user_id": n["author_user_id"],
+                    "author_name": n["author_name"],
+                    "created_at": n["created_at"].strftime("%d/%m %H:%M") if n.get("created_at") else "",
+                    "updated_at": n["updated_at"].strftime("%d/%m %H:%M") if n.get("updated_at") else "",
+                })
+        cur.close()
+
+        now_brt = _grafana_now_brt()
+        tickets = []
+        for r in rows:
+            sla = _sgo_compute_sla(r.get("inicio_dt"), now_brt)
+            tickets.append({
+                "id": r["id"],
+                "ticket_key": r["ticket_key"],
+                "incident_number": r["incident_number"],
+                "queue_type": r["queue_type"],
+                "city": r["city"],
+                "cf": r["cf"],
+                "cf_label": (SGO_CF_META.get(r["cf"]) or {}).get("label", r["cf"]),
+                "regional": r["regional"],
+                "rede_raw": r["rede_raw"],
+                "topologia": r["topologia"],
+                "inicio_raw": r["inicio_raw"],
+                "inicio_iso": r["inicio_dt"].isoformat() if r.get("inicio_dt") else None,
+                "status_andamento": r["status_andamento"] or "Sem classificação",
+                "responsible_user_id": r["responsible_user_id"],
+                "responsible_name": r["responsible_name"] or "",
+                "distancia": r["distancia"] or "",
+                "referencia": r["referencia"] or "",
+                "endereco": r["endereco"] or "",
+                "is_new": bool(r.get("is_new")),
+                "notes": notes_by_key.get(r["ticket_key"], []),
+                **sla,
+            })
+
+        return jsonify({
+            "tickets": tickets,
+            "server_time_brt": now_brt.strftime("%d/%m, %H:%M"),
+            "statuses": GRAFANA_ALLOWED_STATUSES,
+        })
+    except Exception as e:
+        print("[SGO TICKETS ERROR]", e)
+        traceback.print_exc()
+        return jsonify({"error": "Falha ao listar incidentes SGO."}), 500
+
+
+@app.route('/api/sgo/cleared', methods=['GET'])
+@login_required
+def api_sgo_cleared():
+    try:
+        search = (request.args.get("search") or "").strip().lower()
+        try:
+            limit = min(500, max(10, int(request.args.get("limit") or 200)))
+        except (TypeError, ValueError):
+            limit = 200
+
+        where_clauses = []
+        params = []
+        if search:
+            lk = f"%{search}%"
+            where_clauses.append(
+                "(LOWER(incident_number) LIKE %s OR LOWER(city) LIKE %s OR LOWER(COALESCE(topologia, '')) LIKE %s "
+                "OR LOWER(COALESCE(distancia, '')) LIKE %s OR LOWER(COALESCE(referencia, '')) LIKE %s OR LOWER(COALESCE(endereco, '')) LIKE %s)"
+            )
+            params.extend([lk, lk, lk, lk, lk, lk])
+
+        where_sql = ("WHERE " + " AND ".join(where_clauses)) if where_clauses else ""
+        conn = get_db()
+        cur = conn.cursor()
+        _ensure_sgo_tables_ready(cur)
+        cur.execute(f"""
+            SELECT id, ticket_key, incident_number, queue_type, city, cf, regional,
+                   COALESCE(rede_raw, '') AS rede_raw, COALESCE(topologia, '') AS topologia,
+                   COALESCE(inicio_raw, '') AS inicio_raw,
+                   COALESCE(status_andamento, 'Sem classificação') AS status_andamento,
+                   COALESCE(responsible_name, '') AS responsible_name,
+                   COALESCE(distancia, '') AS distancia, COALESCE(referencia, '') AS referencia,
+                   COALESCE(endereco, '') AS endereco,
+                   notes_snapshot, cleared_at
+            FROM sgo_cleared_tickets
+            {where_sql}
+            ORDER BY cleared_at DESC, id DESC
+            LIMIT %s;
+        """, tuple(params + [limit]))
+        rows = cur.fetchall()
+        cur.close()
+
+        items = []
+        for r in rows:
+            items.append({
+                "id": r["id"],
+                "incident_number": r["incident_number"],
+                "queue_type": r["queue_type"],
+                "city": r["city"],
+                "cf": r["cf"],
+                "regional": r["regional"],
+                "rede_raw": r["rede_raw"],
+                "topologia": r["topologia"],
+                "inicio_raw": r["inicio_raw"],
+                "status_andamento": r["status_andamento"] or "Sem classificação",
+                "responsible_name": r["responsible_name"] or "",
+                "distancia": r["distancia"] or "",
+                "referencia": r["referencia"] or "",
+                "endereco": r["endereco"] or "",
+                "notes": r.get("notes_snapshot") or [],
+                "cleared_at": r["cleared_at"].strftime("%d/%m/%Y %H:%M") if r.get("cleared_at") else "",
+            })
+        return jsonify({"cleared": items})
+    except Exception as e:
+        print("[SGO CLEARED ERROR]", e)
+        return jsonify({"error": "Falha ao listar falhas sanadas do SGO."}), 500
+
+
+@app.route('/api/sgo/tickets/<int:ticket_id>/status', methods=['PUT'])
+@login_required
+def api_sgo_update_status(ticket_id):
+    data = request.get_json(silent=True) or {}
+    status_val = (data.get("status_andamento") or "").strip()
+    if status_val not in GRAFANA_ALLOWED_STATUSES:
+        return jsonify({"error": "Status de andamento inválido."}), 400
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        _ensure_sgo_tables_ready(cur)
+        cur.execute("""
+            UPDATE sgo_tickets
+            SET status_andamento = %s, updated_at = CURRENT_TIMESTAMP
+            WHERE id = %s
+            RETURNING id, incident_number, status_andamento;
+        """, (status_val, ticket_id))
+        updated = cur.fetchone()
+        if not updated:
+            cur.close()
+            return jsonify({"error": "Incidente não encontrado."}), 404
+        conn.commit()
+        cur.close()
+        log_action(session['user_id'], session.get('username'), f"SGO status {updated['incident_number']} -> {status_val}")
+        return jsonify({"success": True, "status_andamento": updated["status_andamento"]})
+    except Exception as e:
+        print("[SGO STATUS ERROR]", e)
+        return jsonify({"error": "Falha ao atualizar status."}), 500
+
+
+@app.route('/api/sgo/tickets/<int:ticket_id>/dist-ref', methods=['PUT'])
+@login_required
+def api_sgo_update_dist_ref(ticket_id):
+    data = request.get_json(silent=True) or {}
+    distancia = (data.get("distancia") or "").strip()[:120]
+    referencia = (data.get("referencia") or "").strip()[:255]
+    endereco = (data.get("endereco") or "").strip()[:300]
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        _ensure_sgo_tables_ready(cur)
+        cur.execute("""
+            UPDATE sgo_tickets
+            SET distancia = %s, referencia = %s, endereco = %s, updated_at = CURRENT_TIMESTAMP
+            WHERE id = %s
+            RETURNING id, incident_number, distancia, referencia, endereco;
+        """, (distancia, referencia, endereco, ticket_id))
+        updated = cur.fetchone()
+        if not updated:
+            cur.close()
+            return jsonify({"error": "Incidente não encontrado."}), 404
+        conn.commit()
+        cur.close()
+        log_action(
+            session['user_id'],
+            session.get('username'),
+            f"SGO DIST/REF {updated['incident_number']} -> DIST='{distancia}' REF='{referencia}' END='{endereco}'"
+        )
+        return jsonify({
+            "success": True,
+            "distancia": updated["distancia"] or "",
+            "referencia": updated["referencia"] or "",
+            "endereco": updated["endereco"] or "",
+        })
+    except Exception as e:
+        print("[SGO DIST/REF ERROR]", e)
+        return jsonify({"error": "Falha ao salvar DIST / REF / Endereço."}), 500
+
+
+@app.route('/api/sgo/cleared/<int:cleared_id>/dist-ref', methods=['PUT'])
+@login_required
+def api_sgo_update_cleared_dist_ref(cleared_id):
+    data = request.get_json(silent=True) or {}
+    distancia = (data.get("distancia") or "").strip()[:120]
+    referencia = (data.get("referencia") or "").strip()[:255]
+    endereco = (data.get("endereco") or "").strip()[:300]
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        _ensure_sgo_tables_ready(cur)
+        cur.execute("""
+            UPDATE sgo_cleared_tickets
+            SET distancia = %s, referencia = %s, endereco = %s
+            WHERE id = %s
+            RETURNING id, incident_number, distancia, referencia, endereco;
+        """, (distancia, referencia, endereco, cleared_id))
+        updated = cur.fetchone()
+        if not updated:
+            cur.close()
+            return jsonify({"error": "Registro sanado não encontrado."}), 404
+        conn.commit()
+        cur.close()
+        return jsonify({
+            "success": True,
+            "distancia": updated["distancia"] or "",
+            "referencia": updated["referencia"] or "",
+            "endereco": updated["endereco"] or "",
+        })
+    except Exception as e:
+        print("[SGO CLEARED DIST/REF ERROR]", e)
+        return jsonify({"error": "Falha ao salvar DIST / REF no histórico."}), 500
+
+
+@app.route('/api/sgo/tickets/<int:ticket_id>/responsible', methods=['PUT'])
+@login_required
+def api_sgo_update_responsible(ticket_id):
+    data = request.get_json(silent=True) or {}
+    tech_id = data.get("tech_id")
+    user_id = data.get("user_id")
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        _ensure_sgo_tables_ready(cur)
+
+        resp_uid = None
+        resp_name = ""
+        if tech_id:
+            cur.execute("""
+                SELECT t.id AS tech_id, t.name, u.id AS user_id
+                FROM technicians t
+                LEFT JOIN users u ON u.tech_id = t.id
+                WHERE t.id = %s;
+            """, (int(tech_id),))
+            trow = cur.fetchone()
+            if not trow:
+                cur.close()
+                return jsonify({"error": "Colaborador não encontrado."}), 404
+            resp_uid = trow.get("user_id")
+            resp_name = format_person_name((trow.get("name") or "").strip())
+        elif user_id:
+            cur.execute("""
+                SELECT u.id, u.username, u.name, t.name AS tech_name
+                FROM users u
+                LEFT JOIN technicians t ON u.tech_id = t.id
+                WHERE u.id = %s;
+            """, (int(user_id),))
+            urow = cur.fetchone()
+            if not urow:
+                cur.close()
+                return jsonify({"error": "Usuário não encontrado."}), 404
+            resp_uid = urow["id"]
+            resp_name = format_person_name((urow.get("tech_name") or urow.get("name") or urow["username"]).strip())
+
+        cur.execute("""
+            UPDATE sgo_tickets
+            SET responsible_user_id = %s, responsible_name = %s, updated_at = CURRENT_TIMESTAMP
+            WHERE id = %s
+            RETURNING id, incident_number, responsible_user_id, responsible_name;
+        """, (resp_uid, resp_name, ticket_id))
+        updated = cur.fetchone()
+        if not updated:
+            cur.close()
+            return jsonify({"error": "Incidente não encontrado."}), 404
+        conn.commit()
+        cur.close()
+        log_action(session['user_id'], session.get('username'), f"SGO responsável {updated['incident_number']} -> {resp_name or 'Removido'}")
+        return jsonify({
+            "success": True,
+            "responsible_user_id": updated["responsible_user_id"],
+            "responsible_name": updated["responsible_name"] or "",
+        })
+    except Exception as e:
+        print("[SGO RESPONSIBLE ERROR]", e)
+        return jsonify({"error": "Falha ao atualizar responsável."}), 500
+
+
+@app.route('/api/sgo/tickets/<int:ticket_id>/notes', methods=['POST'])
+@login_required
+def api_sgo_add_note(ticket_id):
+    data = request.get_json(silent=True) or {}
+    content = (data.get("content") or "").strip()
+    if not content:
+        return jsonify({"error": "Digite uma observação."}), 400
+    if len(content) > 2000:
+        return jsonify({"error": "Observação excede 2000 caracteres."}), 400
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        _ensure_sgo_tables_ready(cur)
+        cur.execute("SELECT ticket_key, incident_number FROM sgo_tickets WHERE id = %s;", (ticket_id,))
+        trow = cur.fetchone()
+        if not trow:
+            cur.close()
+            return jsonify({"error": "Incidente não encontrado."}), 404
+
+        cur.execute("""
+            SELECT u.username, u.name, t.name AS tech_name
+            FROM users u
+            LEFT JOIN technicians t ON u.tech_id = t.id
+            WHERE u.id = %s;
+        """, (session['user_id'],))
+        urow = cur.fetchone() or {}
+        author_name = format_person_name((urow.get("tech_name") or urow.get("name") or urow.get("username") or session.get("username") or "Operador").strip())
+
+        now_brt = _grafana_now_brt()
+        cur.execute("""
+            INSERT INTO sgo_ticket_notes (ticket_key, content, author_user_id, author_name, created_at, updated_at)
+            VALUES (%s, %s, %s, %s, %s, %s)
+            RETURNING id, content, author_user_id, author_name, created_at, updated_at;
+        """, (trow["ticket_key"], content, session['user_id'], author_name, now_brt, now_brt))
+        note = cur.fetchone()
+        conn.commit()
+        cur.close()
+        return jsonify({
+            "success": True,
+            "note": {
+                "id": note["id"],
+                "content": note["content"],
+                "author_user_id": note["author_user_id"],
+                "author_name": note["author_name"],
+                "created_at": note["created_at"].strftime("%d/%m %H:%M"),
+                "updated_at": note["updated_at"].strftime("%d/%m %H:%M"),
+            }
+        })
+    except Exception as e:
+        print("[SGO ADD NOTE ERROR]", e)
+        return jsonify({"error": "Falha ao adicionar nota."}), 500
+
+
+@app.route('/api/sgo/notes/<int:note_id>', methods=['PUT'])
+@login_required
+def api_sgo_edit_note(note_id):
+    data = request.get_json(silent=True) or {}
+    content = (data.get("content") or "").strip()
+    if not content:
+        return jsonify({"error": "Conteúdo vazio."}), 400
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        _ensure_sgo_tables_ready(cur)
+        cur.execute("SELECT id, author_user_id FROM sgo_ticket_notes WHERE id = %s;", (note_id,))
+        existing = cur.fetchone()
+        if not existing:
+            cur.close()
+            return jsonify({"error": "Nota não encontrada."}), 404
+        auth = get_current_user_auth()
+        if existing["author_user_id"] != session['user_id'] and not (auth and auth.get("is_coordenador")):
+            cur.close()
+            return jsonify({"error": "Você só pode editar suas próprias notas."}), 403
+
+        now_brt = _grafana_now_brt()
+        cur.execute("""
+            UPDATE sgo_ticket_notes
+            SET content = %s, updated_at = %s
+            WHERE id = %s
+            RETURNING id, content, author_user_id, author_name, created_at, updated_at;
+        """, (content, now_brt, note_id))
+        note = cur.fetchone()
+        conn.commit()
+        cur.close()
+        return jsonify({
+            "success": True,
+            "note": {
+                "id": note["id"],
+                "content": note["content"],
+                "author_user_id": note["author_user_id"],
+                "author_name": note["author_name"],
+                "created_at": note["created_at"].strftime("%d/%m %H:%M"),
+                "updated_at": note["updated_at"].strftime("%d/%m %H:%M"),
+            }
+        })
+    except Exception as e:
+        print("[SGO EDIT NOTE ERROR]", e)
+        return jsonify({"error": "Falha ao editar nota."}), 500
+
+
+@app.route('/api/sgo/notes/<int:note_id>', methods=['DELETE'])
+@login_required
+def api_sgo_delete_note(note_id):
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        _ensure_sgo_tables_ready(cur)
+        cur.execute("SELECT id, author_user_id, ticket_key FROM sgo_ticket_notes WHERE id = %s;", (note_id,))
+        existing = cur.fetchone()
+        if not existing:
+            cur.close()
+            return jsonify({"error": "Nota não encontrada."}), 404
+        auth = get_current_user_auth()
+        if existing["author_user_id"] != session['user_id'] and not (auth and auth.get("is_coordenador")):
+            cur.close()
+            return jsonify({"error": "Você só pode remover suas próprias notas."}), 403
+        cur.execute("DELETE FROM sgo_ticket_notes WHERE id = %s;", (note_id,))
+        conn.commit()
+        cur.close()
+        return jsonify({"success": True})
+    except Exception as e:
+        print("[SGO DELETE NOTE ERROR]", e)
+        return jsonify({"error": "Falha ao remover nota."}), 500
+
+
+@app.route('/api/sgo/export', methods=['GET'])
+@login_required
+def api_sgo_export():
+    try:
+        scope = (request.args.get("scope") or "active").strip().lower()
+        if scope not in ("active", "cleared", "all"):
+            scope = "active"
+        cf_raw = (request.args.get("cf") or "").strip().upper()
+        cf = cf_raw if cf_raw in SGO_CF_META else ""
+        reg_filter = cf_raw.replace("REG:", "") if cf_raw in ("REG:INTERIOR", "INTERIOR", "REG:CAPITAL", "CAPITAL") else ""
+        queue = (request.args.get("queue") or "ALL").strip().upper()
+        if queue not in ("FO", "MDU", "GPON", "HFC", "ALL"):
+            queue = "ALL"
+        status_filter = (request.args.get("status") or "").strip()
+        search = (request.args.get("search") or "").strip().lower()
+
+        conn = get_db()
+        cur = conn.cursor()
+        _ensure_sgo_tables_ready(cur)
+        output = io.StringIO()
+        output.write("\ufeff")
+        writer = safe_csv_writer(output, delimiter=";")
+
+        writer.writerow([
+            "Base", "Caixa", "Incidente", "Regional", "CF", "Cidade", "Topologia", "Rede (Col L)",
+            "Inicio", "SLA (6h)", "Status Andamento", "Responsavel",
+            "DIST (Distancia)", "REF (Referencia)", "Endereco da Falha", "Notas", "Sanada Em"
+        ])
+
+        now_brt = _grafana_now_brt()
+        wc = []
+        pr = []
+        if cf:
+            wc.append("cf = %s")
+            pr.append(cf)
+        elif reg_filter:
+            wc.append("regional = %s")
+            pr.append(reg_filter)
+        if queue in SGO_QUEUES:
+            wc.append("queue_type = %s")
+            pr.append(queue)
+        if status_filter:
+            wc.append("status_andamento = %s")
+            pr.append(status_filter)
+        if search:
+            lk = f"%{search}%"
+            wc.append("(LOWER(incident_number) LIKE %s OR LOWER(city) LIKE %s OR LOWER(COALESCE(topologia, '')) LIKE %s)")
+            pr.extend([lk, lk, lk])
+
+        where_sql = ("WHERE " + " AND ".join(wc)) if wc else ""
+        params = tuple(pr)
+
+        if scope in ("active", "all"):
+            cur.execute(f"""
+                SELECT ticket_key, queue_type, incident_number, regional, cf, city,
+                       COALESCE(topologia, '') AS topologia, COALESCE(rede_raw, '') AS rede_raw,
+                       COALESCE(inicio_raw, '') AS inicio_raw, inicio_dt,
+                       COALESCE(status_andamento, 'Sem classificação') AS status_andamento,
+                       COALESCE(responsible_name, '') AS responsible_name,
+                       COALESCE(distancia, '') AS distancia, COALESCE(referencia, '') AS referencia,
+                       COALESCE(endereco, '') AS endereco
+                FROM sgo_tickets
+                {where_sql}
+                ORDER BY regional, cf, inicio_dt ASC NULLS LAST;
+            """, params)
+            active_rows = cur.fetchall()
+            keys = [r["ticket_key"] for r in active_rows]
+            notes_map = {}
+            if keys:
+                cur.execute("SELECT ticket_key, author_name, content FROM sgo_ticket_notes WHERE ticket_key = ANY(%s) ORDER BY created_at ASC;", (keys,))
+                for n in cur.fetchall():
+                    notes_map.setdefault(n["ticket_key"], []).append(f"{n['author_name']}: {n['content']}")
+            for r in active_rows:
+                sla = _sgo_compute_sla(r.get("inicio_dt"), now_brt)
+                writer.writerow([
+                    "ATIVA",
+                    r["queue_type"],
+                    r["incident_number"],
+                    r["regional"],
+                    r["cf"],
+                    r["city"],
+                    r["topologia"],
+                    r["rede_raw"],
+                    r["inicio_raw"],
+                    sla["sla_label"],
+                    r["status_andamento"] or "Sem classificação",
+                    r["responsible_name"],
+                    r["distancia"],
+                    r["referencia"],
+                    r["endereco"],
+                    " | ".join(notes_map.get(r["ticket_key"], [])),
+                    "",
+                ])
+
+        if scope in ("cleared", "all"):
+            cur.execute(f"""
+                SELECT queue_type, incident_number, regional, cf, city,
+                       COALESCE(topologia, '') AS topologia, COALESCE(rede_raw, '') AS rede_raw,
+                       COALESCE(inicio_raw, '') AS inicio_raw,
+                       COALESCE(status_andamento, 'Sem classificação') AS status_andamento,
+                       COALESCE(responsible_name, '') AS responsible_name,
+                       COALESCE(distancia, '') AS distancia, COALESCE(referencia, '') AS referencia,
+                       COALESCE(endereco, '') AS endereco,
+                       notes_snapshot, cleared_at
+                FROM sgo_cleared_tickets
+                {where_sql}
+                ORDER BY cleared_at DESC;
+            """, params)
+            for r in cur.fetchall():
+                snap = r.get("notes_snapshot") or []
+                notes_txt = " | ".join([f"{n.get('author_name', '')}: {n.get('content', '')}" for n in snap if isinstance(n, dict)])
+                writer.writerow([
+                    "SANADA",
+                    r["queue_type"],
+                    r["incident_number"],
+                    r["regional"],
+                    r["cf"],
+                    r["city"],
+                    r["topologia"],
+                    r["rede_raw"],
+                    r["inicio_raw"],
+                    "SANADA",
+                    r["status_andamento"] or "Sem classificação",
+                    r["responsible_name"],
+                    r["distancia"],
+                    r["referencia"],
+                    r["endereco"],
+                    notes_txt,
+                    r["cleared_at"].strftime("%d/%m/%Y %H:%M") if r.get("cleared_at") else "",
+                ])
+
+        cur.close()
+        csv_bytes = output.getvalue().encode("utf-8")
+        fname_parts = ["sgo", scope]
+        if cf:
+            fname_parts.append(cf.lower())
+        if queue != "ALL":
+            fname_parts.append(queue.lower())
+        filename = "_".join(fname_parts) + f"_{now_brt.strftime('%Y%m%d_%H%M')}.csv"
+        return Response(
+            csv_bytes,
+            mimetype="text/csv; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        )
+    except Exception as e:
+        print("[SGO EXPORT ERROR]", e)
+        return jsonify({"error": "Falha ao exportar CSV do SGO."}), 500
 
 
 # --------------------------------------------------------------------------
