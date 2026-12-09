@@ -93,6 +93,8 @@ interface SgoTicket {
   regional: string;
   rede_raw: string;
   topologia: string;
+  outage_type: string;
+  node_name: string;
   inicio_raw: string;
   inicio_iso: string | null;
   status_andamento: string;
@@ -120,6 +122,8 @@ interface SgoClearedTicket {
   regional: string;
   rede_raw: string;
   topologia: string;
+  outage_type: string;
+  node_name: string;
   inicio_raw: string;
   status_andamento: string;
   responsible_name: string;
@@ -918,6 +922,8 @@ export default function SgoPage() {
         t.city.toLowerCase().includes(q) ||
         t.cf.toLowerCase().includes(q) ||
         (t.topologia || '').toLowerCase().includes(q) ||
+        (t.outage_type || '').toLowerCase().includes(q) ||
+        (t.node_name || '').toLowerCase().includes(q) ||
         (t.responsible_name || '').toLowerCase().includes(q) ||
         (t.distancia || '').toLowerCase().includes(q) ||
         (t.referencia || '').toLowerCase().includes(q) ||
@@ -1977,19 +1983,47 @@ export default function SgoPage() {
                             </div>
                           </div>
 
-                          {/* Linha 3: Topologia (Coluna N) */}
-                          <div className="flex items-center gap-2 min-w-0 bg-white/[0.03] border border-white/10 rounded-xl px-2.5 py-1.5">
-                            <Network className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                            <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 shrink-0">
-                              Topologia:
-                            </span>
-                            <span
-                              className="text-xs font-mono font-bold text-white truncate select-text"
-                              data-allow-copy="true"
-                              title={t.topologia || '-'}
-                            >
-                              {t.topologia || '-'}
-                            </span>
+                          {/* Linha 3: Topologia (Col. N), Tipo de Outage (Col. I) e Nome do Node (Col. P) */}
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
+                            <div className="flex items-center gap-1.5 min-w-0 bg-white/[0.03] border border-white/10 rounded-xl px-2.5 py-1.5">
+                              <Network className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 shrink-0">
+                                Topologia:
+                              </span>
+                              <span
+                                className="text-xs font-mono font-bold text-white truncate select-text"
+                                data-allow-copy="true"
+                                title={t.topologia || '-'}
+                              >
+                                {t.topologia || '-'}
+                              </span>
+                            </div>
+
+                            <div className="flex items-center gap-1.5 min-w-0 bg-white/[0.03] border border-white/10 rounded-xl px-2.5 py-1.5">
+                              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 shrink-0">
+                                Outage:
+                              </span>
+                              <span
+                                className="text-xs font-semibold text-amber-200 truncate select-text"
+                                data-allow-copy="true"
+                                title={t.outage_type || '-'}
+                              >
+                                {t.outage_type || '-'}
+                              </span>
+                            </div>
+
+                            <div className="flex items-center gap-1.5 min-w-0 bg-white/[0.03] border border-white/10 rounded-xl px-2.5 py-1.5">
+                              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 shrink-0">
+                                Node:
+                              </span>
+                              <span
+                                className="text-xs font-mono font-bold text-sky-300 truncate select-text"
+                                data-allow-copy="true"
+                                title={t.node_name || '-'}
+                              >
+                                {t.node_name || '-'}
+                              </span>
+                            </div>
                           </div>
 
                           {/* Detalhamento & Notas Visíveis Diretamente (sem precisar clicar 2x) */}
@@ -2038,13 +2072,16 @@ export default function SgoPage() {
                                 </div>
                               )}
 
-                              {t.endereco && (
+                              {(t.endereco || t.referencia) && (
                                 <div
                                   className="text-[11px] text-emerald-300/95 bg-emerald-500/10 border border-emerald-500/20 rounded-lg px-2.5 py-1.5 flex items-start gap-1.5 select-text"
                                   data-allow-copy="true"
                                 >
                                   <MapPin className="w-3.5 h-3.5 text-emerald-400 shrink-0 mt-0.5" />
-                                  <span className="break-words leading-snug">{t.endereco}</span>
+                                  <span className="break-words leading-snug">
+                                    {t.endereco || 'Endereço não localizado'}
+                                    {t.referencia ? ` · Nº / Ref: ${t.referencia}` : ''}
+                                  </span>
                                 </div>
                               )}
 
@@ -2480,6 +2517,24 @@ export default function SgoPage() {
                       </span>
                       <span className="font-mono font-bold text-emerald-300 mt-0.5 block truncate select-text" data-allow-copy="true">
                         {detailTicket.topologia || '-'}
+                      </span>
+                    </div>
+
+                    <div className="p-2.5 rounded-xl bg-[#0d111a] border border-white/10">
+                      <span className="text-[10px] font-bold uppercase text-slate-400 block">
+                        Tipo de Outage (Col. I)
+                      </span>
+                      <span className="font-semibold text-amber-200 mt-0.5 block truncate select-text" data-allow-copy="true" title={detailTicket.outage_type || '-'}>
+                        {detailTicket.outage_type || '-'}
+                      </span>
+                    </div>
+
+                    <div className="p-2.5 rounded-xl bg-[#0d111a] border border-white/10">
+                      <span className="text-[10px] font-bold uppercase text-slate-400 block">
+                        Nome do Node (Col. P)
+                      </span>
+                      <span className="font-mono font-bold text-sky-300 mt-0.5 block truncate select-text" data-allow-copy="true" title={detailTicket.node_name || '-'}>
+                        {detailTicket.node_name || '-'}
                       </span>
                     </div>
                   </div>

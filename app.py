@@ -2029,6 +2029,8 @@ def _ensure_sgo_tables_ddl(cur):
             regional VARCHAR(30) NOT NULL,
             rede_raw VARCHAR(120) DEFAULT '',
             topologia VARCHAR(120) DEFAULT '',
+            outage_type VARCHAR(120) DEFAULT '',
+            node_name VARCHAR(120) DEFAULT '',
             inicio_raw VARCHAR(60) DEFAULT '',
             inicio_dt TIMESTAMP,
             status_andamento VARCHAR(60) DEFAULT 'Sem classificação',
@@ -2065,6 +2067,8 @@ def _ensure_sgo_tables_ddl(cur):
             regional VARCHAR(30),
             rede_raw VARCHAR(120) DEFAULT '',
             topologia VARCHAR(120) DEFAULT '',
+            outage_type VARCHAR(120) DEFAULT '',
+            node_name VARCHAR(120) DEFAULT '',
             inicio_raw VARCHAR(60) DEFAULT '',
             inicio_dt TIMESTAMP,
             status_andamento VARCHAR(60) DEFAULT 'Sem classificação',
@@ -2077,6 +2081,16 @@ def _ensure_sgo_tables_ddl(cur):
             cleared_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         );
     """)
+    for alter_sgo in (
+        "ALTER TABLE sgo_tickets ADD COLUMN IF NOT EXISTS outage_type VARCHAR(120) DEFAULT '';",
+        "ALTER TABLE sgo_tickets ADD COLUMN IF NOT EXISTS node_name VARCHAR(120) DEFAULT '';",
+        "ALTER TABLE sgo_cleared_tickets ADD COLUMN IF NOT EXISTS outage_type VARCHAR(120) DEFAULT '';",
+        "ALTER TABLE sgo_cleared_tickets ADD COLUMN IF NOT EXISTS node_name VARCHAR(120) DEFAULT '';",
+    ):
+        try:
+            cur.execute(alter_sgo)
+        except Exception:
+            pass
     for idx_sgo in (
         "CREATE INDEX IF NOT EXISTS idx_sgo_tickets_cf_queue ON sgo_tickets(cf, queue_type);",
         "CREATE INDEX IF NOT EXISTS idx_sgo_tickets_inicio ON sgo_tickets(inicio_dt ASC NULLS LAST, id ASC);",
@@ -20310,21 +20324,72 @@ def _sgo_iter_csv_rows(raw_bytes):
             pass
 
 
+_SGO_ENDERECOS_CACHE = None
+
+
+def _sgo_load_enderecos_map():
+    """Carrega mapa de Node -> (ENDEREÇO, NÚMERO / REFERÊNCIA) da base Endereços.xlsx (data/sgo_enderecos.json)."""
+    global _SGO_ENDERECOS_CACHE
+    if _SGO_ENDERECOS_CACHE is not None:
+        return _SGO_ENDERECOS_CACHE
+    base_dir = os.path.dirname(os.path.abspath(__file__))
+    json_path = os.path.join(base_dir, "data", "sgo_enderecos.json")
+    loaded = {}
+    if os.path.exists(json_path):
+        try:
+            with open(json_path, "r", encoding="utf-8") as f:
+                raw_map = json.load(f)
+            if isinstance(raw_map, dict):
+                loaded = raw_map
+        except Exception as exc:
+            print("[SGO ENDERECOS LOAD ERROR]", exc)
+    _SGO_ENDERECOS_CACHE = loaded
+    return _SGO_ENDERECOS_CACHE
+
+
+def _sgo_lookup_node_address(node_name):
+    """Tenta localizar ENDEREÇO e NÚMERO / REFERÊNCIA pelo Nome do Node."""
+    norm = _sgo_norm_ascii_upper(node_name)
+    if not norm:
+        return "", ""
+    emap = _sgo_load_enderecos_map()
+    if not emap:
+        return "", ""
+
+    hit = emap.get(norm)
+    if not hit:
+        # Tenta sem espaços/hífens ou por tokens (ex: "NODE IPNG", "IPNG - COP", "IPNG/A")
+        compact = re.sub(r"[\s\-_/]+", "", norm)
+        hit = emap.get(compact)
+    if not hit:
+        for tok in re.split(r"[\s\-_/|,;()]+", norm):
+            if len(tok) >= 3 and tok in emap:
+                hit = emap[tok]
+                break
+    if not hit or not isinstance(hit, dict):
+        return "", ""
+    return _sgo_clean_str(hit.get("e"), 300), _sgo_clean_str(hit.get("r"), 255)
+
+
 def _parse_sgo_row_stream(rows_iter):
     """
     Processa um iterável de linhas SGO em streaming (sem carregar matriz inteira na RAM):
     - Coluna A (0): Incidente
     - Coluna B (1): Cidade -> CF via SGO_CITY_TO_CF
     - Coluna D (3): Início -> SLA 6h
+    - Coluna I (8): Tipo de Outage
     - Coluna L (11): Rede (Coaxial / Rede Óptica / MDU)
     - Coluna N (13): Topologia (GPON / HFC / BARAN / MDU)
+    - Coluna P (15): Nome do Node -> lookup Endereços.xlsx
     """
     parsed = {}
     idx_inc = 0
     idx_city = 1
     idx_ini = 3
+    idx_outage = 8
     idx_rede = 11
     idx_topo = 13
+    idx_node = 15
 
     header_tokens = {"INCIDENTE", "CHAMADO", "NUMERO", "ID_INCIDENTE", "OUTAGE", "TICKET", "CIDADE", "MUNICIPIO"}
     raw_data_rows = 0
@@ -20360,19 +20425,23 @@ def _parse_sgo_row_stream(rows_iter):
         c1_norm = _sgo_norm_ascii_upper(row[1] if len(row) > 1 else "")
 
         if row_pos <= 4 and (c0_norm in header_tokens or c1_norm in ("CIDADE", "MUNICIPIO", "LOCALIDADE")):
-            if len(row) < 14:
+            if len(row) < 16:
                 norm_hdrs = [_sgo_norm_ascii_upper(h) for h in row]
                 for h_idx, h_val in enumerate(norm_hdrs):
-                    if h_val in ("INCIDENTE", "CHAMADO", "TICKET", "OUTAGE"):
+                    if h_val in ("INCIDENTE", "CHAMADO", "TICKET"):
                         idx_inc = h_idx
                     elif h_val in ("CIDADE", "MUNICIPIO"):
                         idx_city = h_idx
                     elif "INICIO" in h_val or "ABERTURA" in h_val:
                         idx_ini = h_idx
+                    elif "OUTAGE" in h_val:
+                        idx_outage = h_idx
                     elif h_val in ("REDE", "TIPO REDE", "TIPO DE REDE", "TECNOLOGIA"):
                         idx_rede = h_idx
                     elif "TOPOLOGIA" in h_val:
                         idx_topo = h_idx
+                    elif "NODE" in h_val:
+                        idx_node = h_idx
             continue
 
         inc_raw = _sgo_clean_str(row[idx_inc] if idx_inc < len(row) else None)
@@ -20390,8 +20459,10 @@ def _parse_sgo_row_stream(rows_iter):
         if not cf_meta:
             continue
 
+        outage_val = _sgo_clean_str(row[idx_outage] if idx_outage < len(row) else None, 120)
         rede_val = _sgo_clean_str(row[idx_rede] if idx_rede < len(row) else None, 120)
         topo_val = _sgo_clean_str(row[idx_topo] if idx_topo < len(row) else None, 120)
+        node_val = _sgo_clean_str(row[idx_node] if idx_node < len(row) else None, 120)
 
         queue_type = _sgo_classify_queue(rede_val, topo_val)
         if not queue_type:
@@ -20401,6 +20472,8 @@ def _parse_sgo_row_stream(rows_iter):
         inicio_raw, inicio_dt = _sgo_parse_inicio(ini_cell)
         inicio_dt = _sgo_validate_dt(inicio_dt)
         inicio_raw = _sgo_clean_str(inicio_raw, 60)
+
+        matched_endereco, matched_numero_ref = _sgo_lookup_node_address(node_val)
 
         inc_clean = inc_raw[:80]
         tkey = f"SGO:{inc_clean.upper()}"[:120]
@@ -20413,6 +20486,10 @@ def _parse_sgo_row_stream(rows_iter):
             "regional": cf_meta["regional"],
             "rede_raw": rede_val,
             "topologia": topo_val,
+            "outage_type": outage_val,
+            "node_name": node_val,
+            "matched_endereco": matched_endereco,
+            "matched_numero_ref": matched_numero_ref,
             "inicio_raw": inicio_raw,
             "inicio_dt": inicio_dt,
         }
@@ -20751,7 +20828,8 @@ def api_sgo_manual_upload():
                 archive_rows = [
                     (
                         t["ticket_key"], t["incident_number"], t["queue_type"], t["city"], t["cf"], t["regional"],
-                        t.get("rede_raw") or "", t.get("topologia") or "", t.get("inicio_raw") or "", t.get("inicio_dt"),
+                        t.get("rede_raw") or "", t.get("topologia") or "", t.get("outage_type") or "", t.get("node_name") or "",
+                        t.get("inicio_raw") or "", t.get("inicio_dt"),
                         t.get("status_andamento") or "Sem classificação", t.get("responsible_name") or "",
                         t.get("distancia") or "", t.get("referencia") or "", t.get("endereco") or "",
                         json.dumps(notes_by_key.get(t["ticket_key"], []), ensure_ascii=False),
@@ -20762,11 +20840,11 @@ def api_sgo_manual_upload():
                 execute_values(cur, """
                     INSERT INTO sgo_cleared_tickets (
                         ticket_key, incident_number, queue_type, city, cf, regional,
-                        rede_raw, topologia, inicio_raw, inicio_dt,
+                        rede_raw, topologia, outage_type, node_name, inicio_raw, inicio_dt,
                         status_andamento, responsible_name, distancia, referencia, endereco,
                         notes_snapshot, first_seen_at, cleared_at
                     ) VALUES %s;
-                """, archive_rows, template="(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s)", page_size=500)
+                """, archive_rows, template="(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s)", page_size=500)
                 cleared_now = len(archive_rows)
             cur.execute("DELETE FROM sgo_ticket_notes WHERE ticket_key = ANY(%s);", (removed_keys,))
             cur.execute("DELETE FROM sgo_tickets WHERE ticket_key = ANY(%s);", (removed_keys,))
@@ -20775,7 +20853,9 @@ def api_sgo_manual_upload():
         ticket_rows = [
             (
                 item["ticket_key"], item["incident_number"], item["queue_type"], item["city"], item["cf"], item["regional"],
-                item["rede_raw"], item["topologia"], item["inicio_raw"], item["inicio_dt"],
+                item["rede_raw"], item["topologia"], item["outage_type"], item["node_name"],
+                item["matched_numero_ref"], item["matched_endereco"],
+                item["inicio_raw"], item["inicio_dt"],
                 now_brt, now_brt, bool(had_existing and tkey in new_keys), now_brt
             )
             for tkey, item in parsed_tickets.items()
@@ -20783,7 +20863,9 @@ def api_sgo_manual_upload():
         execute_values(cur, """
             INSERT INTO sgo_tickets (
                 ticket_key, incident_number, queue_type, city, cf, regional,
-                rede_raw, topologia, inicio_raw, inicio_dt,
+                rede_raw, topologia, outage_type, node_name,
+                referencia, endereco,
+                inicio_raw, inicio_dt,
                 first_seen_at, last_seen_at, is_new, updated_at
             ) VALUES %s
             ON CONFLICT (ticket_key) DO UPDATE SET
@@ -20793,6 +20875,10 @@ def api_sgo_manual_upload():
                 regional = EXCLUDED.regional,
                 rede_raw = EXCLUDED.rede_raw,
                 topologia = EXCLUDED.topologia,
+                outage_type = EXCLUDED.outage_type,
+                node_name = EXCLUDED.node_name,
+                referencia = CASE WHEN COALESCE(NULLIF(BTRIM(sgo_tickets.referencia), ''), '') = '' THEN EXCLUDED.referencia ELSE sgo_tickets.referencia END,
+                endereco = CASE WHEN COALESCE(NULLIF(BTRIM(sgo_tickets.endereco), ''), '') = '' THEN EXCLUDED.endereco ELSE sgo_tickets.endereco END,
                 inicio_raw = EXCLUDED.inicio_raw,
                 inicio_dt = EXCLUDED.inicio_dt,
                 last_seen_at = EXCLUDED.last_seen_at,
@@ -20904,10 +20990,11 @@ def api_sgo_tickets():
             lk = f"%{search}%"
             where_clauses.append(
                 "(LOWER(incident_number) LIKE %s OR LOWER(city) LIKE %s OR LOWER(COALESCE(topologia, '')) LIKE %s "
+                "OR LOWER(COALESCE(outage_type, '')) LIKE %s OR LOWER(COALESCE(node_name, '')) LIKE %s "
                 "OR LOWER(COALESCE(responsible_name, '')) LIKE %s OR LOWER(COALESCE(distancia, '')) LIKE %s "
                 "OR LOWER(COALESCE(referencia, '')) LIKE %s OR LOWER(COALESCE(endereco, '')) LIKE %s)"
             )
-            params.extend([lk, lk, lk, lk, lk, lk, lk])
+            params.extend([lk, lk, lk, lk, lk, lk, lk, lk, lk])
 
         where_sql = ("WHERE " + " AND ".join(where_clauses)) if where_clauses else ""
 
@@ -20917,6 +21004,7 @@ def api_sgo_tickets():
         cur.execute(f"""
             SELECT id, ticket_key, incident_number, queue_type, city, cf, regional,
                    COALESCE(rede_raw, '') AS rede_raw, COALESCE(topologia, '') AS topologia,
+                   COALESCE(outage_type, '') AS outage_type, COALESCE(node_name, '') AS node_name,
                    COALESCE(inicio_raw, '') AS inicio_raw, inicio_dt,
                    COALESCE(status_andamento, 'Sem classificação') AS status_andamento,
                    responsible_user_id, COALESCE(responsible_name, '') AS responsible_name,
@@ -20953,6 +21041,15 @@ def api_sgo_tickets():
         tickets = []
         for r in rows:
             sla = _sgo_compute_sla(r.get("inicio_dt"), now_brt)
+            node_name = r.get("node_name") or ""
+            endereco_val = r["endereco"] or ""
+            ref_val = r["referencia"] or ""
+            if node_name and (not endereco_val or not ref_val):
+                m_end, m_ref = _sgo_lookup_node_address(node_name)
+                if not endereco_val and m_end:
+                    endereco_val = m_end
+                if not ref_val and m_ref:
+                    ref_val = m_ref
             tickets.append({
                 "id": r["id"],
                 "ticket_key": r["ticket_key"],
@@ -20964,14 +21061,16 @@ def api_sgo_tickets():
                 "regional": r["regional"],
                 "rede_raw": r["rede_raw"],
                 "topologia": r["topologia"],
+                "outage_type": r.get("outage_type") or "",
+                "node_name": node_name,
                 "inicio_raw": r["inicio_raw"],
                 "inicio_iso": r["inicio_dt"].isoformat() if r.get("inicio_dt") else None,
                 "status_andamento": r["status_andamento"] or "Sem classificação",
                 "responsible_user_id": r["responsible_user_id"],
                 "responsible_name": r["responsible_name"] or "",
                 "distancia": r["distancia"] or "",
-                "referencia": r["referencia"] or "",
-                "endereco": r["endereco"] or "",
+                "referencia": ref_val,
+                "endereco": endereco_val,
                 "is_new": bool(r.get("is_new")),
                 "notes": notes_by_key.get(r["ticket_key"], []),
                 **sla,
@@ -21015,6 +21114,7 @@ def api_sgo_cleared():
         cur.execute(f"""
             SELECT id, ticket_key, incident_number, queue_type, city, cf, regional,
                    COALESCE(rede_raw, '') AS rede_raw, COALESCE(topologia, '') AS topologia,
+                   COALESCE(outage_type, '') AS outage_type, COALESCE(node_name, '') AS node_name,
                    COALESCE(inicio_raw, '') AS inicio_raw,
                    COALESCE(status_andamento, 'Sem classificação') AS status_andamento,
                    COALESCE(responsible_name, '') AS responsible_name,
@@ -21040,6 +21140,8 @@ def api_sgo_cleared():
                 "regional": r["regional"],
                 "rede_raw": r["rede_raw"],
                 "topologia": r["topologia"],
+                "outage_type": r.get("outage_type") or "",
+                "node_name": r.get("node_name") or "",
                 "inicio_raw": r["inicio_raw"],
                 "status_andamento": r["status_andamento"] or "Sem classificação",
                 "responsible_name": r["responsible_name"] or "",
