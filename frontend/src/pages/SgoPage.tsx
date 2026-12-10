@@ -823,7 +823,8 @@ export default function SgoPage() {
     const lines = [
       `🚨 *${t.incident_number}* — 📍 CF ${t.cf} (${t.city})`,
       `📦 Caixa: *${t.queue_type}* · 🔗 Topologia: ${t.topologia || '-'}`,
-      `📅 Início: ${t.inicio_raw || '-'}`,
+      `⚡ Tipo de Outage: ${t.outage_type || '-'} · 🛰️ Node: ${t.node_name || '-'}`,
+      `📅 Início: ${t.inicio_raw || '-'}${t.sla_deadline ? ` · ⏰ Limite SLA: ${t.sla_deadline}` : ''}`,
       `⏳ SLA (6h): ${t.sla_whatsapp}`,
     ];
     if (t.status_andamento && t.status_andamento !== 'Sem classificação') {
@@ -832,14 +833,13 @@ export default function SgoPage() {
     if (t.responsible_name) {
       lines.push(`👷 Acionado / Responsável: ${t.responsible_name}`);
     }
+    if (t.endereco || t.referencia) {
+      const endTxt = t.endereco || '-';
+      const refTxt = t.referencia ? ` · 📍 Nº / Ref: ${t.referencia}` : '';
+      lines.push(`🗺 Endereço: ${endTxt}${refTxt}`);
+    }
     if (t.distancia) {
       lines.push(`📏 DIST (Distância): ${t.distancia}`);
-    }
-    if (t.referencia) {
-      lines.push(`📍 REF (Referência): ${t.referencia}`);
-    }
-    if (t.endereco) {
-      lines.push(`🗺 Endereço da Falha: ${t.endereco}`);
     }
     if (t.notes && t.notes.length > 0) {
       if (t.notes.length === 1) {
