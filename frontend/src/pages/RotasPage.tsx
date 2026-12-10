@@ -51,16 +51,32 @@ function RouteMapBounds({ paths, points }: { paths: [number, number][][]; points
         allCoords.push([p.lat, p.lng]);
       }
     }
-    if (allCoords.length === 0) return;
-    if (allCoords.length === 1) {
-      map.setView(allCoords[0], 15, { animate: false });
-      return;
-    }
-    try {
-      map.fitBounds(allCoords, { padding: [24, 24], maxZoom: 16 });
-    } catch {
-      // ignore invalid bounds
-    }
+
+    const fit = () => {
+      try {
+        map.invalidateSize();
+      } catch {
+        // ignore
+      }
+      if (allCoords.length === 0) return;
+      if (allCoords.length === 1) {
+        map.setView(allCoords[0], 15, { animate: false });
+        return;
+      }
+      try {
+        map.fitBounds(allCoords, { padding: [24, 24], maxZoom: 16 });
+      } catch {
+        // ignore invalid bounds
+      }
+    };
+
+    fit();
+    const t1 = window.setTimeout(fit, 180);
+    const t2 = window.setTimeout(fit, 450);
+    return () => {
+      window.clearTimeout(t1);
+      window.clearTimeout(t2);
+    };
   }, [map, paths, points]);
 
   return null;
@@ -70,7 +86,7 @@ function RouteKmzMap({
   paths,
   points,
   interactive = false,
-  className = 'h-40 w-full',
+  className = '',
 }: {
   paths: [number, number][][];
   points?: RouteKmzPoint[];
@@ -78,21 +94,19 @@ function RouteKmzMap({
   className?: string;
 }) {
   const hasGeo = (paths && paths.length > 0) || (points && points.length > 0);
-  if (!hasGeo) {
-    return (
-      <div className={`${className} rounded-xl bg-[#090D16] border border-white/10 flex flex-col items-center justify-center text-xs text-slate-400 gap-1`}>
-        <Compass className="w-5 h-5 text-red-400/70" />
-        <span>KMZ anexado (pronto para download)</span>
-      </div>
-    );
-  }
+  const mapHeight = interactive ? '62vh' : '160px';
+  const minHeight = interactive ? 420 : 160;
 
   return (
-    <div className={`${className} rounded-xl overflow-hidden border border-white/10 bg-[#090D16] relative z-0`}>
+    <div
+      className={`${className} w-full rounded-xl overflow-hidden border border-white/15 bg-[#090D16] relative z-0`}
+      style={{ height: mapHeight, minHeight }}
+    >
       <MapContainer
+        key={`${interactive ? 'modal' : 'card'}-${paths?.length || 0}-${points?.length || 0}`}
         center={DEFAULT_MAP_CENTER}
-        zoom={12}
-        className="w-full h-full"
+        zoom={11}
+        style={{ height: mapHeight, minHeight, width: '100%' }}
         zoomControl={interactive}
         dragging={interactive}
         scrollWheelZoom={interactive}
@@ -101,14 +115,21 @@ function RouteKmzMap({
         attributionControl={false}
       >
         <TileLayer
-          url="https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png"
+          url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
+          attribution="&copy; OpenStreetMap"
         />
         <RouteMapBounds paths={paths} points={points} />
         {(paths || []).map((poly, idx) => (
           <Polyline
             key={`poly-${idx}`}
             positions={poly}
-            pathOptions={{ color: '#ef4444', weight: interactive ? 4 : 3, opacity: 0.92 }}
+            pathOptions={{
+              color: '#EE2C24',
+              weight: interactive ? 4 : 3,
+              opacity: 0.95,
+              lineCap: 'round',
+              lineJoin: 'round',
+            }}
           />
         ))}
         {(points || []).slice(0, interactive ? 200 : 40).map((pt, idx) => (
@@ -116,12 +137,18 @@ function RouteKmzMap({
             key={`pt-${idx}`}
             center={[pt.lat, pt.lng]}
             radius={interactive ? 5 : 3.5}
-            pathOptions={{ color: '#38bdf8', fillColor: '#0284c7', fillOpacity: 0.9, weight: 1.5 }}
+            pathOptions={{ color: '#EE2C24', fillColor: '#EE2C24', fillOpacity: 0.9, weight: 2 }}
           >
             {interactive && pt.name ? <Popup>{pt.name}</Popup> : null}
           </CircleMarker>
         ))}
       </MapContainer>
+      {!hasGeo && (
+        <div className="pointer-events-none absolute bottom-2 left-2 z-[400] px-2.5 py-1 rounded-lg bg-[#090D16]/85 border border-white/15 text-[10px] text-slate-300 flex items-center gap-1">
+          <Compass className="w-3 h-3 text-red-400" />
+          <span>KMZ anexado</span>
+        </div>
+      )}
     </div>
   );
 }
