@@ -2002,6 +2002,34 @@ def normalize_all_database_names(cur=None):
                 pass
 
 
+def _sgo_exec_ddl_safe(cur, sql):
+    """Executa DDL com SAVEPOINT quando fora de autocommit para nunca abortar a transação principal."""
+    in_tx = True
+    try:
+        in_tx = not bool(getattr(cur.connection, "autocommit", False))
+    except Exception:
+        in_tx = True
+    if in_tx:
+        try:
+            cur.execute("SAVEPOINT sgo_ddl_sp;")
+        except Exception:
+            in_tx = False
+    try:
+        cur.execute(sql)
+        if in_tx:
+            cur.execute("RELEASE SAVEPOINT sgo_ddl_sp;")
+        return True
+    except Exception as exc:
+        print("[SGO DDL WARN]", exc)
+        if in_tx:
+            try:
+                cur.execute("ROLLBACK TO SAVEPOINT sgo_ddl_sp;")
+                cur.execute("RELEASE SAVEPOINT sgo_ddl_sp;")
+            except Exception:
+                pass
+        return False
+
+
 def _ensure_sgo_tables_ddl(cur):
     cur.execute("""
         CREATE TABLE IF NOT EXISTS sgo_sync_meta (
@@ -2081,26 +2109,38 @@ def _ensure_sgo_tables_ddl(cur):
             cleared_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         );
     """)
-    for alter_sgo in (
-        "ALTER TABLE sgo_tickets ADD COLUMN IF NOT EXISTS outage_type VARCHAR(120) DEFAULT '';",
-        "ALTER TABLE sgo_tickets ADD COLUMN IF NOT EXISTS node_name VARCHAR(120) DEFAULT '';",
-        "ALTER TABLE sgo_cleared_tickets ADD COLUMN IF NOT EXISTS outage_type VARCHAR(120) DEFAULT '';",
-        "ALTER TABLE sgo_cleared_tickets ADD COLUMN IF NOT EXISTS node_name VARCHAR(120) DEFAULT '';",
-    ):
+
+    # Verifica via information_schema quais colunas ainda faltam antes de rodar ALTER TABLE
+    missing_ok = True
+    for tbl in ("sgo_tickets", "sgo_cleared_tickets"):
+        existing_cols = set()
         try:
-            cur.execute(alter_sgo)
+            cur.execute("""
+                SELECT column_name
+                FROM information_schema.columns
+                WHERE table_schema = current_schema() AND table_name = %s;
+            """, (tbl,))
+            existing_cols = {r["column_name"] for r in cur.fetchall()}
         except Exception:
-            pass
+            existing_cols = set()
+
+        for col_name in ("outage_type", "node_name"):
+            if col_name not in existing_cols:
+                ok = _sgo_exec_ddl_safe(
+                    cur,
+                    f"ALTER TABLE {tbl} ADD COLUMN IF NOT EXISTS {col_name} VARCHAR(120) DEFAULT '';"
+                )
+                if not ok:
+                    missing_ok = False
+
     for idx_sgo in (
         "CREATE INDEX IF NOT EXISTS idx_sgo_tickets_cf_queue ON sgo_tickets(cf, queue_type);",
         "CREATE INDEX IF NOT EXISTS idx_sgo_tickets_inicio ON sgo_tickets(inicio_dt ASC NULLS LAST, id ASC);",
         "CREATE INDEX IF NOT EXISTS idx_sgo_notes_ticket_key ON sgo_ticket_notes(ticket_key);",
         "CREATE INDEX IF NOT EXISTS idx_sgo_cleared_at ON sgo_cleared_tickets(cleared_at DESC);",
     ):
-        try:
-            cur.execute(idx_sgo)
-        except Exception:
-            pass
+        _sgo_exec_ddl_safe(cur, idx_sgo)
+    return missing_ok
 
 
 def init_db():
@@ -20019,8 +20059,8 @@ def _ensure_sgo_tables_ready(cur):
     global _SGO_TABLES_READY
     if _SGO_TABLES_READY:
         return
-    _ensure_sgo_tables_ddl(cur)
-    _SGO_TABLES_READY = True
+    if _ensure_sgo_tables_ddl(cur):
+        _SGO_TABLES_READY = True
 
 
 def _sgo_norm_ascii_upper(val):
@@ -20358,13 +20398,17 @@ def _sgo_lookup_node_address(node_name):
 
     hit = emap.get(norm)
     if not hit:
-        # Tenta sem espaços/hífens ou por tokens (ex: "NODE IPNG", "IPNG - COP", "IPNG/A")
+        # Tenta sem espaços/hífens ou por tokens (ex: "NODE IPNG", "IPNG - COP", "IPNG/A", "IPNG01")
         compact = re.sub(r"[\s\-_/]+", "", norm)
         hit = emap.get(compact)
     if not hit:
         for tok in re.split(r"[\s\-_/|,;()]+", norm):
             if len(tok) >= 3 and tok in emap:
                 hit = emap[tok]
+                break
+            tok_nodigits = re.sub(r"\d+$", "", tok)
+            if len(tok_nodigits) >= 4 and tok_nodigits in emap:
+                hit = emap[tok_nodigits]
                 break
     if not hit or not isinstance(hit, dict):
         return "", ""
