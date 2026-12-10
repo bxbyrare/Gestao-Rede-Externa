@@ -7772,8 +7772,26 @@ def _ensure_routes_kmz_cols(cur):
         _ROUTES_KMZ_COLS_READY = True
 
 
+def _downsample_route_paths(paths, max_paths=80, max_pts_per_path=400):
+    """Limita densidade de vértices para preview rápido no card sem perder o traçado da rota."""
+    out = []
+    for poly in (paths or [])[:max_paths]:
+        if not isinstance(poly, list) or len(poly) < 2:
+            continue
+        if len(poly) <= max_pts_per_path:
+            out.append(poly)
+        else:
+            step = (len(poly) - 1) / float(max_pts_per_path - 1)
+            sampled = [poly[int(round(i * step))] for i in range(max_pts_per_path - 1)]
+            sampled.append(poly[-1])
+            out.append(sampled)
+    return out
+
+
 def _save_route_kmz_upload(kmz_file):
     """Lê, valida e salva arquivo KMZ/KML/CSV de uma rota em UPLOAD_FOLDER/route_kmz."""
+    import uuid as _uuid
+
     fname = (getattr(kmz_file, "filename", "") or "").strip()
     if not fname or not fname.lower().endswith((".kmz", ".kml", ".csv")):
         raise ValueError("Formato inválido. Envie um arquivo .kmz, .kml ou .csv.")
@@ -7783,11 +7801,18 @@ def _save_route_kmz_upload(kmz_file):
     if len(raw_bytes) > 50 * 1024 * 1024:
         raise ValueError("O arquivo KMZ excede o limite de 50MB.")
 
-    parsed = _parse_preventiva_kmz_bytes(raw_bytes, fname)
+    try:
+        parsed = _parse_preventiva_kmz_bytes(raw_bytes, fname)
+    except ValueError:
+        raise
+    except Exception as parse_err:
+        print("[ROUTE KMZ PARSE WARN]", parse_err)
+        parsed = {"paths": [], "points": [], "distance_km": 0.0}
+
     kmz_dir = os.path.join(UPLOAD_FOLDER, "route_kmz")
     os.makedirs(kmz_dir, exist_ok=True)
     safe_base = secure_filename(fname) or "rota.kmz"
-    unique_name = f"{uuid.uuid4().hex}_{safe_base}"
+    unique_name = f"{_uuid.uuid4().hex}_{safe_base}"
     abs_path = os.path.join(kmz_dir, unique_name)
     with open(abs_path, "wb") as f:
         f.write(raw_bytes)
@@ -7795,9 +7820,9 @@ def _save_route_kmz_upload(kmz_file):
     return {
         "kmz_filename": fname[:255],
         "kmz_stored_path": rel_path,
-        "paths": parsed["paths"],
-        "points": parsed["points"],
-        "distance_km": parsed["distance_km"],
+        "paths": _downsample_route_paths(parsed.get("paths") or []),
+        "points": (parsed.get("points") or [])[:300],
+        "distance_km": float(parsed.get("distance_km") or 0.0),
     }
 
 
@@ -8159,7 +8184,8 @@ def api_route_kmz(route_id):
             return jsonify({"error": str(ve)}), 400
         except Exception as e:
             print("Error uploading route KMZ:", e)
-            return jsonify({"error": "Erro ao salvar arquivo KMZ da rota."}), 500
+            traceback.print_exc()
+            return jsonify({"error": f"Erro ao salvar arquivo KMZ da rota ({type(e).__name__})."}), 500
 
 
 @app.route('/api/routes/<int:route_id>/visit', methods=['POST'], strict_slashes=False)

@@ -253,7 +253,7 @@ export default function RotasPage() {
     try {
       const fd = new FormData();
       fd.append('kmz_file', file);
-      await api.postFormData<{ success: boolean; route: RouteItem }>(`/api/routes/${routeId}/kmz`, fd);
+      await api.postFormData<{ success: boolean; route: RouteItem }>(`/api/routes/${routeId}/kmz`, fd, { timeoutMs: 300000 });
       loadRoutes();
     } catch (err) {
       alert(err instanceof ApiError ? err.message : 'Erro ao enviar arquivo KMZ.');
@@ -313,8 +313,8 @@ export default function RotasPage() {
         fd.append('type', routeForm.type);
         fd.append('description', routeForm.description);
         fd.append('kmz_file', routeKmzFile);
-        if (editingRoute) await api.putFormData(`/api/routes/${editingRoute.id}`, fd);
-        else await api.postFormData('/api/routes', fd);
+        if (editingRoute) await api.putFormData(`/api/routes/${editingRoute.id}`, fd, { timeoutMs: 300000 });
+        else await api.postFormData('/api/routes', fd, { timeoutMs: 300000 });
       } else {
         if (editingRoute) await api.put(`/api/routes/${editingRoute.id}`, routeForm);
         else await api.post('/api/routes', routeForm);
