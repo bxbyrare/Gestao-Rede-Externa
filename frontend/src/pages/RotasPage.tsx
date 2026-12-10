@@ -1,13 +1,19 @@
-import { useEffect, useMemo, useState, type MouseEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
+import { MapContainer, TileLayer, Polyline, CircleMarker, Popup, useMap } from 'react-leaflet';
+import 'leaflet/dist/leaflet.css';
 import {
   ChevronRight,
+  Compass,
   Copy,
   Download,
   Eye,
   File,
+  FileUp,
   FolderOpen,
   FolderPlus,
   Home,
+  Loader2,
+  Maximize2,
   Pencil,
   Plus,
   Search,
@@ -21,10 +27,104 @@ import {
   Zap
 } from 'lucide-react';
 import { api, ApiError } from '../api/client';
-import type { RouteFile, RouteFolder, RouteItem, RouteLine } from '../api/types';
+import type { RouteFile, RouteFolder, RouteItem, RouteKmzPoint, RouteLine } from '../api/types';
 import { Button, Card, Field, Input, PageHeader, Select, Textarea } from '../components/ui';
 import Modal from '../components/Modal';
 import { hasPermission, useAuth } from '../state/AuthContext';
+
+const DEFAULT_MAP_CENTER: [number, number] = [-22.88, -43.22];
+
+function RouteMapBounds({ paths, points }: { paths: [number, number][][]; points?: RouteKmzPoint[] }) {
+  const map = useMap();
+
+  useEffect(() => {
+    const allCoords: [number, number][] = [];
+    for (const poly of paths || []) {
+      for (const pt of poly || []) {
+        if (Array.isArray(pt) && pt.length >= 2 && Number.isFinite(pt[0]) && Number.isFinite(pt[1])) {
+          allCoords.push([pt[0], pt[1]]);
+        }
+      }
+    }
+    for (const p of points || []) {
+      if (Number.isFinite(p.lat) && Number.isFinite(p.lng)) {
+        allCoords.push([p.lat, p.lng]);
+      }
+    }
+    if (allCoords.length === 0) return;
+    if (allCoords.length === 1) {
+      map.setView(allCoords[0], 15, { animate: false });
+      return;
+    }
+    try {
+      map.fitBounds(allCoords, { padding: [24, 24], maxZoom: 16 });
+    } catch {
+      // ignore invalid bounds
+    }
+  }, [map, paths, points]);
+
+  return null;
+}
+
+function RouteKmzMap({
+  paths,
+  points,
+  interactive = false,
+  className = 'h-40 w-full',
+}: {
+  paths: [number, number][][];
+  points?: RouteKmzPoint[];
+  interactive?: boolean;
+  className?: string;
+}) {
+  const hasGeo = (paths && paths.length > 0) || (points && points.length > 0);
+  if (!hasGeo) {
+    return (
+      <div className={`${className} rounded-xl bg-[#090D16] border border-white/10 flex flex-col items-center justify-center text-xs text-slate-400 gap-1`}>
+        <Compass className="w-5 h-5 text-red-400/70" />
+        <span>KMZ anexado (pronto para download)</span>
+      </div>
+    );
+  }
+
+  return (
+    <div className={`${className} rounded-xl overflow-hidden border border-white/10 bg-[#090D16] relative z-0`}>
+      <MapContainer
+        center={DEFAULT_MAP_CENTER}
+        zoom={12}
+        className="w-full h-full"
+        zoomControl={interactive}
+        dragging={interactive}
+        scrollWheelZoom={interactive}
+        doubleClickZoom={interactive}
+        touchZoom={interactive}
+        attributionControl={false}
+      >
+        <TileLayer
+          url="https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png"
+        />
+        <RouteMapBounds paths={paths} points={points} />
+        {(paths || []).map((poly, idx) => (
+          <Polyline
+            key={`poly-${idx}`}
+            positions={poly}
+            pathOptions={{ color: '#ef4444', weight: interactive ? 4 : 3, opacity: 0.92 }}
+          />
+        ))}
+        {(points || []).slice(0, interactive ? 200 : 40).map((pt, idx) => (
+          <CircleMarker
+            key={`pt-${idx}`}
+            center={[pt.lat, pt.lng]}
+            radius={interactive ? 5 : 3.5}
+            pathOptions={{ color: '#38bdf8', fillColor: '#0284c7', fillOpacity: 0.9, weight: 1.5 }}
+          >
+            {interactive && pt.name ? <Popup>{pt.name}</Popup> : null}
+          </CircleMarker>
+        ))}
+      </MapContainer>
+    </div>
+  );
+}
 
 const emptyRouteForm = { name: '', type: 'Empresarial', description: '' };
 const emptyLineForm = {
@@ -99,10 +199,68 @@ export default function RotasPage() {
 
   const [routeModalOpen, setRouteModalOpen] = useState(false);
   const [viewingRoute, setViewingRoute] = useState<RouteItem | null>(null);
+  const [expandedKmzRoute, setExpandedKmzRoute] = useState<RouteItem | null>(null);
+  const [routeKmzFile, setRouteKmzFile] = useState<File | null>(null);
+  const [uploadingCardId, setUploadingCardId] = useState<number | null>(null);
+  const cardKmzInputRef = useRef<HTMLInputElement>(null);
+  const uploadTargetRouteIdRef = useRef<number | null>(null);
+
+  function recordVisit(routeId: number) {
+    api
+      .post<{ success: boolean; visit_count: number }>(`/api/routes/${routeId}/visit`)
+      .then((res) => {
+        setRoutes((prev) =>
+          prev
+            ? prev.map((item) =>
+                item.id === routeId ? { ...item, visit_count: res.visit_count } : item
+              )
+            : prev
+        );
+      })
+      .catch(() => {});
+  }
 
   function openViewRoute(r: RouteItem, e: MouseEvent) {
     e.stopPropagation();
     setViewingRoute(r);
+    recordVisit(r.id);
+  }
+
+  function openExpandKmz(r: RouteItem, e: MouseEvent) {
+    e.stopPropagation();
+    setExpandedKmzRoute(r);
+    recordVisit(r.id);
+  }
+
+  function downloadRouteKmz(r: RouteItem, e: MouseEvent) {
+    e.stopPropagation();
+    window.open(`/api/routes/${r.id}/kmz`, '_blank');
+  }
+
+  function triggerCardKmzUpload(routeId: number, e: MouseEvent) {
+    e.stopPropagation();
+    uploadTargetRouteIdRef.current = routeId;
+    if (cardKmzInputRef.current) {
+      cardKmzInputRef.current.value = '';
+      cardKmzInputRef.current.click();
+    }
+  }
+
+  async function handleCardKmzSelected(file: File | null) {
+    const routeId = uploadTargetRouteIdRef.current;
+    if (!file || !routeId) return;
+    setUploadingCardId(routeId);
+    try {
+      const fd = new FormData();
+      fd.append('kmz_file', file);
+      await api.postFormData<{ success: boolean; route: RouteItem }>(`/api/routes/${routeId}/kmz`, fd);
+      loadRoutes();
+    } catch (err) {
+      alert(err instanceof ApiError ? err.message : 'Erro ao enviar arquivo KMZ.');
+    } finally {
+      setUploadingCardId(null);
+      uploadTargetRouteIdRef.current = null;
+    }
   }
 
   function copyRouteDesc(r: RouteItem) {
@@ -127,6 +285,7 @@ export default function RotasPage() {
   function openCreateRoute() {
     setEditingRoute(null);
     setRouteForm(emptyRouteForm);
+    setRouteKmzFile(null);
     setError(null);
     setRouteModalOpen(true);
   }
@@ -135,6 +294,7 @@ export default function RotasPage() {
     e.stopPropagation();
     setEditingRoute(r);
     setRouteForm({ name: r.name, type: r.type, description: r.description || '' });
+    setRouteKmzFile(null);
     setError(null);
     setRouteModalOpen(true);
   }
@@ -147,9 +307,20 @@ export default function RotasPage() {
     setError(null);
     setIsSaving(true);
     try {
-      if (editingRoute) await api.put(`/api/routes/${editingRoute.id}`, routeForm);
-      else await api.post('/api/routes', routeForm);
+      if (routeKmzFile) {
+        const fd = new FormData();
+        fd.append('name', routeForm.name);
+        fd.append('type', routeForm.type);
+        fd.append('description', routeForm.description);
+        fd.append('kmz_file', routeKmzFile);
+        if (editingRoute) await api.putFormData(`/api/routes/${editingRoute.id}`, fd);
+        else await api.postFormData('/api/routes', fd);
+      } else {
+        if (editingRoute) await api.put(`/api/routes/${editingRoute.id}`, routeForm);
+        else await api.post('/api/routes', routeForm);
+      }
       setRouteModalOpen(false);
+      setRouteKmzFile(null);
       loadRoutes();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Erro ao salvar rota.');
@@ -173,14 +344,32 @@ export default function RotasPage() {
     return <RouteDetail route={selectedRoute} onBack={() => { setSelectedRoute(null); loadRoutes(); }} />;
   }
 
-  const filteredRoutes = (routes || []).filter((r) => {
-    const q = search.trim().toLowerCase();
-    if (!q) return true;
-    return r.name.toLowerCase().includes(q) || (r.description || '').toLowerCase().includes(q);
-  });
+  const filteredRoutes = (routes || [])
+    .filter((r) => {
+      const q = search.trim().toLowerCase();
+      if (!q) return true;
+      return r.name.toLowerCase().includes(q) || (r.description || '').toLowerCase().includes(q);
+    })
+    .slice()
+    .sort((a, b) => {
+      const aKmz = a.has_kmz ? 1 : 0;
+      const bKmz = b.has_kmz ? 1 : 0;
+      if (aKmz !== bKmz) return bKmz - aKmz;
+      const aVisits = a.visit_count ?? 0;
+      const bVisits = b.visit_count ?? 0;
+      if (aVisits !== bVisits) return bVisits - aVisits;
+      return b.id - a.id;
+    });
 
   return (
     <div className="space-y-6">
+      <input
+        ref={cardKmzInputRef}
+        type="file"
+        accept=".kmz,.kml,.csv"
+        className="hidden"
+        onChange={(e) => handleCardKmzSelected(e.target.files?.[0] || null)}
+      />
       <PageHeader
         title="Gestão de Rotas"
         subtitle="Catalogação técnica de trechos ópticos, medições de campo e histórico de ocorrências"
@@ -301,10 +490,101 @@ export default function RotasPage() {
                 )}
               </div>
 
-              <div className="text-[11px] text-slate-400 mt-auto pt-3 border-t border-white/5 flex items-center justify-between">
+              <div className="text-[11px] text-slate-400 pt-3 border-t border-white/5 flex items-center justify-between gap-2">
                 <span className="font-medium text-slate-300">{r.lines_count} medição(ões) técnica(s)</span>
-                <span>{r.created_at_fmt}</span>
+                <div className="flex items-center gap-2.5">
+                  <span className="inline-flex items-center gap-1 text-slate-400" title="Visualizações">
+                    <Eye className="w-3 h-3" /> {r.visit_count ?? 0}
+                  </span>
+                  <span>{r.created_at_fmt}</span>
+                </div>
               </div>
+
+              {/* Parte debaixo do card: Mapa KMZ, Ampliar, Baixar e Upload */}
+              {r.has_kmz ? (
+                <div
+                  className="mt-1 pt-3 border-t border-white/10 space-y-2"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <RouteKmzMap
+                    paths={r.kmz_paths || []}
+                    points={r.kmz_points || []}
+                    interactive={false}
+                    className="h-36 w-full"
+                  />
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div className="min-w-0 flex items-center gap-1.5 text-[11px] text-slate-300">
+                      <MapPin className="w-3.5 h-3.5 text-red-400 shrink-0" />
+                      <span className="truncate font-medium" title={r.kmz_filename || 'Rota KMZ'}>
+                        {r.kmz_filename || 'Arquivo KMZ'}
+                      </span>
+                      {Number(r.kmz_distance_km || 0) > 0 && (
+                        <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 font-mono text-[10px] shrink-0">
+                          {Number(r.kmz_distance_km).toFixed(2)} km
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={(e) => openExpandKmz(r, e)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-500/30 text-[11px] font-bold transition cursor-pointer"
+                        title="Aumentar visualização do mapa KMZ"
+                      >
+                        <Maximize2 className="w-3 h-3" /> Ampliar
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => downloadRouteKmz(r, e)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 text-[11px] font-bold transition cursor-pointer"
+                        title="Baixar arquivo KMZ"
+                      >
+                        <Download className="w-3 h-3" /> Baixar
+                      </button>
+                      {canEdit && (
+                        <button
+                          type="button"
+                          onClick={(e) => triggerCardKmzUpload(r.id, e)}
+                          disabled={uploadingCardId === r.id}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white/5 hover:bg-white/10 text-slate-300 border border-white/10 text-[11px] font-semibold transition cursor-pointer"
+                          title="Substituir arquivo KMZ"
+                        >
+                          {uploadingCardId === r.id ? (
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                          ) : (
+                            <FileUp className="w-3 h-3" />
+                          )}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                (canEdit || canCreate) && (
+                  <div
+                    className="mt-1 pt-2.5 border-t border-white/5 flex items-center justify-between gap-2"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <span className="text-[11px] text-slate-500">Sem KMZ anexado</span>
+                    <button
+                      type="button"
+                      onClick={(e) => triggerCardKmzUpload(r.id, e)}
+                      disabled={uploadingCardId === r.id}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/[0.04] hover:bg-red-500/15 text-slate-300 hover:text-red-300 border border-white/10 hover:border-red-500/30 text-[11px] font-semibold transition cursor-pointer"
+                    >
+                      {uploadingCardId === r.id ? (
+                        <>
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" /> Enviando...
+                        </>
+                      ) : (
+                        <>
+                          <Upload className="w-3.5 h-3.5" /> Subir KMZ
+                        </>
+                      )}
+                    </button>
+                  </div>
+                )
+              )}
             </Card>
           ))}
         </div>
@@ -401,7 +681,71 @@ export default function RotasPage() {
               className="bg-[#090D16] border-white/10 text-slate-100"
             />
           </Field>
+          <Field label="Arquivo KMZ / KML / CSV da Rota (Opcional)">
+            <div className="flex items-center gap-2">
+              <input
+                type="file"
+                accept=".kmz,.kml,.csv"
+                onChange={(e) => setRouteKmzFile(e.target.files?.[0] || null)}
+                className="block w-full text-xs text-slate-300 file:mr-3 file:py-2 file:px-3 file:rounded-lg file:border file:border-white/10 file:text-xs file:font-semibold file:bg-white/[0.06] file:text-slate-200 hover:file:bg-white/[0.12] cursor-pointer"
+              />
+            </div>
+            {editingRoute?.has_kmz && !routeKmzFile && (
+              <p className="text-[11px] text-emerald-400 mt-1">
+                KMZ atual: {editingRoute.kmz_filename || 'Anexado'} (envie outro arquivo apenas se desejar substituir)
+              </p>
+            )}
+          </Field>
         </div>
+      </Modal>
+
+      {/* Modal Ampliar Visualização do KMZ da Rota */}
+      <Modal
+        open={!!expandedKmzRoute}
+        onClose={() => setExpandedKmzRoute(null)}
+        maxWidth="max-w-5xl"
+        title={expandedKmzRoute ? `Mapa KMZ — ${expandedKmzRoute.name}` : ''}
+        footer={
+          expandedKmzRoute ? (
+            <div className="flex items-center justify-between w-full gap-2 flex-wrap">
+              <div className="text-xs text-slate-400 flex items-center gap-2">
+                <MapPin className="w-4 h-4 text-red-400" />
+                <span className="font-semibold text-slate-200">
+                  {expandedKmzRoute.kmz_filename || 'Arquivo KMZ'}
+                </span>
+                {Number(expandedKmzRoute.kmz_distance_km || 0) > 0 && (
+                  <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 font-mono text-[11px]">
+                    {Number(expandedKmzRoute.kmz_distance_km).toFixed(2)} km
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                <Button
+                  variant="outline"
+                  onClick={(e) => downloadRouteKmz(expandedKmzRoute, e)}
+                  className="border-emerald-500/30 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300"
+                >
+                  <Download className="w-4 h-4 mr-1.5" /> Baixar KMZ
+                </Button>
+                <Button
+                  onClick={() => setExpandedKmzRoute(null)}
+                  className="bg-slate-700 hover:bg-slate-600 text-white"
+                >
+                  Fechar
+                </Button>
+              </div>
+            </div>
+          ) : null
+        }
+      >
+        {expandedKmzRoute && (
+          <RouteKmzMap
+            paths={expandedKmzRoute.kmz_paths || []}
+            points={expandedKmzRoute.kmz_points || []}
+            interactive={true}
+            className="h-[62vh] w-full"
+          />
+        )}
       </Modal>
     </div>
   );

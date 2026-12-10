@@ -2400,9 +2400,27 @@ def init_db():
                 name VARCHAR(150) NOT NULL,
                 type VARCHAR(30) NOT NULL DEFAULT 'Empresarial',
                 description TEXT,
+                kmz_filename VARCHAR(255) DEFAULT '',
+                kmz_stored_path TEXT DEFAULT '',
+                kmz_paths_json JSONB DEFAULT '[]'::jsonb,
+                kmz_points_json JSONB DEFAULT '[]'::jsonb,
+                kmz_distance_km NUMERIC(10, 3) DEFAULT 0,
+                visit_count INTEGER DEFAULT 0,
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             );
         """)
+        for rcol, rtype in [
+            ("kmz_filename", "VARCHAR(255) DEFAULT ''"),
+            ("kmz_stored_path", "TEXT DEFAULT ''"),
+            ("kmz_paths_json", "JSONB DEFAULT '[]'::jsonb"),
+            ("kmz_points_json", "JSONB DEFAULT '[]'::jsonb"),
+            ("kmz_distance_km", "NUMERIC(10, 3) DEFAULT 0"),
+            ("visit_count", "INTEGER DEFAULT 0"),
+        ]:
+            try:
+                cur.execute(f"ALTER TABLE routes ADD COLUMN IF NOT EXISTS {rcol} {rtype};")
+            except Exception:
+                conn.rollback()
 
         # 10. Route Lines Table (Sub-Página de Linhas)
         cur.execute("""
@@ -3672,6 +3690,8 @@ def _resolve_required_permission(path, method):
     # Routes & Route Lines & Files
     if p == '/api/routes' and method == 'POST':
         return 'rotas.create'
+    if p.startswith('/api/routes/') and p.endswith('/visit') and method == 'POST':
+        return None
     if p.startswith('/api/routes/') and (p.endswith('/lines') or p.endswith('/bulk') or p.endswith('/folders') or p.endswith('/upload')) and method == 'POST':
         return 'rotas.create'
     if p.startswith('/api/routes/files/') and p.endswith('/move') and method == 'PUT':
@@ -7719,6 +7739,112 @@ def api_export_favorites():
         return jsonify({"error": "Erro ao exportar favoritos."}), 500
 
 # --- ROUTES API ---
+_ROUTES_KMZ_COLS_READY = False
+
+
+def _ensure_routes_kmz_cols(cur):
+    global _ROUTES_KMZ_COLS_READY
+    if _ROUTES_KMZ_COLS_READY:
+        return
+    needed = {
+        "kmz_filename": "VARCHAR(255) DEFAULT ''",
+        "kmz_stored_path": "TEXT DEFAULT ''",
+        "kmz_paths_json": "JSONB DEFAULT '[]'::jsonb",
+        "kmz_points_json": "JSONB DEFAULT '[]'::jsonb",
+        "kmz_distance_km": "NUMERIC(10, 3) DEFAULT 0",
+        "visit_count": "INTEGER DEFAULT 0",
+    }
+    try:
+        cur.execute("""
+            SELECT column_name
+            FROM information_schema.columns
+            WHERE table_schema = current_schema() AND table_name = 'routes';
+        """)
+        existing = {r["column_name"] for r in cur.fetchall()}
+    except Exception:
+        existing = set()
+    all_ok = True
+    for col, coldef in needed.items():
+        if col not in existing:
+            if not _sgo_exec_ddl_safe(cur, f"ALTER TABLE routes ADD COLUMN IF NOT EXISTS {col} {coldef};"):
+                all_ok = False
+    if all_ok:
+        _ROUTES_KMZ_COLS_READY = True
+
+
+def _save_route_kmz_upload(kmz_file):
+    """Lê, valida e salva arquivo KMZ/KML/CSV de uma rota em UPLOAD_FOLDER/route_kmz."""
+    fname = (getattr(kmz_file, "filename", "") or "").strip()
+    if not fname or not fname.lower().endswith((".kmz", ".kml", ".csv")):
+        raise ValueError("Formato inválido. Envie um arquivo .kmz, .kml ou .csv.")
+    raw_bytes = kmz_file.read()
+    if not raw_bytes:
+        raise ValueError("O arquivo KMZ enviado está vazio.")
+    if len(raw_bytes) > 50 * 1024 * 1024:
+        raise ValueError("O arquivo KMZ excede o limite de 50MB.")
+
+    parsed = _parse_preventiva_kmz_bytes(raw_bytes, fname)
+    kmz_dir = os.path.join(UPLOAD_FOLDER, "route_kmz")
+    os.makedirs(kmz_dir, exist_ok=True)
+    safe_base = secure_filename(fname) or "rota.kmz"
+    unique_name = f"{uuid.uuid4().hex}_{safe_base}"
+    abs_path = os.path.join(kmz_dir, unique_name)
+    with open(abs_path, "wb") as f:
+        f.write(raw_bytes)
+    rel_path = os.path.join("route_kmz", unique_name)
+    return {
+        "kmz_filename": fname[:255],
+        "kmz_stored_path": rel_path,
+        "paths": parsed["paths"],
+        "points": parsed["points"],
+        "distance_km": parsed["distance_km"],
+    }
+
+
+def _format_route_row(r):
+    paths_val = r.get("kmz_paths_json")
+    if isinstance(paths_val, str):
+        try:
+            paths_val = json.loads(paths_val)
+        except Exception:
+            paths_val = []
+    if not isinstance(paths_val, list):
+        paths_val = []
+
+    points_val = r.get("kmz_points_json")
+    if isinstance(points_val, str):
+        try:
+            points_val = json.loads(points_val)
+        except Exception:
+            points_val = []
+    if not isinstance(points_val, list):
+        points_val = []
+
+    try:
+        dist_km = round(float(r.get("kmz_distance_km") or 0), 3)
+    except (ValueError, TypeError):
+        dist_km = 0.0
+
+    kmz_stored = r.get("kmz_stored_path") or ""
+    has_kmz = bool(kmz_stored or paths_val or points_val)
+
+    return {
+        "id": r["id"],
+        "name": r["name"],
+        "type": r["type"],
+        "description": r.get("description") or "",
+        "created_at": r["created_at"].isoformat() if r.get("created_at") and hasattr(r["created_at"], "isoformat") else str(r.get("created_at") or ""),
+        "created_at_fmt": r["created_at"].strftime('%d/%m/%Y às %H:%M') if r.get("created_at") and hasattr(r["created_at"], "strftime") else "",
+        "lines_count": int(r.get("lines_count") or 0),
+        "visit_count": int(r.get("visit_count") or 0),
+        "has_kmz": has_kmz,
+        "kmz_filename": r.get("kmz_filename") or "",
+        "kmz_distance_km": dist_km,
+        "kmz_paths": paths_val,
+        "kmz_points": points_val,
+    }
+
+
 @app.route('/api/routes', methods=['GET', 'POST'], strict_slashes=False)
 @login_required
 def api_routes():
@@ -7727,31 +7853,56 @@ def api_routes():
             route_type = request.args.get('type', '').strip()
             conn = get_db()
             cur = conn.cursor()
-            
+            _ensure_routes_kmz_cols(cur)
+
+            order_sql = """
+                ORDER BY
+                    (CASE
+                        WHEN COALESCE(r.kmz_stored_path, '') <> ''
+                          OR jsonb_array_length(COALESCE(r.kmz_paths_json, '[]'::jsonb)) > 0
+                          OR jsonb_array_length(COALESCE(r.kmz_points_json, '[]'::jsonb)) > 0
+                        THEN 0 ELSE 1
+                    END) ASC,
+                    COALESCE(r.visit_count, 0) DESC,
+                    r.created_at DESC,
+                    r.id DESC
+            """
+
             if route_type and route_type in ['Empresarial', 'Residencial']:
                 cur.execute(
-                    "SELECT r.id, r.name, r.type, r.description, r.created_at, "
-                    "COUNT(l.id) AS lines_count "
-                    "FROM routes r LEFT JOIN route_lines l ON r.id = l.route_id "
-                    "WHERE r.type = %s GROUP BY r.id ORDER BY r.created_at DESC, r.id DESC;",
+                    f"""
+                    SELECT r.id, r.name, r.type, r.description, r.created_at,
+                           COALESCE(r.kmz_filename, '') AS kmz_filename,
+                           COALESCE(r.kmz_stored_path, '') AS kmz_stored_path,
+                           COALESCE(r.kmz_paths_json, '[]'::jsonb) AS kmz_paths_json,
+                           COALESCE(r.kmz_points_json, '[]'::jsonb) AS kmz_points_json,
+                           COALESCE(r.kmz_distance_km, 0) AS kmz_distance_km,
+                           COALESCE(r.visit_count, 0) AS visit_count,
+                           COUNT(l.id) AS lines_count
+                    FROM routes r LEFT JOIN route_lines l ON r.id = l.route_id
+                    WHERE r.type = %s GROUP BY r.id {order_sql};
+                    """,
                     (route_type,)
                 )
             else:
                 cur.execute(
-                    "SELECT r.id, r.name, r.type, r.description, r.created_at, "
-                    "COUNT(l.id) AS lines_count "
-                    "FROM routes r LEFT JOIN route_lines l ON r.id = l.route_id "
-                    "GROUP BY r.id ORDER BY r.created_at DESC, r.id DESC;"
+                    f"""
+                    SELECT r.id, r.name, r.type, r.description, r.created_at,
+                           COALESCE(r.kmz_filename, '') AS kmz_filename,
+                           COALESCE(r.kmz_stored_path, '') AS kmz_stored_path,
+                           COALESCE(r.kmz_paths_json, '[]'::jsonb) AS kmz_paths_json,
+                           COALESCE(r.kmz_points_json, '[]'::jsonb) AS kmz_points_json,
+                           COALESCE(r.kmz_distance_km, 0) AS kmz_distance_km,
+                           COALESCE(r.visit_count, 0) AS visit_count,
+                           COUNT(l.id) AS lines_count
+                    FROM routes r LEFT JOIN route_lines l ON r.id = l.route_id
+                    GROUP BY r.id {order_sql};
+                    """
                 )
-            routes = cur.fetchall()
+            rows = cur.fetchall()
             cur.close()
             conn.close()
-            for r in routes:
-                if r.get('created_at'):
-                    r['created_at_fmt'] = r['created_at'].strftime('%d/%m/%Y às %H:%M')
-                else:
-                    r['created_at_fmt'] = ''
-            return jsonify(routes)
+            return jsonify([_format_route_row(r) for r in rows])
         except Exception as e:
             print("Backend error log:", e)
         return jsonify({"error": "Erro interno ao processar a requisição."}), 500
@@ -7759,29 +7910,53 @@ def api_routes():
     elif request.method == 'POST':
         try:
             data = request.get_json(silent=True) or request.form
-            name = data.get('name', '').strip()
-            route_type = data.get('type', 'Empresarial').strip()
-            description = data.get('description', '').strip()
-            
+            name = (data.get('name') or '').strip()
+            route_type = (data.get('type') or 'Empresarial').strip()
+            description = (data.get('description') or '').strip()
+
             if not name:
                 return jsonify({"error": "Nome da rota é obrigatório."}), 400
-                
+
             if route_type not in ['Empresarial', 'Residencial']:
                 route_type = 'Empresarial'
 
+            kmz_file = request.files.get('kmz_file') or request.files.get('file')
+            kmz_data = None
+            if kmz_file and (kmz_file.filename or '').strip():
+                kmz_data = _save_route_kmz_upload(kmz_file)
+
             conn = get_db()
             cur = conn.cursor()
-            cur.execute(
-                "INSERT INTO routes (name, type, description) VALUES (%s, %s, %s) RETURNING id;",
-                (name, route_type, description)
-            )
+            _ensure_routes_kmz_cols(cur)
+            if kmz_data:
+                cur.execute(
+                    """
+                    INSERT INTO routes (
+                        name, type, description,
+                        kmz_filename, kmz_stored_path, kmz_paths_json, kmz_points_json, kmz_distance_km
+                    ) VALUES (%s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s) RETURNING id;
+                    """,
+                    (
+                        name, route_type, description,
+                        kmz_data["kmz_filename"], kmz_data["kmz_stored_path"],
+                        json.dumps(kmz_data["paths"]), json.dumps(kmz_data["points"]),
+                        kmz_data["distance_km"],
+                    )
+                )
+            else:
+                cur.execute(
+                    "INSERT INTO routes (name, type, description) VALUES (%s, %s, %s) RETURNING id;",
+                    (name, route_type, description)
+                )
             new_id = cur.fetchone()['id']
             conn.commit()
             cur.close()
             conn.close()
-            
+
             log_action(session['user_id'], session['username'], f"Cadastrou a rota: {name} ({route_type})")
             return jsonify({"success": True, "id": new_id}), 201
+        except ValueError as ve:
+            return jsonify({"error": str(ve)}), 400
         except Exception as e:
             print("Backend error log:", e)
         return jsonify({"error": "Erro interno ao processar a requisição."}), 500
@@ -7793,19 +7968,32 @@ def api_route_detail(route_id):
         try:
             conn = get_db()
             cur = conn.cursor()
-            cur.execute("SELECT id, name, type, description, created_at FROM routes WHERE id = %s;", (route_id,))
+            _ensure_routes_kmz_cols(cur)
+            cur.execute("UPDATE routes SET visit_count = COALESCE(visit_count, 0) + 1 WHERE id = %s;", (route_id,))
+            cur.execute("""
+                SELECT id, name, type, description, created_at,
+                       COALESCE(kmz_filename, '') AS kmz_filename,
+                       COALESCE(kmz_stored_path, '') AS kmz_stored_path,
+                       COALESCE(kmz_paths_json, '[]'::jsonb) AS kmz_paths_json,
+                       COALESCE(kmz_points_json, '[]'::jsonb) AS kmz_points_json,
+                       COALESCE(kmz_distance_km, 0) AS kmz_distance_km,
+                       COALESCE(visit_count, 0) AS visit_count
+                FROM routes WHERE id = %s;
+            """, (route_id,))
             route = cur.fetchone()
             if not route:
+                conn.rollback()
                 cur.close()
                 conn.close()
                 return jsonify({"error": "Rota não encontrada."}), 404
-                
+
             cur.execute("SELECT id, route_id, stretch_name, pop_box, cable_type, notes, address, event_type, measurement, created_at FROM route_lines WHERE route_id = %s ORDER BY id ASC;", (route_id,))
             lines = cur.fetchall()
+            conn.commit()
             cur.close()
             conn.close()
-            
-            return jsonify({"route": route, "lines": lines})
+
+            return jsonify({"route": _format_route_row(route), "lines": lines})
         except Exception as e:
             print("Backend error log:", e)
         return jsonify({"error": "Erro interno ao processar a requisição."}), 500
@@ -7818,7 +8006,7 @@ def api_route_detail(route_id):
             conn.commit()
             cur.close()
             conn.close()
-            
+
             log_action(session['user_id'], session['username'], f"Excluiu a rota ID: {route_id}")
             return jsonify({"success": True})
         except Exception as e:
@@ -7828,31 +8016,173 @@ def api_route_detail(route_id):
     else: # POST or PUT
         try:
             data = request.get_json(silent=True) or request.form
-            name = data.get('name', '').strip()
-            route_type = data.get('type', 'Empresarial').strip()
-            description = data.get('description', '').strip()
-            
+            name = (data.get('name') or '').strip()
+            route_type = (data.get('type') or 'Empresarial').strip()
+            description = (data.get('description') or '').strip()
+
             if not name:
                 return jsonify({"error": "Nome da rota é obrigatório."}), 400
 
             if route_type not in ['Empresarial', 'Residencial']:
                 route_type = 'Empresarial'
 
+            kmz_file = request.files.get('kmz_file') or request.files.get('file')
+            kmz_data = None
+            if kmz_file and (kmz_file.filename or '').strip():
+                kmz_data = _save_route_kmz_upload(kmz_file)
+
             conn = get_db()
             cur = conn.cursor()
+            _ensure_routes_kmz_cols(cur)
+            if kmz_data:
+                cur.execute(
+                    """
+                    UPDATE routes
+                    SET name = %s, type = %s, description = %s,
+                        kmz_filename = %s, kmz_stored_path = %s,
+                        kmz_paths_json = %s::jsonb, kmz_points_json = %s::jsonb,
+                        kmz_distance_km = %s
+                    WHERE id = %s;
+                    """,
+                    (
+                        name, route_type, description,
+                        kmz_data["kmz_filename"], kmz_data["kmz_stored_path"],
+                        json.dumps(kmz_data["paths"]), json.dumps(kmz_data["points"]),
+                        kmz_data["distance_km"], route_id,
+                    )
+                )
+            else:
+                cur.execute(
+                    "UPDATE routes SET name = %s, type = %s, description = %s WHERE id = %s;",
+                    (name, route_type, description, route_id)
+                )
+            conn.commit()
+            cur.close()
+            conn.close()
+
+            log_action(session['user_id'], session['username'], f"Atualizou a rota: {name} (ID: {route_id})")
+            return jsonify({"success": True}), 200
+        except ValueError as ve:
+            return jsonify({"error": str(ve)}), 400
+        except Exception as e:
+            print("Backend error log:", e)
+        return jsonify({"error": "Erro interno ao processar a requisição."}), 500
+
+
+@app.route('/api/routes/<int:route_id>/kmz', methods=['GET', 'POST', 'DELETE'], strict_slashes=False)
+@login_required
+def api_route_kmz(route_id):
+    if request.method == 'GET':
+        conn = None
+        try:
+            conn = get_db()
+            cur = conn.cursor()
+            _ensure_routes_kmz_cols(cur)
+            cur.execute("SELECT kmz_filename, kmz_stored_path FROM routes WHERE id = %s;", (route_id,))
+            row = cur.fetchone()
+            cur.close()
+            conn.close()
+            if not row or not row.get('kmz_stored_path'):
+                return jsonify({"error": "Arquivo KMZ não encontrado para esta rota."}), 404
+            rel = row['kmz_stored_path']
+            abs_file = os.path.abspath(os.path.join(UPLOAD_FOLDER, rel))
+            if not abs_file.startswith(os.path.abspath(UPLOAD_FOLDER)) or not os.path.isfile(abs_file):
+                return jsonify({"error": "Arquivo KMZ físico não encontrado no servidor."}), 404
+            download_name = row.get('kmz_filename') or os.path.basename(abs_file)
+            return send_from_directory(os.path.dirname(abs_file), os.path.basename(abs_file), as_attachment=True, download_name=download_name)
+        except Exception as e:
+            if conn:
+                try: conn.close()
+                except Exception: pass
+            print("Error downloading route KMZ:", e)
+            return jsonify({"error": "Erro ao baixar arquivo KMZ da rota."}), 500
+
+    elif request.method == 'DELETE':
+        try:
+            conn = get_db()
+            cur = conn.cursor()
+            _ensure_routes_kmz_cols(cur)
             cur.execute(
-                "UPDATE routes SET name = %s, type = %s, description = %s WHERE id = %s;",
-                (name, route_type, description, route_id)
+                """
+                UPDATE routes
+                SET kmz_filename = '', kmz_stored_path = '',
+                    kmz_paths_json = '[]'::jsonb, kmz_points_json = '[]'::jsonb,
+                    kmz_distance_km = 0
+                WHERE id = %s;
+                """,
+                (route_id,)
             )
             conn.commit()
             cur.close()
             conn.close()
-            
-            log_action(session['user_id'], session['username'], f"Atualizou a rota: {name} (ID: {route_id})")
+            log_action(session['user_id'], session['username'], f"Removeu o KMZ da rota ID: {route_id}")
             return jsonify({"success": True}), 200
         except Exception as e:
-            print("Backend error log:", e)
-        return jsonify({"error": "Erro interno ao processar a requisição."}), 500
+            print("Error deleting route KMZ:", e)
+            return jsonify({"error": "Erro ao remover KMZ da rota."}), 500
+
+    else:  # POST
+        kmz_file = request.files.get('kmz_file') or request.files.get('file')
+        if not kmz_file or not (kmz_file.filename or '').strip():
+            return jsonify({"error": "Selecione um arquivo .kmz, .kml ou .csv válido."}), 400
+        try:
+            kmz_data = _save_route_kmz_upload(kmz_file)
+            conn = get_db()
+            cur = conn.cursor()
+            _ensure_routes_kmz_cols(cur)
+            cur.execute(
+                """
+                UPDATE routes
+                SET kmz_filename = %s, kmz_stored_path = %s,
+                    kmz_paths_json = %s::jsonb, kmz_points_json = %s::jsonb,
+                    kmz_distance_km = %s
+                WHERE id = %s
+                RETURNING id, name, type, description, created_at,
+                          kmz_filename, kmz_stored_path, kmz_paths_json, kmz_points_json,
+                          kmz_distance_km, COALESCE(visit_count, 0) AS visit_count;
+                """,
+                (
+                    kmz_data["kmz_filename"], kmz_data["kmz_stored_path"],
+                    json.dumps(kmz_data["paths"]), json.dumps(kmz_data["points"]),
+                    kmz_data["distance_km"], route_id,
+                )
+            )
+            updated = cur.fetchone()
+            conn.commit()
+            cur.close()
+            conn.close()
+            if not updated:
+                return jsonify({"error": "Rota não encontrada."}), 404
+            log_action(session['user_id'], session['username'], f"Enviou KMZ ({kmz_data['kmz_filename']}) para a rota ID: {route_id}")
+            return jsonify({"success": True, "route": _format_route_row(updated)}), 200
+        except ValueError as ve:
+            return jsonify({"error": str(ve)}), 400
+        except Exception as e:
+            print("Error uploading route KMZ:", e)
+            return jsonify({"error": "Erro ao salvar arquivo KMZ da rota."}), 500
+
+
+@app.route('/api/routes/<int:route_id>/visit', methods=['POST'], strict_slashes=False)
+@login_required
+def api_route_visit(route_id):
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        _ensure_routes_kmz_cols(cur)
+        cur.execute(
+            "UPDATE routes SET visit_count = COALESCE(visit_count, 0) + 1 WHERE id = %s RETURNING visit_count;",
+            (route_id,)
+        )
+        row = cur.fetchone()
+        conn.commit()
+        cur.close()
+        conn.close()
+        if not row:
+            return jsonify({"error": "Rota não encontrada."}), 404
+        return jsonify({"success": True, "visit_count": int(row["visit_count"] or 0)}), 200
+    except Exception as e:
+        print("Error incrementing route visit:", e)
+        return jsonify({"error": "Erro ao registrar visualização."}), 500
 
 # --- ROUTE LINES API ---
 @app.route('/api/routes/<int:route_id>/lines', methods=['POST'], strict_slashes=False)

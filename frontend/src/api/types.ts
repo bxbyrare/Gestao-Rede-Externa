@@ -243,6 +243,12 @@ export interface Project {
   created_at: string;
 }
 
+export interface RouteKmzPoint {
+  lat: number;
+  lng: number;
+  name?: string;
+}
+
 export interface RouteItem {
   id: number;
   name: string;
@@ -251,6 +257,12 @@ export interface RouteItem {
   created_at: string;
   created_at_fmt: string;
   lines_count: number;
+  visit_count?: number;
+  has_kmz?: boolean;
+  kmz_filename?: string;
+  kmz_distance_km?: number;
+  kmz_paths?: [number, number][][];
+  kmz_points?: RouteKmzPoint[];
 }
 
 export interface RouteLine {
