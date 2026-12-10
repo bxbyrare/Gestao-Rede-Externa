@@ -1372,6 +1372,7 @@ def enforce_security_policies():
         is_public_form = (
             (req_p_clean.startswith(('/f/', '/form/', '/forms/', '/formulario/', '/formularios/', '/responder/', '/api/public/forms/')) and req_p_clean.endswith('/submit'))
             or req_p_clean.startswith('/api/public/')
+            or req_p_clean == '/api/sgo/auto-ingest'
         )
         if not is_public_form and not request.path.startswith('/static/'):
             origin = request.headers.get('Origin')
@@ -20906,11 +20907,16 @@ def _parse_sgo_matrix_to_tickets(matrix):
 
 def _parse_sgo_uploaded_file_stream(file_storage):
     """
-    Lê e processa planilha SGO (.xlsx, .xlsm, .xls, HTML/XML disfarçado de .xls, ou .csv/.tsv)
+    Lê e processa planilha SGO (.xlsx, .xlsm, .xls, HTML/XML disfarçado de .xls, .html ou .csv/.tsv)
     via streaming e detecção por magic bytes para suportar bases grandes (ex: RJ) sem estourar memória.
     """
     filename = (getattr(file_storage, "filename", "") or "").lower()
     raw = file_storage.read()
+    return _parse_sgo_raw_bytes(raw, filename)
+
+
+def _parse_sgo_raw_bytes(raw, filename=""):
+    filename = (filename or "").lower()
     if not raw:
         raise ValueError("O arquivo SGO enviado está vazio.")
 
@@ -21164,29 +21170,12 @@ def api_sgo_dashboard():
         return jsonify({"error": "Falha ao carregar painel SGO."}), 500
 
 
-@app.route('/api/sgo/manual-upload', methods=['POST'])
-@login_required
-def api_sgo_manual_upload():
-    sgo_file = request.files.get('sgo_file') or request.files.get('file')
-    if not sgo_file or not (sgo_file.filename or '').strip():
-        return jsonify({"error": "Selecione uma planilha SGO (.xlsx, .xlsm, .xls ou .csv) para carregar."}), 400
-
+def _ingest_sgo_parsed_batch(parsed_tickets, uploader, now_brt):
+    """Persiste lote SGO no PostgreSQL (arquivamento de sanadas, upsert preservando notas/status/endereço e meta)."""
     conn = None
     cur = None
     locked = False
-    now_brt = _grafana_now_brt()
     try:
-        parsed_tickets, raw_rows = _parse_sgo_uploaded_file_stream(sgo_file)
-        if raw_rows == 0:
-            return jsonify({"error": "A planilha SGO enviada está vazia ou não possui linhas de dados reconhecidas."}), 400
-        if not parsed_tickets:
-            return jsonify({
-                "error": (
-                    "Nenhum incidente correspondeu à tabela de equivalência de Cidades/CF e às regras das colunas L (Coaxial / Rede Óptica / MDU) e N (GPON / HFC). "
-                    "Verifique se as colunas A (Incidente), B (Cidade), D (Início), L (Rede) e N (Topologia) estão nas posições corretas."
-                )
-            }), 400
-
         conn = get_db()
         cur = conn.cursor()
         _ensure_sgo_tables_ready(cur)
@@ -21195,7 +21184,7 @@ def api_sgo_manual_upload():
         lock_row = cur.fetchone()
         locked = bool(lock_row and lock_row.get("locked"))
         if not locked:
-            return jsonify({"error": "Atualização da base SGO já está em andamento. Aguarde alguns segundos e tente novamente."}), 409
+            return {"error": "Atualização da base SGO já está em andamento. Aguarde alguns segundos e tente novamente."}, 409
 
         cur.execute("SELECT ticket_key, first_seen_at FROM sgo_tickets;")
         existing_rows = cur.fetchall()
@@ -21291,13 +21280,6 @@ def api_sgo_manual_upload():
         hfc_cnt = sum(1 for v in parsed_tickets.values() if v["queue_type"] == "HFC")
         new_active = len(new_keys) if had_existing else 0
 
-        uploader = _sgo_clean_str(
-            session.get('user_name')
-            or session.get('username')
-            or 'Operador',
-            150,
-        ) or 'Operador'
-
         cur.execute("""
             INSERT INTO sgo_sync_meta (
                 id, last_sync_at, last_sync_status, last_sync_error,
@@ -21318,8 +21300,7 @@ def api_sgo_manual_upload():
         """, (now_brt, fo_cnt, mdu_cnt, gpon_cnt, hfc_cnt, new_active, cleared_now, uploader))
         conn.commit()
 
-        log_action(session.get('user_id'), session.get('username'), f"Base SGO atualizada manualmente ({len(parsed_tickets)} incidentes ativos)")
-        return jsonify({
+        return {
             "success": True,
             "total_loaded": len(parsed_tickets),
             "fo_loaded": fo_cnt,
@@ -21331,24 +21312,12 @@ def api_sgo_manual_upload():
             "updated_hm": now_brt.strftime("%H:%M"),
             "updated_at": now_brt.strftime("%d/%m/%Y às %H:%M"),
             "updated_by": uploader,
-        })
-    except ValueError as ve:
+        }, 200
+    except Exception:
         if conn:
             try: conn.rollback()
             except Exception: pass
-        return jsonify({"error": str(ve)}), 400
-    except MemoryError:
-        if conn:
-            try: conn.rollback()
-            except Exception: pass
-        return jsonify({"error": "Arquivo muito grande para processamento em memória. Tente exportar em .csv ou dividir a base."}), 413
-    except Exception as e:
-        if conn:
-            try: conn.rollback()
-            except Exception: pass
-        print("[SGO MANUAL UPLOAD ERROR]", e)
-        traceback.print_exc()
-        return jsonify({"error": f"Falha ao processar a planilha SGO enviada ({type(e).__name__})."}), 500
+        raise
     finally:
         if cur and locked:
             try:
@@ -21360,6 +21329,104 @@ def api_sgo_manual_upload():
                 cur.close()
             except Exception:
                 pass
+
+
+@app.route('/api/sgo/manual-upload', methods=['POST'])
+@login_required
+def api_sgo_manual_upload():
+    sgo_file = request.files.get('sgo_file') or request.files.get('file')
+    if not sgo_file or not (sgo_file.filename or '').strip():
+        return jsonify({"error": "Selecione uma planilha SGO (.xlsx, .xlsm, .xls, .csv ou .html) para carregar."}), 400
+
+    now_brt = _grafana_now_brt()
+    try:
+        parsed_tickets, raw_rows = _parse_sgo_uploaded_file_stream(sgo_file)
+        if raw_rows == 0:
+            return jsonify({"error": "A planilha SGO enviada está vazia ou não possui linhas de dados reconhecidas."}), 400
+        if not parsed_tickets:
+            return jsonify({
+                "error": (
+                    "Nenhum incidente correspondeu à tabela de equivalência de Cidades/CF e às regras das colunas L (Coaxial / Rede Óptica / MDU) e N (GPON / HFC). "
+                    "Verifique se as colunas A (Incidente), B (Cidade), D (Início), L (Rede) e N (Topologia) estão nas posições corretas."
+                )
+            }), 400
+
+        uploader = _sgo_clean_str(
+            session.get('user_name')
+            or session.get('username')
+            or 'Operador',
+            150,
+        ) or 'Operador'
+
+        payload, status_code = _ingest_sgo_parsed_batch(parsed_tickets, uploader, now_brt)
+        if status_code == 200:
+            log_action(session.get('user_id'), session.get('username'), f"Base SGO atualizada manualmente ({len(parsed_tickets)} incidentes ativos)")
+        return jsonify(payload), status_code
+    except ValueError as ve:
+        return jsonify({"error": str(ve)}), 400
+    except MemoryError:
+        return jsonify({"error": "Arquivo muito grande para processamento em memória. Tente exportar em .csv ou dividir a base."}), 413
+    except Exception as e:
+        print("[SGO MANUAL UPLOAD ERROR]", e)
+        traceback.print_exc()
+        return jsonify({"error": f"Falha ao processar a planilha SGO enviada ({type(e).__name__})."}), 500
+
+
+@app.route('/api/sgo/auto-ingest', methods=['POST'], strict_slashes=False)
+def api_sgo_auto_ingest():
+    """
+    Endpoint automático para integração sem interferência humana (Power Automate / Task Scheduler / RPA).
+    Autenticado via header `X-SGO-Sync-Token` (ou `Authorization: Bearer <token>`) igual à env `SGO_SYNC_TOKEN`.
+    Aceita arquivo multipart (`sgo_file`/`file`), JSON (`html`/`csv`) ou corpo bruto HTML/CSV.
+    """
+    import hmac as _hmac
+    expected_token = (os.environ.get('SGO_SYNC_TOKEN') or '').strip()
+    if not expected_token:
+        return jsonify({"error": "SGO_SYNC_TOKEN não configurado no servidor."}), 503
+
+    provided_token = (request.headers.get('X-SGO-Sync-Token') or '').strip()
+    if not provided_token:
+        auth_hdr = (request.headers.get('Authorization') or '').strip()
+        if auth_hdr.lower().startswith('bearer '):
+            provided_token = auth_hdr[7:].strip()
+
+    if not provided_token or not _hmac.compare_digest(provided_token, expected_token):
+        return jsonify({"error": "Token de sincronização SGO inválido ou ausente."}), 401
+
+    now_brt = _grafana_now_brt()
+    try:
+        sgo_file = request.files.get('sgo_file') or request.files.get('file')
+        if sgo_file and (sgo_file.filename or '').strip():
+            parsed_tickets, raw_rows = _parse_sgo_uploaded_file_stream(sgo_file)
+        elif request.is_json:
+            body = request.get_json(silent=True) or {}
+            text_payload = body.get('html') or body.get('csv') or body.get('data') or ''
+            if not isinstance(text_payload, str) or not text_payload.strip():
+                return jsonify({"error": "Payload JSON sem conteúdo 'html' ou 'csv'."}), 400
+            fname = 'auto.html' if body.get('html') else 'auto.csv'
+            parsed_tickets, raw_rows = _parse_sgo_raw_bytes(text_payload.encode('utf-8'), fname)
+        else:
+            raw_body = request.get_data() or b''
+            if not raw_body.strip():
+                return jsonify({"error": "Nenhum arquivo ou conteúdo HTML/CSV enviado."}), 400
+            ctype = (request.content_type or '').lower()
+            fname = 'auto.html' if 'html' in ctype else 'auto.csv'
+            parsed_tickets, raw_rows = _parse_sgo_raw_bytes(raw_body, fname)
+
+        if raw_rows == 0 or not parsed_tickets:
+            return jsonify({"error": "Nenhum incidente SGO válido encontrado no conteúdo enviado."}), 400
+
+        uploader = _sgo_clean_str(request.headers.get('X-SGO-Source') or 'Automação SGO', 150) or 'Automação SGO'
+        payload, status_code = _ingest_sgo_parsed_batch(parsed_tickets, uploader, now_brt)
+        return jsonify(payload), status_code
+    except ValueError as ve:
+        return jsonify({"error": str(ve)}), 400
+    except MemoryError:
+        return jsonify({"error": "Arquivo muito grande para processamento em memória."}), 413
+    except Exception as e:
+        print("[SGO AUTO INGEST ERROR]", e)
+        traceback.print_exc()
+        return jsonify({"error": f"Falha na ingestão automática SGO ({type(e).__name__})."}), 500
 
 
 @app.route('/api/sgo/tickets', methods=['GET'])

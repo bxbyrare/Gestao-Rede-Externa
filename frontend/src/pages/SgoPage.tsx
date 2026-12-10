@@ -3261,7 +3261,7 @@ export default function SgoPage() {
                 </label>
                 <input
                   type="file"
-                  accept=".xlsx,.xlsm,.xls,.csv"
+                  accept=".xlsx,.xlsm,.xls,.csv,.html,.htm"
                   onChange={(e) => setManualSgoFile(e.target.files?.[0] || null)}
                   className="w-full text-xs text-slate-300 file:mr-3 file:py-2 file:px-4 file:rounded-xl file:border-0 file:text-xs file:font-bold file:bg-[#e20613] file:text-white hover:file:bg-[#c80510] cursor-pointer"
                 />
