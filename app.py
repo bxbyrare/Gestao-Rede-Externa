@@ -2416,6 +2416,7 @@ def init_db():
             ("kmz_paths_json", "JSONB DEFAULT '[]'::jsonb"),
             ("kmz_points_json", "JSONB DEFAULT '[]'::jsonb"),
             ("kmz_distance_km", "NUMERIC(10, 3) DEFAULT 0"),
+            ("kmz_files_json", "JSONB DEFAULT '[]'::jsonb"),
             ("visit_count", "INTEGER DEFAULT 0"),
         ]:
             try:
@@ -7753,6 +7754,7 @@ def _ensure_routes_kmz_cols(cur):
         "kmz_paths_json": "JSONB DEFAULT '[]'::jsonb",
         "kmz_points_json": "JSONB DEFAULT '[]'::jsonb",
         "kmz_distance_km": "NUMERIC(10, 3) DEFAULT 0",
+        "kmz_files_json": "JSONB DEFAULT '[]'::jsonb",
         "visit_count": "INTEGER DEFAULT 0",
     }
     try:
@@ -7773,19 +7775,135 @@ def _ensure_routes_kmz_cols(cur):
         _ROUTES_KMZ_COLS_READY = True
 
 
+def _kml_color_to_hex(kml_color):
+    """Converte cor KML (aabbggrr) para hex CSS (#rrggbb)."""
+    s = re.sub(r"[^0-9a-fA-F]", "", str(kml_color or "").strip())
+    if len(s) == 8:
+        # aabbggrr -> rrggbb
+        bb, gg, rr = s[2:4], s[4:6], s[6:8]
+        return f"#{rr}{gg}{bb}".upper()
+    if len(s) == 6:
+        bb, gg, rr = s[0:2], s[2:4], s[4:6]
+        return f"#{rr}{gg}{bb}".upper()
+    return None
+
+
+def _extract_kml_colored_paths(raw_bytes, filename=""):
+    """Extrai polilinhas preservando a cor de cada traçado definida no KML (<LineStyle><color>)."""
+    import zipfile
+    import xml.etree.ElementTree as ET
+
+    fname_lower = (filename or "").lower().strip()
+    if fname_lower.endswith(".csv") and raw_bytes[:4] != b"PK\x03\x04":
+        return []
+
+    kml_docs = []
+    if raw_bytes[:4] == b"PK\x03\x04" or fname_lower.endswith(".kmz"):
+        try:
+            with zipfile.ZipFile(io.BytesIO(raw_bytes)) as zf:
+                for info in zf.infolist():
+                    if not info.is_dir() and info.filename.lower().endswith(".kml"):
+                        kml_docs.append(zf.read(info.filename))
+        except Exception:
+            pass
+    else:
+        kml_docs.append(raw_bytes)
+
+    if not kml_docs:
+        return []
+
+    def _ltag(t):
+        return t.split("}", 1)[-1].lower() if "}" in t else t.split(":", 1)[-1].lower()
+
+    colored_paths = []
+    for kml_raw in kml_docs:
+        xml_text = None
+        for enc in ("utf-8-sig", "utf-8", "latin-1"):
+            try:
+                xml_text = kml_raw.decode(enc)
+                break
+            except UnicodeDecodeError:
+                continue
+        if xml_text is None:
+            xml_text = kml_raw.decode("utf-8", errors="ignore")
+        xml_clean = re.sub(r"<\?xml[^>]*\?>", "", xml_text, count=1).strip()
+        try:
+            root = ET.fromstring(xml_clean)
+        except Exception:
+            continue
+
+        style_colors = {}
+        style_maps = {}
+        for elem in root.iter():
+            lt = _ltag(elem.tag)
+            if lt == "style" and elem.attrib.get("id"):
+                sid = "#" + elem.attrib["id"].lstrip("#")
+                for ch in elem.iter():
+                    if _ltag(ch.tag) == "linestyle":
+                        for cnode in ch:
+                            if _ltag(cnode.tag) == "color" and cnode.text:
+                                hx = _kml_color_to_hex(cnode.text)
+                                if hx:
+                                    style_colors[sid] = hx
+            elif lt == "stylemap" and elem.attrib.get("id"):
+                smid = "#" + elem.attrib["id"].lstrip("#")
+                for pair in elem.iter():
+                    if _ltag(pair.tag) == "pair":
+                        key_txt = ""
+                        url_txt = ""
+                        for ch in pair:
+                            if _ltag(ch.tag) == "key" and ch.text:
+                                key_txt = ch.text.strip().lower()
+                            elif _ltag(ch.tag) == "styleurl" and ch.text:
+                                url_txt = "#" + ch.text.strip().lstrip("#")
+                        if url_txt and (key_txt == "normal" or smid not in style_maps):
+                            style_maps[smid] = url_txt
+
+        for elem in root.iter():
+            if _ltag(elem.tag) != "placemark":
+                continue
+            pm_color = None
+            for ch in elem:
+                ct = _ltag(ch.tag)
+                if ct == "styleurl" and ch.text:
+                    ref = "#" + ch.text.strip().lstrip("#")
+                    resolved_ref = style_maps.get(ref, ref)
+                    pm_color = style_colors.get(resolved_ref) or style_colors.get(ref)
+                elif ct == "style":
+                    for sub in ch.iter():
+                        if _ltag(sub.tag) == "linestyle":
+                            for cnode in sub:
+                                if _ltag(cnode.tag) == "color" and cnode.text:
+                                    pm_color = _kml_color_to_hex(cnode.text) or pm_color
+            for ch in elem.iter():
+                if _ltag(ch.tag) in ("linestring", "linearring"):
+                    for cnode in ch.iter():
+                        if _ltag(cnode.tag) == "coordinates" and cnode.text:
+                            pts = _parse_kml_coord_block(cnode.text)
+                            if len(pts) >= 2:
+                                colored_paths.append({"coords": pts, "color": pm_color or "#EE2C24"})
+    return colored_paths
+
+
 def _downsample_route_paths(paths, max_paths=80, max_pts_per_path=400):
-    """Limita densidade de vértices para preview rápido no card sem perder o traçado da rota."""
+    """Limita densidade de vértices para preview rápido no card mantendo a cor de cada traçado."""
     out = []
-    for poly in (paths or [])[:max_paths]:
+    for item in (paths or [])[:max_paths]:
+        if isinstance(item, dict):
+            poly = item.get("coords") or []
+            color = item.get("color") or "#EE2C24"
+        else:
+            poly = item
+            color = "#EE2C24"
         if not isinstance(poly, list) or len(poly) < 2:
             continue
         if len(poly) <= max_pts_per_path:
-            out.append(poly)
+            sampled = poly
         else:
             step = (len(poly) - 1) / float(max_pts_per_path - 1)
             sampled = [poly[int(round(i * step))] for i in range(max_pts_per_path - 1)]
             sampled.append(poly[-1])
-            out.append(sampled)
+        out.append({"coords": sampled, "color": color})
     return out
 
 
@@ -7810,6 +7928,14 @@ def _save_route_kmz_upload(kmz_file):
         print("[ROUTE KMZ PARSE WARN]", parse_err)
         parsed = {"paths": [], "points": [], "distance_km": 0.0}
 
+    colored_paths = []
+    try:
+        colored_paths = _extract_kml_colored_paths(raw_bytes, fname)
+    except Exception:
+        colored_paths = []
+
+    final_paths = colored_paths if colored_paths else (parsed.get("paths") or [])
+
     kmz_dir = os.path.join(UPLOAD_FOLDER, "route_kmz")
     os.makedirs(kmz_dir, exist_ok=True)
     safe_base = secure_filename(fname) or "rota.kmz"
@@ -7819,32 +7945,29 @@ def _save_route_kmz_upload(kmz_file):
         f.write(raw_bytes)
     rel_path = os.path.join("route_kmz", unique_name)
     return {
+        "id": _uuid.uuid4().hex[:12],
         "kmz_filename": fname[:255],
         "kmz_stored_path": rel_path,
-        "paths": _downsample_route_paths(parsed.get("paths") or []),
+        "paths": _downsample_route_paths(final_paths),
         "points": (parsed.get("points") or [])[:300],
         "distance_km": float(parsed.get("distance_km") or 0.0),
+        "uploaded_at": _grafana_now_brt().strftime("%d/%m/%Y %H:%M"),
     }
 
 
-def _format_route_row(r):
-    paths_val = r.get("kmz_paths_json")
-    if isinstance(paths_val, str):
+def _parse_json_list_safe(val):
+    if isinstance(val, str):
         try:
-            paths_val = json.loads(paths_val)
+            val = json.loads(val)
         except Exception:
-            paths_val = []
-    if not isinstance(paths_val, list):
-        paths_val = []
+            val = []
+    return val if isinstance(val, list) else []
 
-    points_val = r.get("kmz_points_json")
-    if isinstance(points_val, str):
-        try:
-            points_val = json.loads(points_val)
-        except Exception:
-            points_val = []
-    if not isinstance(points_val, list):
-        points_val = []
+
+def _format_route_row(r):
+    paths_val = _parse_json_list_safe(r.get("kmz_paths_json"))
+    points_val = _parse_json_list_safe(r.get("kmz_points_json"))
+    files_val = _parse_json_list_safe(r.get("kmz_files_json"))
 
     try:
         dist_km = round(float(r.get("kmz_distance_km") or 0), 3)
@@ -7852,7 +7975,34 @@ def _format_route_row(r):
         dist_km = 0.0
 
     kmz_stored = r.get("kmz_stored_path") or ""
-    has_kmz = bool(kmz_stored or paths_val or points_val)
+
+    # Retrocompatibilidade: se havia KMZ legado fora de kmz_files_json, converte em item 0
+    if not files_val and (kmz_stored or paths_val or points_val):
+        files_val = [{
+            "id": "legacy",
+            "kmz_filename": r.get("kmz_filename") or "Arquivo KMZ",
+            "kmz_stored_path": kmz_stored,
+            "kmz_paths": paths_val,
+            "kmz_points": points_val,
+            "kmz_distance_km": dist_km,
+            "uploaded_at": "",
+        }]
+
+    sanitized_files = []
+    for fitem in files_val:
+        if not isinstance(fitem, dict):
+            continue
+        sanitized_files.append({
+            "id": str(fitem.get("id") or ""),
+            "kmz_filename": fitem.get("kmz_filename") or "Arquivo KMZ",
+            "kmz_distance_km": round(float(fitem.get("kmz_distance_km") or 0), 3),
+            "kmz_paths": fitem.get("kmz_paths") if isinstance(fitem.get("kmz_paths"), list) else [],
+            "kmz_points": fitem.get("kmz_points") if isinstance(fitem.get("kmz_points"), list) else [],
+            "uploaded_at": fitem.get("uploaded_at") or "",
+        })
+
+    first_kmz = sanitized_files[0] if sanitized_files else None
+    has_kmz = len(sanitized_files) > 0
 
     return {
         "id": r["id"],
@@ -7864,10 +8014,12 @@ def _format_route_row(r):
         "lines_count": int(r.get("lines_count") or 0),
         "visit_count": int(r.get("visit_count") or 0),
         "has_kmz": has_kmz,
-        "kmz_filename": r.get("kmz_filename") or "",
-        "kmz_distance_km": dist_km,
-        "kmz_paths": paths_val,
-        "kmz_points": points_val,
+        "kmz_count": len(sanitized_files),
+        "kmz_files": sanitized_files,
+        "kmz_filename": (first_kmz["kmz_filename"] if first_kmz else (r.get("kmz_filename") or "")),
+        "kmz_distance_km": (first_kmz["kmz_distance_km"] if first_kmz else dist_km),
+        "kmz_paths": (first_kmz["kmz_paths"] if first_kmz else paths_val),
+        "kmz_points": (first_kmz["kmz_points"] if first_kmz else points_val),
     }
 
 
@@ -7903,6 +8055,7 @@ def api_routes():
                            COALESCE(r.kmz_paths_json, '[]'::jsonb) AS kmz_paths_json,
                            COALESCE(r.kmz_points_json, '[]'::jsonb) AS kmz_points_json,
                            COALESCE(r.kmz_distance_km, 0) AS kmz_distance_km,
+                           COALESCE(r.kmz_files_json, '[]'::jsonb) AS kmz_files_json,
                            COALESCE(r.visit_count, 0) AS visit_count,
                            COUNT(l.id) AS lines_count
                     FROM routes r LEFT JOIN route_lines l ON r.id = l.route_id
@@ -7919,6 +8072,7 @@ def api_routes():
                            COALESCE(r.kmz_paths_json, '[]'::jsonb) AS kmz_paths_json,
                            COALESCE(r.kmz_points_json, '[]'::jsonb) AS kmz_points_json,
                            COALESCE(r.kmz_distance_km, 0) AS kmz_distance_km,
+                           COALESCE(r.kmz_files_json, '[]'::jsonb) AS kmz_files_json,
                            COALESCE(r.visit_count, 0) AS visit_count,
                            COUNT(l.id) AS lines_count
                     FROM routes r LEFT JOIN route_lines l ON r.id = l.route_id
@@ -7959,14 +8113,23 @@ def api_routes():
                     """
                     INSERT INTO routes (
                         name, type, description,
-                        kmz_filename, kmz_stored_path, kmz_paths_json, kmz_points_json, kmz_distance_km
-                    ) VALUES (%s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s) RETURNING id;
+                        kmz_filename, kmz_stored_path, kmz_paths_json, kmz_points_json, kmz_distance_km, kmz_files_json
+                    ) VALUES (%s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s, %s::jsonb) RETURNING id;
                     """,
                     (
                         name, route_type, description,
                         kmz_data["kmz_filename"], kmz_data["kmz_stored_path"],
                         json.dumps(kmz_data["paths"]), json.dumps(kmz_data["points"]),
                         kmz_data["distance_km"],
+                        json.dumps([{
+                            "id": kmz_data["id"],
+                            "kmz_filename": kmz_data["kmz_filename"],
+                            "kmz_stored_path": kmz_data["kmz_stored_path"],
+                            "kmz_paths": kmz_data["paths"],
+                            "kmz_points": kmz_data["points"],
+                            "kmz_distance_km": kmz_data["distance_km"],
+                            "uploaded_at": kmz_data["uploaded_at"],
+                        }]),
                     )
                 )
             else:
@@ -8003,6 +8166,7 @@ def api_route_detail(route_id):
                        COALESCE(kmz_paths_json, '[]'::jsonb) AS kmz_paths_json,
                        COALESCE(kmz_points_json, '[]'::jsonb) AS kmz_points_json,
                        COALESCE(kmz_distance_km, 0) AS kmz_distance_km,
+                       COALESCE(kmz_files_json, '[]'::jsonb) AS kmz_files_json,
                        COALESCE(visit_count, 0) AS visit_count
                 FROM routes WHERE id = %s;
             """, (route_id,))
@@ -8101,21 +8265,39 @@ def api_route_kmz(route_id):
     if request.method == 'GET':
         conn = None
         try:
+            kmz_id = (request.args.get('kmz_id') or '').strip()
             conn = get_db()
             cur = conn.cursor()
             _ensure_routes_kmz_cols(cur)
-            cur.execute("SELECT kmz_filename, kmz_stored_path FROM routes WHERE id = %s;", (route_id,))
+            cur.execute("SELECT kmz_filename, kmz_stored_path, COALESCE(kmz_files_json, '[]'::jsonb) AS kmz_files_json FROM routes WHERE id = %s;", (route_id,))
             row = cur.fetchone()
             cur.close()
             conn.close()
-            if not row or not row.get('kmz_stored_path'):
+            if not row:
+                return jsonify({"error": "Rota não encontrada."}), 404
+
+            rel = ''
+            download_name = ''
+            files_list = _parse_json_list_safe(row.get('kmz_files_json'))
+            if kmz_id and files_list:
+                for fitem in files_list:
+                    if isinstance(fitem, dict) and str(fitem.get('id') or '') == kmz_id:
+                        rel = fitem.get('kmz_stored_path') or ''
+                        download_name = fitem.get('kmz_filename') or ''
+                        break
+            if not rel and files_list and isinstance(files_list[0], dict):
+                rel = files_list[0].get('kmz_stored_path') or ''
+                download_name = files_list[0].get('kmz_filename') or ''
+            if not rel:
+                rel = row.get('kmz_stored_path') or ''
+                download_name = row.get('kmz_filename') or ''
+            if not rel:
                 return jsonify({"error": "Arquivo KMZ não encontrado para esta rota."}), 404
-            rel = row['kmz_stored_path']
+
             abs_file = os.path.abspath(os.path.join(UPLOAD_FOLDER, rel))
             if not abs_file.startswith(os.path.abspath(UPLOAD_FOLDER)) or not os.path.isfile(abs_file):
                 return jsonify({"error": "Arquivo KMZ físico não encontrado no servidor."}), 404
-            download_name = row.get('kmz_filename') or os.path.basename(abs_file)
-            return send_from_directory(os.path.dirname(abs_file), os.path.basename(abs_file), as_attachment=True, download_name=download_name)
+            return send_from_directory(os.path.dirname(abs_file), os.path.basename(abs_file), as_attachment=True, download_name=download_name or os.path.basename(abs_file))
         except Exception as e:
             if conn:
                 try: conn.close()
@@ -8125,23 +8307,57 @@ def api_route_kmz(route_id):
 
     elif request.method == 'DELETE':
         try:
+            kmz_id = (request.args.get('kmz_id') or '').strip()
             conn = get_db()
             cur = conn.cursor()
             _ensure_routes_kmz_cols(cur)
+            cur.execute("SELECT kmz_filename, kmz_stored_path, kmz_paths_json, kmz_points_json, kmz_distance_km, COALESCE(kmz_files_json, '[]'::jsonb) AS kmz_files_json FROM routes WHERE id = %s;", (route_id,))
+            row = cur.fetchone()
+            if not row:
+                cur.close()
+                conn.close()
+                return jsonify({"error": "Rota não encontrada."}), 404
+
+            files_list = _parse_json_list_safe(row.get('kmz_files_json'))
+            if not files_list and (row.get('kmz_stored_path') or ''):
+                files_list = [{
+                    "id": "legacy",
+                    "kmz_filename": row.get("kmz_filename") or "",
+                    "kmz_stored_path": row.get("kmz_stored_path") or "",
+                    "kmz_paths": _parse_json_list_safe(row.get("kmz_paths_json")),
+                    "kmz_points": _parse_json_list_safe(row.get("kmz_points_json")),
+                    "kmz_distance_km": float(row.get("kmz_distance_km") or 0),
+                    "uploaded_at": "",
+                }]
+
+            if kmz_id:
+                new_list = [f for f in files_list if not (isinstance(f, dict) and str(f.get("id") or "") == kmz_id)]
+            else:
+                new_list = files_list[1:] if len(files_list) > 1 else []
+
+            top = new_list[0] if new_list else None
             cur.execute(
                 """
                 UPDATE routes
-                SET kmz_filename = '', kmz_stored_path = '',
-                    kmz_paths_json = '[]'::jsonb, kmz_points_json = '[]'::jsonb,
-                    kmz_distance_km = 0
+                SET kmz_filename = %s, kmz_stored_path = %s,
+                    kmz_paths_json = %s::jsonb, kmz_points_json = %s::jsonb,
+                    kmz_distance_km = %s, kmz_files_json = %s::jsonb
                 WHERE id = %s;
                 """,
-                (route_id,)
+                (
+                    (top.get("kmz_filename") or "") if top else "",
+                    (top.get("kmz_stored_path") or "") if top else "",
+                    json.dumps(top.get("kmz_paths") or []) if top else "[]",
+                    json.dumps(top.get("kmz_points") or []) if top else "[]",
+                    float(top.get("kmz_distance_km") or 0) if top else 0,
+                    json.dumps(new_list),
+                    route_id,
+                )
             )
             conn.commit()
             cur.close()
             conn.close()
-            log_action(session['user_id'], session['username'], f"Removeu o KMZ da rota ID: {route_id}")
+            log_action(session['user_id'], session['username'], f"Removeu KMZ ({kmz_id or 'mais recente'}) da rota ID: {route_id}")
             return jsonify({"success": True}), 200
         except Exception as e:
             print("Error deleting route KMZ:", e)
@@ -8152,33 +8368,65 @@ def api_route_kmz(route_id):
         if not kmz_file or not (kmz_file.filename or '').strip():
             return jsonify({"error": "Selecione um arquivo .kmz, .kml ou .csv válido."}), 400
         try:
-            kmz_data = _save_route_kmz_upload(kmz_file)
             conn = get_db()
             cur = conn.cursor()
             _ensure_routes_kmz_cols(cur)
+            cur.execute("SELECT kmz_filename, kmz_stored_path, kmz_paths_json, kmz_points_json, kmz_distance_km, COALESCE(kmz_files_json, '[]'::jsonb) AS kmz_files_json FROM routes WHERE id = %s;", (route_id,))
+            row = cur.fetchone()
+            if not row:
+                cur.close()
+                conn.close()
+                return jsonify({"error": "Rota não encontrada."}), 404
+
+            existing_files = _parse_json_list_safe(row.get('kmz_files_json'))
+            if not existing_files and (row.get('kmz_stored_path') or ''):
+                existing_files = [{
+                    "id": "legacy",
+                    "kmz_filename": row.get("kmz_filename") or "",
+                    "kmz_stored_path": row.get("kmz_stored_path") or "",
+                    "kmz_paths": _parse_json_list_safe(row.get("kmz_paths_json")),
+                    "kmz_points": _parse_json_list_safe(row.get("kmz_points_json")),
+                    "kmz_distance_km": float(row.get("kmz_distance_km") or 0),
+                    "uploaded_at": "",
+                }]
+            if len(existing_files) >= 5:
+                cur.close()
+                conn.close()
+                return jsonify({"error": "Limite máximo de 5 arquivos KMZ por rota atingido. Exclua um antes de enviar outro."}), 400
+
+            kmz_data = _save_route_kmz_upload(kmz_file)
+            new_entry = {
+                "id": kmz_data["id"],
+                "kmz_filename": kmz_data["kmz_filename"],
+                "kmz_stored_path": kmz_data["kmz_stored_path"],
+                "kmz_paths": kmz_data["paths"],
+                "kmz_points": kmz_data["points"],
+                "kmz_distance_km": kmz_data["distance_km"],
+                "uploaded_at": kmz_data["uploaded_at"],
+            }
+            updated_files = [new_entry] + existing_files
+
             cur.execute(
                 """
                 UPDATE routes
                 SET kmz_filename = %s, kmz_stored_path = %s,
                     kmz_paths_json = %s::jsonb, kmz_points_json = %s::jsonb,
-                    kmz_distance_km = %s
+                    kmz_distance_km = %s, kmz_files_json = %s::jsonb
                 WHERE id = %s
                 RETURNING id, name, type, description, created_at,
                           kmz_filename, kmz_stored_path, kmz_paths_json, kmz_points_json,
-                          kmz_distance_km, COALESCE(visit_count, 0) AS visit_count;
+                          kmz_distance_km, kmz_files_json, COALESCE(visit_count, 0) AS visit_count;
                 """,
                 (
                     kmz_data["kmz_filename"], kmz_data["kmz_stored_path"],
                     json.dumps(kmz_data["paths"]), json.dumps(kmz_data["points"]),
-                    kmz_data["distance_km"], route_id,
+                    kmz_data["distance_km"], json.dumps(updated_files), route_id,
                 )
             )
             updated = cur.fetchone()
             conn.commit()
             cur.close()
             conn.close()
-            if not updated:
-                return jsonify({"error": "Rota não encontrada."}), 404
             log_action(session['user_id'], session['username'], f"Enviou KMZ ({kmz_data['kmz_filename']}) para a rota ID: {route_id}")
             return jsonify({"success": True, "route": _format_route_row(updated)}), 200
         except ValueError as ve:

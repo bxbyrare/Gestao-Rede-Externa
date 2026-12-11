@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { MapContainer, TileLayer, Polyline, CircleMarker, Popup, useMap } from 'react-leaflet';
 import 'leaflet/dist/leaflet.css';
 import {
+  ChevronLeft,
   ChevronRight,
   Compass,
   Copy,
@@ -27,20 +28,47 @@ import {
   Zap
 } from 'lucide-react';
 import { api, ApiError } from '../api/client';
-import type { RouteFile, RouteFolder, RouteItem, RouteKmzPoint, RouteLine } from '../api/types';
+import type { RouteFile, RouteFolder, RouteItem, RouteKmzFile, RouteKmzPath, RouteKmzPoint, RouteLine } from '../api/types';
 import { Button, Card, Field, Input, PageHeader, Select, Textarea } from '../components/ui';
 import Modal from '../components/Modal';
 import { hasPermission, useAuth } from '../state/AuthContext';
 
 const DEFAULT_MAP_CENTER: [number, number] = [-22.88, -43.22];
 
-function RouteMapBounds({ paths, points }: { paths: [number, number][][]; points?: RouteKmzPoint[] }) {
+function normalizeRoutePath(item: RouteKmzPath): { coords: [number, number][]; color: string } {
+  if (Array.isArray(item)) {
+    return { coords: item, color: '#EE2C24' };
+  }
+  return {
+    coords: Array.isArray(item?.coords) ? item.coords : [],
+    color: item?.color || '#EE2C24',
+  };
+}
+
+function getRouteKmzList(r: RouteItem): RouteKmzFile[] {
+  if (r.kmz_files && r.kmz_files.length > 0) return r.kmz_files;
+  if (r.has_kmz) {
+    return [
+      {
+        id: 'legacy',
+        kmz_filename: r.kmz_filename || 'Arquivo KMZ',
+        kmz_distance_km: Number(r.kmz_distance_km || 0),
+        kmz_paths: r.kmz_paths || [],
+        kmz_points: r.kmz_points || [],
+      },
+    ];
+  }
+  return [];
+}
+
+function RouteMapBounds({ paths, points }: { paths: RouteKmzPath[]; points?: RouteKmzPoint[] }) {
   const map = useMap();
 
   useEffect(() => {
     const allCoords: [number, number][] = [];
-    for (const poly of paths || []) {
-      for (const pt of poly || []) {
+    for (const rawPoly of paths || []) {
+      const { coords } = normalizeRoutePath(rawPoly);
+      for (const pt of coords) {
         if (Array.isArray(pt) && pt.length >= 2 && Number.isFinite(pt[0]) && Number.isFinite(pt[1])) {
           allCoords.push([pt[0], pt[1]]);
         }
@@ -88,7 +116,7 @@ function RouteKmzMap({
   interactive = false,
   className = '',
 }: {
-  paths: [number, number][][];
+  paths: RouteKmzPath[];
   points?: RouteKmzPoint[];
   interactive?: boolean;
   className?: string;
@@ -119,19 +147,23 @@ function RouteKmzMap({
           attribution="&copy; OpenStreetMap"
         />
         <RouteMapBounds paths={paths} points={points} />
-        {(paths || []).map((poly, idx) => (
-          <Polyline
-            key={`poly-${idx}`}
-            positions={poly}
-            pathOptions={{
-              color: '#EE2C24',
-              weight: interactive ? 4 : 3,
-              opacity: 0.95,
-              lineCap: 'round',
-              lineJoin: 'round',
-            }}
-          />
-        ))}
+        {(paths || []).map((rawPoly, idx) => {
+          const { coords, color } = normalizeRoutePath(rawPoly);
+          if (coords.length < 2) return null;
+          return (
+            <Polyline
+              key={`poly-${idx}`}
+              positions={coords}
+              pathOptions={{
+                color,
+                weight: interactive ? 4 : 3,
+                opacity: 0.95,
+                lineCap: 'round',
+                lineJoin: 'round',
+              }}
+            />
+          );
+        })}
         {(points || []).slice(0, interactive ? 200 : 40).map((pt, idx) => (
           <CircleMarker
             key={`pt-${idx}`}
@@ -227,6 +259,8 @@ export default function RotasPage() {
   const [routeModalOpen, setRouteModalOpen] = useState(false);
   const [viewingRoute, setViewingRoute] = useState<RouteItem | null>(null);
   const [expandedKmzRoute, setExpandedKmzRoute] = useState<RouteItem | null>(null);
+  const [expandedKmzIdx, setExpandedKmzIdx] = useState(0);
+  const [kmzIndexByRoute, setKmzIndexByRoute] = useState<Record<number, number>>({});
   const [routeKmzFile, setRouteKmzFile] = useState<File | null>(null);
   const [uploadingCardId, setUploadingCardId] = useState<number | null>(null);
   const cardKmzInputRef = useRef<HTMLInputElement>(null);
@@ -253,15 +287,30 @@ export default function RotasPage() {
     recordVisit(r.id);
   }
 
-  function openExpandKmz(r: RouteItem, e: MouseEvent) {
+  function openExpandKmz(r: RouteItem, e: MouseEvent, idx = 0) {
     e.stopPropagation();
+    setExpandedKmzIdx(idx);
     setExpandedKmzRoute(r);
     recordVisit(r.id);
   }
 
-  function downloadRouteKmz(r: RouteItem, e: MouseEvent) {
+  function downloadRouteKmz(r: RouteItem, e: MouseEvent, kmzId?: string) {
     e.stopPropagation();
-    window.open(`/api/routes/${r.id}/kmz`, '_blank');
+    const qs = kmzId ? `?kmz_id=${encodeURIComponent(kmzId)}` : '';
+    window.open(`/api/routes/${r.id}/kmz${qs}`, '_blank');
+  }
+
+  async function deleteRouteKmz(r: RouteItem, kmzId: string, e: MouseEvent) {
+    e.stopPropagation();
+    if (!confirm('Remover este arquivo KMZ da rota?')) return;
+    try {
+      await api.delete(`/api/routes/${r.id}/kmz?kmz_id=${encodeURIComponent(kmzId)}`);
+      setKmzIndexByRoute((prev) => ({ ...prev, [r.id]: 0 }));
+      setExpandedKmzIdx(0);
+      loadRoutes();
+    } catch (err) {
+      alert(err instanceof ApiError ? err.message : 'Erro ao remover KMZ.');
+    }
   }
 
   function triggerCardKmzUpload(routeId: number, e: MouseEvent) {
@@ -527,72 +576,129 @@ export default function RotasPage() {
                 </div>
               </div>
 
-              {/* Parte debaixo do card: Mapa KMZ, Ampliar, Baixar e Upload */}
-              {r.has_kmz ? (
-                <div
-                  className="mt-1 pt-3 border-t border-white/10 space-y-2"
-                  onClick={(e) => e.stopPropagation()}
-                >
-                  <RouteKmzMap
-                    paths={r.kmz_paths || []}
-                    points={r.kmz_points || []}
-                    interactive={false}
-                    className="h-36 w-full"
-                  />
-                  <div className="flex items-center justify-between gap-2 flex-wrap">
-                    <div className="min-w-0 flex items-center gap-1.5 text-[11px] text-slate-300">
-                      <MapPin className="w-3.5 h-3.5 text-red-400 shrink-0" />
-                      <span className="truncate font-medium" title={r.kmz_filename || 'Rota KMZ'}>
-                        {r.kmz_filename || 'Arquivo KMZ'}
-                      </span>
-                      {Number(r.kmz_distance_km || 0) > 0 && (
-                        <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 font-mono text-[10px] shrink-0">
-                          {Number(r.kmz_distance_km).toFixed(2)} km
-                        </span>
-                      )}
-                    </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <button
-                        type="button"
-                        onClick={(e) => openExpandKmz(r, e)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-500/30 text-[11px] font-bold transition cursor-pointer"
-                        title="Aumentar visualização do mapa KMZ"
-                      >
-                        <Maximize2 className="w-3 h-3" /> Ampliar
-                      </button>
-                      <button
-                        type="button"
-                        onClick={(e) => downloadRouteKmz(r, e)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 text-[11px] font-bold transition cursor-pointer"
-                        title="Baixar arquivo KMZ"
-                      >
-                        <Download className="w-3 h-3" /> Baixar
-                      </button>
-                      {canEdit && (
-                        <button
-                          type="button"
-                          onClick={(e) => triggerCardKmzUpload(r.id, e)}
-                          disabled={uploadingCardId === r.id}
-                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white/5 hover:bg-white/10 text-slate-300 border border-white/10 text-[11px] font-semibold transition cursor-pointer"
-                          title="Substituir arquivo KMZ"
-                        >
-                          {uploadingCardId === r.id ? (
-                            <Loader2 className="w-3 h-3 animate-spin" />
-                          ) : (
-                            <FileUp className="w-3 h-3" />
+              {/* Parte debaixo do card: Mapa KMZ (mostra o mais recente, setas para passar, até 5 por rota, ampliar, baixar e apagar) */}
+              {(() => {
+                const kmzList = getRouteKmzList(r);
+                const rawIdx = kmzIndexByRoute[r.id] ?? 0;
+                const activeIdx = kmzList.length > 0 ? Math.min(rawIdx, kmzList.length - 1) : 0;
+                const activeKmz = kmzList[activeIdx] || null;
+
+                if (activeKmz) {
+                  return (
+                    <div
+                      className="mt-1 pt-3 border-t border-white/10 space-y-2"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <div className="relative">
+                        <RouteKmzMap
+                          paths={activeKmz.kmz_paths || []}
+                          points={activeKmz.kmz_points || []}
+                          interactive={false}
+                          className="h-36 w-full"
+                        />
+                        {kmzList.length > 1 && (
+                          <div className="absolute top-2 right-2 z-[400] flex items-center gap-1 bg-[#090D16]/85 border border-white/15 rounded-lg px-1.5 py-0.5 shadow-lg">
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setKmzIndexByRoute((prev) => ({
+                                  ...prev,
+                                  [r.id]: (activeIdx - 1 + kmzList.length) % kmzList.length,
+                                }));
+                              }}
+                              className="p-0.5 text-slate-300 hover:text-white cursor-pointer"
+                              title="Mapa anterior"
+                            >
+                              <ChevronLeft className="w-3.5 h-3.5" />
+                            </button>
+                            <span className="text-[10px] font-mono font-bold text-slate-200 px-1">
+                              {activeIdx + 1}/{kmzList.length}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setKmzIndexByRoute((prev) => ({
+                                  ...prev,
+                                  [r.id]: (activeIdx + 1) % kmzList.length,
+                                }));
+                              }}
+                              className="p-0.5 text-slate-300 hover:text-white cursor-pointer"
+                              title="Próximo mapa"
+                            >
+                              <ChevronRight className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <div className="min-w-0 flex items-center gap-1.5 text-[11px] text-slate-300">
+                          <MapPin className="w-3.5 h-3.5 text-red-400 shrink-0" />
+                          <span className="truncate font-medium" title={activeKmz.kmz_filename || 'Rota KMZ'}>
+                            {activeKmz.kmz_filename || 'Arquivo KMZ'}
+                          </span>
+                          {Number(activeKmz.kmz_distance_km || 0) > 0 && (
+                            <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 font-mono text-[10px] shrink-0">
+                              {Number(activeKmz.kmz_distance_km).toFixed(2)} km
+                            </span>
                           )}
-                        </button>
-                      )}
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={(e) => openExpandKmz(r, e, activeIdx)}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-500/30 text-[11px] font-bold transition cursor-pointer"
+                            title="Aumentar visualização do mapa KMZ"
+                          >
+                            <Maximize2 className="w-3 h-3" /> Ampliar
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => downloadRouteKmz(r, e, activeKmz.id)}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 text-[11px] font-bold transition cursor-pointer"
+                            title="Baixar arquivo KMZ"
+                          >
+                            <Download className="w-3 h-3" /> Baixar
+                          </button>
+                          {canEdit && kmzList.length < 5 && (
+                            <button
+                              type="button"
+                              onClick={(e) => triggerCardKmzUpload(r.id, e)}
+                              disabled={uploadingCardId === r.id}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white/5 hover:bg-white/10 text-slate-300 border border-white/10 text-[11px] font-semibold transition cursor-pointer"
+                              title={`Adicionar outro KMZ (${kmzList.length}/5)`}
+                            >
+                              {uploadingCardId === r.id ? (
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                              ) : (
+                                <FileUp className="w-3 h-3" />
+                              )}
+                            </button>
+                          )}
+                          {(canEdit || canDelete) && (
+                            <button
+                              type="button"
+                              onClick={(e) => deleteRouteKmz(r, activeKmz.id, e)}
+                              className="inline-flex items-center justify-center p-1 rounded-lg bg-red-500/10 hover:bg-red-500/20 text-red-400 border border-red-500/20 transition cursor-pointer"
+                              title="Apagar este KMZ"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
                     </div>
-                  </div>
-                </div>
-              ) : (
-                (canEdit || canCreate) && (
+                  );
+                }
+
+                return (canEdit || canCreate) ? (
                   <div
                     className="mt-1 pt-2.5 border-t border-white/5 flex items-center justify-between gap-2"
                     onClick={(e) => e.stopPropagation()}
                   >
-                    <span className="text-[11px] text-slate-500">Sem KMZ anexado</span>
+                    <span className="text-[11px] text-slate-500">Sem KMZ anexado (0/5)</span>
                     <button
                       type="button"
                       onClick={(e) => triggerCardKmzUpload(r.id, e)}
@@ -610,8 +716,8 @@ export default function RotasPage() {
                       )}
                     </button>
                   </div>
-                )
-              )}
+                ) : null;
+              })()}
             </Card>
           ))}
         </div>
@@ -727,53 +833,83 @@ export default function RotasPage() {
       </Modal>
 
       {/* Modal Ampliar Visualização do KMZ da Rota */}
-      <Modal
-        open={!!expandedKmzRoute}
-        onClose={() => setExpandedKmzRoute(null)}
-        maxWidth="max-w-5xl"
-        title={expandedKmzRoute ? `Mapa KMZ — ${expandedKmzRoute.name}` : ''}
-        footer={
-          expandedKmzRoute ? (
-            <div className="flex items-center justify-between w-full gap-2 flex-wrap">
-              <div className="text-xs text-slate-400 flex items-center gap-2">
-                <MapPin className="w-4 h-4 text-red-400" />
-                <span className="font-semibold text-slate-200">
-                  {expandedKmzRoute.kmz_filename || 'Arquivo KMZ'}
-                </span>
-                {Number(expandedKmzRoute.kmz_distance_km || 0) > 0 && (
-                  <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 font-mono text-[11px]">
-                    {Number(expandedKmzRoute.kmz_distance_km).toFixed(2)} km
-                  </span>
-                )}
-              </div>
-              <div className="flex items-center gap-2">
-                <Button
-                  variant="outline"
-                  onClick={(e) => downloadRouteKmz(expandedKmzRoute, e)}
-                  className="border-emerald-500/30 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300"
-                >
-                  <Download className="w-4 h-4 mr-1.5" /> Baixar KMZ
-                </Button>
-                <Button
-                  onClick={() => setExpandedKmzRoute(null)}
-                  className="bg-slate-700 hover:bg-slate-600 text-white"
-                >
-                  Fechar
-                </Button>
-              </div>
-            </div>
-          ) : null
-        }
-      >
-        {expandedKmzRoute && (
-          <RouteKmzMap
-            paths={expandedKmzRoute.kmz_paths || []}
-            points={expandedKmzRoute.kmz_points || []}
-            interactive={true}
-            className="h-[62vh] w-full"
-          />
-        )}
-      </Modal>
+      {(() => {
+        const modalKmzList = expandedKmzRoute ? getRouteKmzList(expandedKmzRoute) : [];
+        const modalActiveIdx = modalKmzList.length > 0 ? Math.min(expandedKmzIdx, modalKmzList.length - 1) : 0;
+        const modalActiveKmz = modalKmzList[modalActiveIdx] || null;
+        return (
+          <Modal
+            open={!!expandedKmzRoute && !!modalActiveKmz}
+            onClose={() => setExpandedKmzRoute(null)}
+            maxWidth="max-w-5xl"
+            title={expandedKmzRoute ? `Mapa KMZ — ${expandedKmzRoute.name}` : ''}
+            footer={
+              expandedKmzRoute && modalActiveKmz ? (
+                <div className="flex items-center justify-between w-full gap-2 flex-wrap">
+                  <div className="text-xs text-slate-400 flex items-center gap-2 flex-wrap">
+                    <MapPin className="w-4 h-4 text-red-400" />
+                    <span className="font-semibold text-slate-200">
+                      {modalActiveKmz.kmz_filename || 'Arquivo KMZ'}
+                    </span>
+                    {Number(modalActiveKmz.kmz_distance_km || 0) > 0 && (
+                      <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 font-mono text-[11px]">
+                        {Number(modalActiveKmz.kmz_distance_km).toFixed(2)} km
+                      </span>
+                    )}
+                    {modalKmzList.length > 1 && (
+                      <div className="inline-flex items-center gap-1 bg-white/5 border border-white/10 rounded-lg px-2 py-0.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExpandedKmzIdx((modalActiveIdx - 1 + modalKmzList.length) % modalKmzList.length)
+                          }
+                          className="p-0.5 text-slate-300 hover:text-white cursor-pointer"
+                        >
+                          <ChevronLeft className="w-4 h-4" />
+                        </button>
+                        <span className="text-[11px] font-mono text-white px-1">
+                          {modalActiveIdx + 1}/{modalKmzList.length}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setExpandedKmzIdx((modalActiveIdx + 1) % modalKmzList.length)}
+                          className="p-0.5 text-slate-300 hover:text-white cursor-pointer"
+                        >
+                          <ChevronRight className="w-4 h-4" />
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Button
+                      variant="outline"
+                      onClick={(e) => downloadRouteKmz(expandedKmzRoute, e, modalActiveKmz.id)}
+                      className="border-emerald-500/30 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300"
+                    >
+                      <Download className="w-4 h-4 mr-1.5" /> Baixar KMZ
+                    </Button>
+                    <Button
+                      onClick={() => setExpandedKmzRoute(null)}
+                      className="bg-slate-700 hover:bg-slate-600 text-white"
+                    >
+                      Fechar
+                    </Button>
+                  </div>
+                </div>
+              ) : null
+            }
+          >
+            {expandedKmzRoute && modalActiveKmz && (
+              <RouteKmzMap
+                paths={modalActiveKmz.kmz_paths || []}
+                points={modalActiveKmz.kmz_points || []}
+                interactive={true}
+                className="h-[62vh] w-full"
+              />
+            )}
+          </Modal>
+        );
+      })()}
     </div>
   );
 }

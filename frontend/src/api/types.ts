@@ -249,6 +249,17 @@ export interface RouteKmzPoint {
   name?: string;
 }
 
+export type RouteKmzPath = [number, number][] | { coords: [number, number][]; color?: string };
+
+export interface RouteKmzFile {
+  id: string;
+  kmz_filename: string;
+  kmz_distance_km: number;
+  kmz_paths: RouteKmzPath[];
+  kmz_points: RouteKmzPoint[];
+  uploaded_at?: string;
+}
+
 export interface RouteItem {
   id: number;
   name: string;
@@ -259,9 +270,11 @@ export interface RouteItem {
   lines_count: number;
   visit_count?: number;
   has_kmz?: boolean;
+  kmz_count?: number;
+  kmz_files?: RouteKmzFile[];
   kmz_filename?: string;
   kmz_distance_km?: number;
-  kmz_paths?: [number, number][][];
+  kmz_paths?: RouteKmzPath[];
   kmz_points?: RouteKmzPoint[];
 }
 
