@@ -77,8 +77,24 @@ html[data-theme="claro"] {
 }
 
 html[data-theme="claro"] body {
-  background: radial-gradient(circle at top right, #b90913 0%, #7f0910 55%, #4d0408 100%) !important;
+  background: radial-gradient(circle at top right, #b90913 0%, #7f0910 55%, #4d0408 100%) fixed !important;
   color: #ffffff;
+}
+
+html[data-theme="claro"] .min-h-screen,
+html[data-theme="claro"] .bg-\[\#030305\],
+html[data-theme="claro"] .bg-\[\#030305\]\/95 {
+  background-color: transparent !important;
+  background-image: none !important;
+}
+
+html[data-theme="claro"] .bg-\[\#090C13\],
+html[data-theme="claro"] .bg-\[\#090C13\]\/95,
+html[data-theme="claro"] .bg-\[\#090C13\]\/85,
+html[data-theme="claro"] .bg-\[\#0d111a\],
+html[data-theme="claro"] .bg-\[\#0F1422\],
+html[data-theme="claro"] .bg-\[\#10141d\] {
+  background-color: rgba(94, 6, 11, 0.9) !important;
 }
 
 html[data-theme="claro"] ::-webkit-scrollbar-thumb { background: rgba(226, 6, 19, 0.45); }
