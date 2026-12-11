@@ -393,6 +393,16 @@ export default function SgoPage() {
   const [compactGrid, setCompactGrid] = useState(false);
   const [visibleLimit, setVisibleLimit] = useState(120);
 
+  // Buscador Google-style (Node -> Endereços.xlsx | Número -> Sanadas)
+  const [globalQuery, setGlobalQuery] = useState('');
+  const [globalSearching, setGlobalSearching] = useState(false);
+  const [globalResult, setGlobalResult] = useState<{
+    mode: 'empty' | 'node' | 'cleared';
+    query: string;
+    addresses: { node: string; endereco: string; numero_ref: string }[];
+    cleared: SgoClearedTicket[];
+  } | null>(null);
+
   // Selection & Detail Modal
   const [selectedTicketIds, setSelectedTicketIds] = useState<number[]>([]);
   const [detailTicketId, setDetailTicketId] = useState<number | null>(null);
@@ -515,6 +525,32 @@ export default function SgoPage() {
     }, 60000);
     return () => window.clearInterval(timer);
   }, [fetchDashboard, fetchTickets, selectedCf, selectedQueue]);
+
+  useEffect(() => {
+    const q = globalQuery.trim();
+    if (!q) {
+      setGlobalResult(null);
+      setGlobalSearching(false);
+      return;
+    }
+    const timer = window.setTimeout(async () => {
+      setGlobalSearching(true);
+      try {
+        const res = await api.get<{
+          mode: 'empty' | 'node' | 'cleared';
+          query: string;
+          addresses: { node: string; endereco: string; numero_ref: string }[];
+          cleared: SgoClearedTicket[];
+        }>('/api/sgo/search', { q });
+        setGlobalResult(res);
+      } catch (err) {
+        console.error('Erro no buscador SGO:', err);
+      } finally {
+        setGlobalSearching(false);
+      }
+    }, 260);
+    return () => window.clearTimeout(timer);
+  }, [globalQuery]);
 
   useEffect(() => {
     function handleOutsideClick(e: MouseEvent) {
@@ -1283,6 +1319,138 @@ export default function SgoPage() {
             )}
           </div>
         </div>
+      </div>
+
+      {/* Buscador estilo Google: Node -> Endereço/Número | Número -> Ticket nas Sanadas */}
+      <div className="max-w-3xl mx-auto w-full space-y-2.5">
+        <div className="relative flex items-center">
+          <Search className="w-4 h-4 text-slate-400 absolute left-4 pointer-events-none" />
+          <input
+            type="text"
+            value={globalQuery}
+            onChange={(e) => setGlobalQuery(e.target.value)}
+            placeholder="Pesquisar Node (ex: IPNG) na base de endereços ou número do ticket nas sanadas..."
+            className="w-full h-11 pl-11 pr-10 rounded-full bg-[#090C13]/95 border border-white/15 focus:border-sky-500/60 focus:outline-none text-sm text-white placeholder:text-slate-400 shadow-lg transition"
+          />
+          {globalQuery && (
+            <button
+              type="button"
+              onClick={() => {
+                setGlobalQuery('');
+                setGlobalResult(null);
+              }}
+              className="absolute right-3 p-1 rounded-full text-slate-400 hover:text-white hover:bg-white/10 transition cursor-pointer"
+              title="Limpar pesquisa"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
+        </div>
+
+        {globalQuery.trim() && (
+          <div className="rounded-2xl bg-[#090C13]/95 border border-white/15 shadow-2xl p-4 space-y-3">
+            {globalSearching ? (
+              <div className="text-xs text-slate-400 py-2 text-center">Pesquisando...</div>
+            ) : globalResult?.mode === 'node' ? (
+              globalResult.addresses.length === 0 ? (
+                <div className="text-xs text-slate-400 py-2 text-center">
+                  Nenhum endereço encontrado para o node <strong className="text-white">{globalResult.query}</strong>.
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  <div className="text-[11px] font-bold uppercase tracking-wider text-sky-300">
+                    Endereços encontrados ({globalResult.addresses.length})
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-72 overflow-y-auto pr-1">
+                    {globalResult.addresses.map((addr) => (
+                      <div
+                        key={addr.node}
+                        className="rounded-xl bg-white/[0.03] border border-white/10 p-3 flex items-start justify-between gap-2"
+                      >
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="text-xs font-mono font-extrabold text-sky-300">{addr.node}</div>
+                          <div className="text-xs text-white font-medium break-words">
+                            {addr.endereco || 'Endereço não informado'}
+                          </div>
+                          <div className="text-[11px] text-emerald-300 font-semibold">
+                            Nº / Ref: {addr.numero_ref || '-'}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            copyText(
+                              `addr-${addr.node}`,
+                              `${addr.node} — ${addr.endereco}${addr.numero_ref ? `, ${addr.numero_ref}` : ''}`
+                            )
+                          }
+                          className="p-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-slate-300 hover:text-white shrink-0 cursor-pointer"
+                          title="Copiar endereço"
+                        >
+                          {copiedId === `addr-${addr.node}` ? (
+                            <Check className="w-3.5 h-3.5 text-emerald-400" />
+                          ) : (
+                            <Copy className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )
+            ) : globalResult?.mode === 'cleared' ? (
+              globalResult.cleared.length === 0 ? (
+                <div className="text-xs text-slate-400 py-2 text-center">
+                  Nenhum ticket encontrado nas sanadas para <strong className="text-white">{globalResult.query}</strong>.
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  <div className="text-[11px] font-bold uppercase tracking-wider text-amber-300">
+                    Tickets encontrados nas Sanadas ({globalResult.cleared.length})
+                  </div>
+                  <div className="space-y-2 max-h-80 overflow-y-auto pr-1">
+                    {globalResult.cleared.map((item) => (
+                      <div
+                        key={item.id}
+                        className="rounded-xl bg-white/[0.03] border border-amber-500/25 p-3 space-y-1.5"
+                      >
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="text-xs font-mono font-extrabold text-white">
+                              {item.incident_number}
+                            </span>
+                            <span className="px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-300 text-[10px] font-bold">
+                              {item.cf}
+                            </span>
+                            <span className="px-2 py-0.5 rounded bg-white/10 text-slate-200 text-[10px] font-bold">
+                              {item.queue_type}
+                            </span>
+                            <span className="text-[11px] text-slate-300 font-semibold">{item.city}</span>
+                          </div>
+                          <span className="text-[10px] font-mono text-amber-300">
+                            Sanado em: {item.cleared_at || '-'}
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-slate-300 flex flex-wrap gap-x-4 gap-y-1">
+                          <span>Início: <strong>{item.inicio_raw || '-'}</strong></span>
+                          <span>Topologia: <strong>{item.topologia || '-'}</strong></span>
+                          {item.outage_type && <span>Outage: <strong>{item.outage_type}</strong></span>}
+                          {item.node_name && <span>Node: <strong className="text-sky-300">{item.node_name}</strong></span>}
+                          {item.responsible_name && <span>Responsável: <strong>{item.responsible_name}</strong></span>}
+                        </div>
+                        {(item.endereco || item.referencia) && (
+                          <div className="text-[11px] text-emerald-300">
+                            🗺 {item.endereco || '-'} {item.referencia ? `· Nº / Ref: ${item.referencia}` : ''}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )
+            ) : null}
+          </div>
+        )}
       </div>
 
       {/* Top KPI Cards com as 4 Caixas: FO, MDU, GPON e HFC */}

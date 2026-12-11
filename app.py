@@ -21554,6 +21554,98 @@ def api_sgo_tickets():
         return jsonify({"error": "Falha ao listar incidentes SGO."}), 500
 
 
+@app.route('/api/sgo/search', methods=['GET'])
+@login_required
+def api_sgo_search():
+    """
+    Buscador unificado da aba SGO:
+    - Número (ou INM+dígitos): pesquisa em sgo_cleared_tickets (Sanadas).
+    - Node (texto/alfanumérico): pesquisa na planilha de Endereços (sgo_enderecos.json).
+    """
+    q = (request.args.get("q") or "").strip()
+    if not q:
+        return jsonify({"mode": "empty", "query": "", "addresses": [], "cleared": []})
+
+    q_upper = _sgo_norm_ascii_upper(q)
+    is_pure_number = q.isdigit()
+    is_inm = q_upper.startswith("INM") and any(ch.isdigit() for ch in q_upper)
+
+    if is_pure_number or is_inm:
+        try:
+            conn = get_db()
+            cur = conn.cursor()
+            _ensure_sgo_tables_ready(cur)
+            lk = f"%{q.lower()}%"
+            cur.execute("""
+                SELECT id, ticket_key, incident_number, queue_type, city, cf, regional,
+                       COALESCE(rede_raw, '') AS rede_raw, COALESCE(topologia, '') AS topologia,
+                       COALESCE(outage_type, '') AS outage_type, COALESCE(node_name, '') AS node_name,
+                       COALESCE(inicio_raw, '') AS inicio_raw,
+                       COALESCE(status_andamento, 'Sem classificação') AS status_andamento,
+                       COALESCE(responsible_name, '') AS responsible_name,
+                       COALESCE(distancia, '') AS distancia, COALESCE(referencia, '') AS referencia,
+                       COALESCE(endereco, '') AS endereco,
+                       notes_snapshot, cleared_at
+                FROM sgo_cleared_tickets
+                WHERE LOWER(incident_number) LIKE %s
+                ORDER BY cleared_at DESC, id DESC
+                LIMIT 30;
+            """, (lk,))
+            rows = cur.fetchall()
+            cur.close()
+            items = [
+                {
+                    "id": r["id"],
+                    "incident_number": r["incident_number"],
+                    "queue_type": r["queue_type"],
+                    "city": r["city"],
+                    "cf": r["cf"],
+                    "regional": r["regional"],
+                    "rede_raw": r["rede_raw"],
+                    "topologia": r["topologia"],
+                    "outage_type": r.get("outage_type") or "",
+                    "node_name": r.get("node_name") or "",
+                    "inicio_raw": r["inicio_raw"],
+                    "status_andamento": r["status_andamento"] or "Sem classificação",
+                    "responsible_name": r["responsible_name"] or "",
+                    "distancia": r["distancia"] or "",
+                    "referencia": r["referencia"] or "",
+                    "endereco": r["endereco"] or "",
+                    "notes": r.get("notes_snapshot") or [],
+                    "cleared_at": r["cleared_at"].strftime("%d/%m/%Y %H:%M") if r.get("cleared_at") else "",
+                }
+                for r in rows
+            ]
+            return jsonify({"mode": "cleared", "query": q, "addresses": [], "cleared": items})
+        except Exception as e:
+            print("[SGO SEARCH CLEARED ERROR]", e)
+            return jsonify({"error": "Falha ao pesquisar nas falhas sanadas."}), 500
+
+    # Pesquisa por Node na planilha Endereços.xlsx (sgo_enderecos.json)
+    emap = _sgo_load_enderecos_map()
+    exact = []
+    prefix = []
+    substr = []
+    for node_key, info in emap.items():
+        if node_key == q_upper:
+            exact.append((node_key, info))
+        elif node_key.startswith(q_upper):
+            prefix.append((node_key, info))
+        elif q_upper in node_key:
+            substr.append((node_key, info))
+
+    matches = (exact + sorted(prefix, key=lambda x: x[0]) + sorted(substr, key=lambda x: x[0]))[:25]
+    addresses = [
+        {
+            "node": k,
+            "endereco": (v.get("e") or "") if isinstance(v, dict) else "",
+            "numero_ref": (v.get("r") or "") if isinstance(v, dict) else "",
+        }
+        for k, v in matches
+    ]
+    return jsonify({"mode": "node", "query": q, "addresses": addresses, "cleared": []})
+
+
 @app.route('/api/sgo/cleared', methods=['GET'])
 @login_required
 def api_sgo_cleared():
