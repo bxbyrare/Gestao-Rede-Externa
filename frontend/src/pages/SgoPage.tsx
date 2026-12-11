@@ -460,6 +460,14 @@ export default function SgoPage() {
     updated_hm: string;
   } | null>(null);
 
+  // Carga Automática (AUT) — outage.claro.com.br/inc/list (Aberto até Segurança Pública)
+  const [showAutModal, setShowAutModal] = useState(false);
+  const [autText, setAutText] = useState('');
+  const [autToken, setAutToken] = useState('sgo_8f4c19a7e2b64d0391f5c8a2d7e4b609');
+  const [autLoading, setAutLoading] = useState(false);
+  const [autError, setAutError] = useState<string | null>(null);
+  const [autSuccess, setAutSuccess] = useState<string | null>(null);
+
   const fetchDashboard = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
     try {
@@ -607,6 +615,58 @@ export default function SgoPage() {
     } finally {
       setManualUploading(false);
     }
+  }
+
+  async function handleAutSubmit(rawContent?: string) {
+    const content = (rawContent ?? autText).trim();
+    if (!content) {
+      setAutError('Cole os dados copiados de outage.claro.com.br/inc/list ou clique em "Ler da Área de Transferência".');
+      return;
+    }
+    setAutLoading(true);
+    setAutError(null);
+    setAutSuccess(null);
+    try {
+      const isHtml = content.toLowerCase().includes('<table') || content.toLowerCase().includes('<tr');
+      const fname = isHtml ? 'sgo_aut.html' : 'sgo_aut.csv';
+      const blob = new Blob([content], { type: isHtml ? 'text/html' : 'text/csv' });
+      const file = new File([blob], fname, { type: isHtml ? 'text/html' : 'text/csv' });
+      const fd = new FormData();
+      fd.append('sgo_file', file);
+      const res = await api.postFormData<{
+        success: boolean;
+        total_loaded: number;
+        updated_hm: string;
+      }>('/api/sgo/manual-upload', fd, { timeoutMs: 300000 });
+      setAutSuccess(`Carga AUT concluída! ${res.total_loaded} incidentes carregados às ${res.updated_hm}.`);
+      await fetchDashboard(true);
+      if (selectedCf) await fetchTickets(selectedCf, selectedQueue);
+    } catch (err: any) {
+      setAutError(err?.message || 'Falha ao processar carga automática.');
+    } finally {
+      setAutLoading(false);
+    }
+  }
+
+  async function handleAutFromClipboard() {
+    setAutError(null);
+    try {
+      const clip = await navigator.clipboard.readText();
+      if (!clip || !clip.trim()) {
+        setAutError('A área de transferência está vazia. Copie os dados em outage.claro.com.br/inc/list primeiro.');
+        return;
+      }
+      setAutText(clip);
+      await handleAutSubmit(clip);
+    } catch {
+      setAutError('Permita o acesso à área de transferência no navegador ou cole o conteúdo abaixo com Ctrl+V.');
+    }
+  }
+
+  function getAutBookmarkletCode(): string {
+    const origin = typeof window !== 'undefined' ? window.location.origin : 'https://gestaoredeexterna.com.br';
+    const tok = (autToken || '').trim();
+    return `javascript:(async()=>{try{const tables=[...document.querySelectorAll('table')];let html='';for(const t of tables){const txt=(t.innerText||'').toLowerCase();if(txt.includes('incidente')||txt.includes('cidade')||t.rows.length>3){html+=t.outerHTML;}}if(!html){alert('Nenhuma tabela SGO encontrada nesta página.');return;}const r=await fetch('${origin}/api/sgo/auto-ingest',{method:'POST',headers:{'Content-Type':'text/html; charset=utf-8','X-SGO-Sync-Token':'${tok}'},body:html});const j=await r.json();alert(r.ok?'SGO atualizado! '+j.total_loaded+' incidentes ('+j.updated_hm+')':'Erro: '+(j.error||r.status));}catch(e){alert('Erro ao enviar SGO: '+e);}})();`;
   }
 
   function handleSelectQueue(cf: string, queue: SgoQueueType) {
@@ -1260,10 +1320,24 @@ export default function SgoPage() {
           <button
             onClick={openManualUploadModal}
             className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold bg-[#e20613] hover:bg-[#c80510] text-white transition shadow-lg shadow-[#e20613]/25 cursor-pointer"
-            title="Carregar planilha manual da base SGO (.xlsx, .xlsm, .xls, .csv)"
+            title="Carregar planilha manual da base SGO (.xlsx, .xlsm, .xls, .csv, .html)"
           >
             <Upload className="w-3.5 h-3.5" />
             Carregar Base SGO
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setAutError(null);
+              setAutSuccess(null);
+              setShowAutModal(true);
+            }}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-extrabold bg-emerald-600 hover:bg-emerald-500 text-white shadow-sm transition cursor-pointer"
+            title="Carga automática (AUT) a partir de outage.claro.com.br/inc/list (Aberto até Segurança Pública)"
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            AUT
           </button>
 
           <button
@@ -3377,6 +3451,115 @@ export default function SgoPage() {
       </div>
 
       {/* Modal: Carregar Base Manual SGO */}
+      {showAutModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4"
+          onClick={() => !autLoading && setShowAutModal(false)}
+        >
+          <div
+            className="w-full max-w-2xl rounded-2xl bg-[#10141d] border border-white/15 shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-4 border-b border-white/10 flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <Sparkles className="w-5 h-5 text-emerald-400" />
+                <div>
+                  <h3 className="text-base font-bold text-white">Carga Automática SGO (AUT)</h3>
+                  <p className="text-[11px] text-slate-400">
+                    Captura de <code className="text-sky-300">outage.claro.com.br/inc/list</code> (do menu Aberto até Segurança Pública)
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => !autLoading && setShowAutModal(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 transition cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 max-h-[75vh] overflow-y-auto">
+              <div className="rounded-xl bg-amber-500/10 border border-amber-500/25 p-3 text-[11px] text-amber-200 leading-relaxed">
+                Por segurança dos navegadores, uma aba não pode ler outra aba diretamente sem permissão. Use o <strong>Botão 1-Clique</strong> na aba do SGO ou leia direto da <strong>Área de Transferência</strong>:
+              </div>
+
+              <div className="rounded-xl bg-white/[0.03] border border-white/10 p-3.5 space-y-2">
+                <div className="text-xs font-bold text-emerald-300">
+                  1. Botão 1-Clique na aba outage.claro.com.br/inc/list
+                </div>
+                <p className="text-[11px] text-slate-400">
+                  Copie o código abaixo e salve como um favorito no Edge. Sempre que clicar nele com o SGO aberto, ele envia automaticamente para o site:
+                </p>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={autToken}
+                    onChange={(e) => setAutToken(e.target.value)}
+                    placeholder="SGO_SYNC_TOKEN"
+                    className="flex-1 h-8 px-2.5 rounded-lg bg-[#090C13] border border-white/10 text-xs font-mono text-slate-200"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => copyText('aut-bookmarklet', getAutBookmarkletCode())}
+                    className="px-3 h-8 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Copy className="w-3.5 h-3.5" />
+                    {copiedId === 'aut-bookmarklet' ? 'Copiado!' : 'Copiar Botão'}
+                  </button>
+                </div>
+              </div>
+
+              <div className="rounded-xl bg-white/[0.03] border border-white/10 p-3.5 space-y-2.5">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <span className="text-xs font-bold text-sky-300">
+                    2. Ler da Área de Transferência ou Colar (Ctrl+V)
+                  </span>
+                  <button
+                    type="button"
+                    disabled={autLoading}
+                    onClick={handleAutFromClipboard}
+                    className="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white text-xs font-bold cursor-pointer"
+                  >
+                    {autLoading ? 'Carregando...' : 'Ler Área de Transferência e Carregar'}
+                  </button>
+                </div>
+                <textarea
+                  rows={4}
+                  value={autText}
+                  onChange={(e) => setAutText(e.target.value)}
+                  placeholder="Ou cole aqui a tabela/HTML copiada de outage.claro.com.br/inc/list..."
+                  className="w-full p-2.5 rounded-xl bg-[#090C13] border border-white/10 text-xs font-mono text-slate-200 focus:outline-none focus:border-sky-500"
+                />
+                {autText.trim() && (
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      disabled={autLoading}
+                      onClick={() => handleAutSubmit()}
+                      className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold cursor-pointer"
+                    >
+                      {autLoading ? 'Processando...' : 'Processar e Atualizar SGO'}
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {autError && (
+                <div className="rounded-xl bg-red-500/15 border border-red-500/30 px-3.5 py-2.5 text-xs text-red-300">
+                  {autError}
+                </div>
+              )}
+              {autSuccess && (
+                <div className="rounded-xl bg-emerald-500/15 border border-emerald-500/30 px-3.5 py-2.5 text-xs text-emerald-300 font-semibold">
+                  {autSuccess}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
       {showManualUpload && (
         <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="bg-[#0d111a] border border-white/15 rounded-2xl w-full max-w-lg shadow-2xl overflow-hidden animate-in">
