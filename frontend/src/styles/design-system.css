@@ -61,6 +61,29 @@ html[data-theme="dim"] {
   color-scheme: dark;
 }
 
+html[data-theme="claro"] {
+  --color-bg-canvas: #140406;
+  --color-bg-surface: #22080c;
+  --color-bg-surface-raised: #330b11;
+  --color-bg-surface-hover: #3d0f16;
+  --color-border-subtle: rgba(226, 6, 19, 0.25);
+  --color-border-strong: rgba(226, 6, 19, 0.48);
+  --color-text-primary: #ffffff;
+  --color-text-secondary: #fecaca;
+  --color-text-muted: #fca5a5;
+  --color-accent: #e20613;
+  --color-accent-hover: #ff1e2d;
+  color-scheme: dark;
+}
+
+html[data-theme="claro"] body {
+  background: radial-gradient(circle at top right, #2e070c 0%, #140406 58%, #0c0204 100%) !important;
+  color: #ffffff;
+}
+
+html[data-theme="claro"] ::-webkit-scrollbar-thumb { background: rgba(226, 6, 19, 0.45); }
+html[data-theme="claro"] ::-webkit-scrollbar-thumb:hover { background: rgba(226, 6, 19, 0.72); }
+
 html[data-theme="light"] {
   /* Tema Branco de Alto Contraste: fundo branco puro (#ffffff) e letras pretas (#000000) */
   --canvas: #ffffff;

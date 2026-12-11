@@ -62,15 +62,17 @@ const NAV_ITEMS = [
   { to: '/gerenciamento', label: 'Gerenciamento', icon: Settings },
 ];
 
-type ThemePref = 'dark' | 'light';
+type ThemePref = 'dark' | 'light' | 'claro';
 
 const THEME_LABELS: Record<ThemePref, string> = {
   dark: 'Obsidian',
   light: 'Claro Branco',
+  claro: 'Perfil Claro',
 };
 
-export function resolveVisualTheme(pref: ThemePref): 'dark' | 'light' {
-  return pref === 'light' ? 'light' : 'dark';
+export function resolveVisualTheme(pref: ThemePref): 'dark' | 'light' | 'claro' {
+  if (pref === 'light' || pref === 'claro') return pref;
+  return 'dark';
 }
 
 export function applyDocumentTheme(pref: ThemePref) {
@@ -82,7 +84,7 @@ export function applyDocumentTheme(pref: ThemePref) {
   }
   const metaThemeColor = document.querySelector('meta[name="theme-color"]');
   if (metaThemeColor) {
-    const color = resolved === 'light' ? '#ffffff' : '#030305';
+    const color = resolved === 'light' ? '#ffffff' : resolved === 'claro' ? '#140406' : '#030305';
     metaThemeColor.setAttribute('content', color);
   }
 }
@@ -106,7 +108,7 @@ export default function DashboardLayout() {
 
   const storedTheme = user?.id ? localStorage.getItem(`claro_theme_user_${user.id}`) : null;
   const rawTheme = user?.theme_preference || storedTheme || 'dark';
-  const userTheme: ThemePref = rawTheme === 'light' ? 'light' : 'dark';
+  const userTheme: ThemePref = rawTheme === 'light' || rawTheme === 'claro' ? rawTheme : 'dark';
 
   useEffect(() => {
     applyDocumentTheme(userTheme);
