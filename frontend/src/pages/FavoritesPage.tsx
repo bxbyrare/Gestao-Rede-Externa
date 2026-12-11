@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Download, ExternalLink, Pencil, Plus, Search, Trash2, Eye } from 'lucide-react';
+import { Check, Copy, Download, ExternalLink, Pencil, Plus, Search, Trash2, Eye } from 'lucide-react';
 import { api, ApiError } from '../api/client';
 import type { Favorite } from '../api/types';
 import { Button, Card, Field, Input, PageHeader, Select } from '../components/ui';
@@ -32,6 +32,28 @@ export default function FavoritesPage() {
   const [form, setForm] = useState(emptyForm);
   const [error, setError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
+  const [copiedId, setCopiedId] = useState<number | null>(null);
+
+  function handleCopyLink(fav: Favorite) {
+    const text = fav.link || '';
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(text).catch(() => {});
+    } else {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        document.execCommand('copy');
+      } finally {
+        document.body.removeChild(ta);
+      }
+    }
+    setCopiedId(fav.id);
+    setTimeout(() => setCopiedId((curr) => (curr === fav.id ? null : curr)), 2000);
+  }
 
   function load() {
     api.get<Favorite[]>('/api/favorites').then(setFavorites).catch(() => setFavorites([]));
@@ -194,6 +216,19 @@ export default function FavoritesPage() {
                     className="flex-1 h-9 px-3 rounded-xl bg-white/[0.05] hover:bg-[#e20613] text-neutral-200 hover:text-white border border-white/10 hover:border-[#e20613] text-xs font-semibold flex items-center justify-center gap-2 transition-all active:scale-[0.98] cursor-pointer"
                   >
                     <ExternalLink className="w-3.5 h-3.5 text-neutral-400 group-hover:text-current transition-colors" /> Acessar Link
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleCopyLink(fav)}
+                    aria-label="Copiar link do favorito"
+                    title="Copiar link"
+                    className="w-9 h-9 shrink-0 rounded-xl bg-white/[0.03] border border-white/5 flex items-center justify-center text-neutral-400 hover:text-emerald-300 hover:bg-emerald-500/10 hover:border-emerald-500/20 transition-all cursor-pointer"
+                  >
+                    {copiedId === fav.id ? (
+                      <Check className="w-3.5 h-3.5 text-emerald-400" />
+                    ) : (
+                      <Copy className="w-3.5 h-3.5" />
+                    )}
                   </button>
                   {canEdit && (
                     <button
