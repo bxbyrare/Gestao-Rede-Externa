@@ -20,7 +20,7 @@ import { useAuth } from '../state/AuthContext';
 import { api, ApiError } from '../api/client';
 import type { User } from '../api/types';
 import { Button, Card, Field, Input, PageHeader } from '../components/ui';
-import { applyDocumentTheme, resolveVisualTheme } from '../components/DashboardLayout';
+import { applyDocumentFontSize, applyDocumentTheme, resolveVisualTheme, type FontSizePref } from '../components/DashboardLayout';
 import { formatPersonName } from '../utils/formatName';
 
 type ThemePref = 'dark' | 'light' | 'claro';
@@ -101,6 +101,7 @@ export default function ProfilePage() {
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
   const [themePref, setThemePref] = useState<ThemePref>('dark');
+  const [fontSizePref, setFontSizePref] = useState<FontSizePref>('M');
   const [isSavingTheme, setIsSavingTheme] = useState(false);
 
   const [currentPassword, setCurrentPassword] = useState('');
@@ -163,6 +164,18 @@ export default function ProfilePage() {
 
   const missing = user?.missing_fields || [];
   const completionPct = missing.length === 0 ? 100 : Math.max(40, 100 - missing.length * 20);
+
+  function handleSelectFontSize(nextSize: FontSizePref) {
+    setFontSizePref(nextSize);
+    applyDocumentFontSize(nextSize);
+    if (user?.id) {
+      try {
+        localStorage.setItem(`claro_font_size_user_${user.id}`, nextSize);
+      } catch {
+        // ignore
+      }
+    }
+  }
 
   async function handleSelectTheme(nextTheme: ThemePref, e?: ReactMouseEvent<HTMLButtonElement>) {
     const targetCard = e?.currentTarget;
@@ -543,6 +556,31 @@ export default function ProfilePage() {
                 </div>
 
                 {/* Theme Info & Didactic Guidance */}
+        <div className="mt-4 pt-4 border-t border-white/[0.06] flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2 text-xs text-slate-400">
+            <span>Tamanho da Fonte (Todas as Abas):</span>
+            <div className="inline-flex items-center gap-1 bg-white/[0.04] border border-white/10 rounded-xl p-1">
+              {([
+                { id: 'P' as FontSizePref, label: 'P · Pequena' },
+                { id: 'M' as FontSizePref, label: 'M · Padrão' },
+                { id: 'G' as FontSizePref, label: 'G · Grande' },
+              ]).map((fs) => (
+                <button
+                  key={fs.id}
+                  type="button"
+                  onClick={() => handleSelectFontSize(fs.id)}
+                  className={`px-3 py-1 rounded-lg text-xs font-bold transition cursor-pointer ${
+                    fontSizePref === fs.id
+                      ? 'bg-[#e20613] text-white shadow-sm'
+                      : 'text-slate-300 hover:text-white hover:bg-white/[0.06]'
+                  }`}
+                >
+                  {fs.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2 flex-wrap">
