@@ -467,6 +467,12 @@ export default function SgoPage() {
   const [autLoading, setAutLoading] = useState(false);
   const [autError, setAutError] = useState<string | null>(null);
   const [autSuccess, setAutSuccess] = useState<string | null>(null);
+  const [autCycleRunning, setAutCycleRunning] = useState(false);
+  const [autCycleStep, setAutCycleStep] = useState(0); // 1..5
+  const [autCountdownSec, setAutCountdownSec] = useState(0);
+  const [autToast, setAutToast] = useState<string | null>(null);
+  const autDirHandleRef = useRef<any>(null);
+  const autLastFileKeyRef = useRef<string>('');
 
   const fetchDashboard = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
@@ -616,6 +622,110 @@ export default function SgoPage() {
       setManualUploading(false);
     }
   }
+
+  async function uploadSgoFileDirect(file: File) {
+    setAutLoading(true);
+    setAutError(null);
+    try {
+      const fd = new FormData();
+      fd.append('sgo_file', file);
+      const res = await api.postFormData<{
+        success: boolean;
+        total_loaded: number;
+        updated_hm: string;
+      }>('/api/sgo/manual-upload', fd, { timeoutMs: 300000 });
+      const msg = `SGO atualizado! (${res.total_loaded} incidentes · ${res.updated_hm})`;
+      setAutSuccess(msg);
+      setAutToast(msg);
+      setTimeout(() => setAutToast((curr) => (curr === msg ? null : curr)), 6000);
+      await fetchDashboard(true);
+      if (selectedCf) await fetchTickets(selectedCf, selectedQueue);
+      return true;
+    } catch (err: any) {
+      setAutError(err?.message || 'Falha ao carregar arquivo SGO.');
+      return false;
+    } finally {
+      setAutLoading(false);
+    }
+  }
+
+  async function startAutGuidedCycle() {
+    setAutError(null);
+    setAutSuccess(null);
+    // Tenta vincular pasta Downloads via File System Access API (Edge/Chrome) para detectar o arquivo baixado automaticamente
+    if (!autDirHandleRef.current && typeof (window as any).showDirectoryPicker === 'function') {
+      try {
+        autDirHandleRef.current = await (window as any).showDirectoryPicker({ mode: 'read' });
+      } catch {
+        // Usuário cancelou ou navegador bloqueou; segue com seleção manual do arquivo baixado
+      }
+    }
+    window.open('https://outage.claro.com.br/inc/list', '_blank', 'noopener,noreferrer');
+    setAutCycleRunning(true);
+    setAutCycleStep(1);
+    setAutCountdownSec(0);
+  }
+
+  // Loop de monitoramento da pasta Downloads + contagem regressiva de 10 minutos (5 ciclos)
+  useEffect(() => {
+    if (!autCycleRunning) return;
+
+    const timer = window.setInterval(async () => {
+      if (autCountdownSec > 0) {
+        const next = autCountdownSec - 1;
+        setAutCountdownSec(next);
+        if (next === 0) {
+          if (autCycleStep >= 5) {
+            setAutCycleRunning(false);
+            setAutToast('SGO atualizado! Todos os 5 ciclos automáticos foram concluídos.');
+          } else {
+            setAutCycleStep((s) => s + 1);
+            window.open('https://outage.claro.com.br/inc/list', '_blank', 'noopener,noreferrer');
+          }
+        }
+        return;
+      }
+
+      // Se a pasta Downloads foi vinculada, procura o arquivo mais recente (.xlsx/.xls/.csv/.html)
+      const dirHandle = autDirHandleRef.current;
+      if (dirHandle && !autLoading) {
+        try {
+          let newestFile: File | null = null;
+          let newestTime = 0;
+          for await (const entry of dirHandle.values()) {
+            if (entry.kind !== 'file') continue;
+            const lname = (entry.name || '').toLowerCase();
+            if (!lname.endsWith('.xlsx') && !lname.endsWith('.xlsm') && !lname.endsWith('.xls') && !lname.endsWith('.csv') && !lname.endsWith('.html') && !lname.endsWith('.htm')) {
+              continue;
+            }
+            const f: File = await entry.getFile();
+            if (f.lastModified > newestTime) {
+              newestTime = f.lastModified;
+              newestFile = f;
+            }
+          }
+          if (newestFile) {
+            const key = `${newestFile.name}:${newestFile.lastModified}:${newestFile.size}`;
+            if (key !== autLastFileKeyRef.current && Date.now() - newestFile.lastModified < 15 * 60 * 1000) {
+              autLastFileKeyRef.current = key;
+              const ok = await uploadSgoFileDirect(newestFile);
+              if (ok) {
+                if (autCycleStep >= 5) {
+                  setAutCycleRunning(false);
+                } else {
+                  setAutCountdownSec(600); // 10 minutos
+                }
+              }
+            }
+          }
+        } catch {
+          // ignore read errors
+        }
+      }
+    }, 1000);
+
+    return () => window.clearInterval(timer);
+  }, [autCycleRunning, autCountdownSec, autCycleStep, autLoading]);
 
   async function handleAutSubmit(rawContent?: string) {
     const content = (rawContent ?? autText).trim();
@@ -3484,6 +3594,67 @@ export default function SgoPage() {
                 Por segurança dos navegadores, uma aba não pode ler outra aba diretamente sem permissão. Use o <strong>Botão 1-Clique</strong> na aba do SGO ou leia direto da <strong>Área de Transferência</strong>:
               </div>
 
+              <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/30 p-3.5 space-y-2.5">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div>
+                    <div className="text-xs font-bold text-emerald-300">
+                      Ciclo Automático Guiado (5x de 10 em 10 min)
+                    </div>
+                    <p className="text-[11px] text-slate-300 mt-0.5">
+                      Abre <code className="text-sky-300">outage.claro.com.br/inc/list</code>, carrega o arquivo após ser baixado, exibe <strong>"SGO atualizado"</strong> e repete 5 vezes a cada 10 minutos.
+                    </p>
+                  </div>
+                  {!autCycleRunning ? (
+                    <button
+                      type="button"
+                      onClick={startAutGuidedCycle}
+                      className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold cursor-pointer shrink-0"
+                    >
+                      Iniciar Ciclo (5x / 10 min)
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAutCycleRunning(false);
+                        setAutCountdownSec(0);
+                      }}
+                      className="px-3.5 py-2 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-extrabold cursor-pointer shrink-0"
+                    >
+                      Parar Ciclo ({autCycleStep}/5)
+                    </button>
+                  )}
+                </div>
+
+                {autCycleRunning && (
+                  <div className="rounded-lg bg-[#090C13] border border-white/10 p-2.5 flex items-center justify-between gap-2 flex-wrap text-xs">
+                    <span className="text-emerald-300 font-semibold">
+                      {autCountdownSec > 0
+                        ? `Ciclo ${autCycleStep}/5 concluído · Próxima carga em ${Math.floor(autCountdownSec / 60)}m ${String(autCountdownSec % 60).padStart(2, '0')}s`
+                        : `Ciclo ${autCycleStep}/5 · Aguardando arquivo baixado de outage.claro.com.br/inc/list...`}
+                    </span>
+                    <label className="px-3 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-bold cursor-pointer">
+                      Selecionar Arquivo Baixado
+                      <input
+                        type="file"
+                        accept=".xlsx,.xlsm,.xls,.csv,.html,.htm"
+                        className="hidden"
+                        onChange={async (e) => {
+                          const f = e.target.files?.[0];
+                          if (!f) return;
+                          const ok = await uploadSgoFileDirect(f);
+                          if (ok) {
+                            if (autCycleStep >= 5) setAutCycleRunning(false);
+                            else setAutCountdownSec(600);
+                          }
+                        }}
+                      />
+                    </label>
+                  </div>
+                )}
+              </div>
+
+              {/* Opção 1: Bookmarklet 1-Clique na aba outage.claro.com.br/inc/list */}
               <div className="rounded-xl bg-white/[0.03] border border-white/10 p-3.5 space-y-2">
                 <div className="text-xs font-bold text-emerald-300">
                   1. Botão 1-Clique na aba outage.claro.com.br/inc/list
@@ -3972,6 +4143,11 @@ export default function SgoPage() {
               )}
             </div>
           </div>
+        </div>
+      )}
+      {autToast && (
+        <div className="fixed bottom-5 right-5 z-[60] px-4 py-2.5 rounded-xl bg-emerald-600 text-white text-xs font-bold shadow-2xl border border-emerald-400/40">
+          {autToast}
         </div>
       )}
     </div>
