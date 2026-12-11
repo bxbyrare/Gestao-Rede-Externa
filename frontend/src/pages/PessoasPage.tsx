@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  Check,
   ClipboardList,
+  Copy,
   Download,
   FileCheck,
   MessageCircle,
@@ -432,13 +434,40 @@ export default function PessoasPage() {
     alert('Ficha do colaborador copiada para o WhatsApp!');
   }
 
-  function sendWhatsapp(p: Technician) {
-    const text = `*CADASTRO DE COLABORADOR - CLARO REDE EXTERNA*\n\n` +
+  const [copiedPartialId, setCopiedPartialId] = useState<number | null>(null);
+
+  function formatPartialWhatsapp(p: Technician) {
+    return `*CADASTRO DE COLABORADOR - CLARO REDE EXTERNA*\n\n` +
       `*Nome:* ${p.name || 'N/A'}\n` +
       `*CPF:* ${p.cpf || 'N/A'}\n` +
       `*Empresa:* ${p.company || 'N/A'}\n` +
       `*Telefone:* ${p.phone || 'N/A'}\n` +
       `*Cargo:* ${p.role || 'N/A'}`;
+  }
+
+  function copyPartial(p: Technician) {
+    const text = formatPartialWhatsapp(p);
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(text).catch(() => {});
+    } else {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        document.execCommand('copy');
+      } finally {
+        document.body.removeChild(ta);
+      }
+    }
+    setCopiedPartialId(p.id);
+    setTimeout(() => setCopiedPartialId((curr) => (curr === p.id ? null : curr)), 2000);
+  }
+
+  function sendWhatsapp(p: Technician) {
+    const text = formatPartialWhatsapp(p);
     window.open(`https://api.whatsapp.com/send?text=${encodeURIComponent(text)}`, '_blank', 'noopener,noreferrer');
   }
 
@@ -671,6 +700,18 @@ export default function PessoasPage() {
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
                           )}
+                          <button
+                            onClick={() => copyPartial(p)}
+                            aria-label="Copiar parcial"
+                            title="Copiar dados parciais (mesmo resumo do WhatsApp)"
+                            className="w-8 h-8 rounded-lg bg-white/[0.04] border border-white/10 flex items-center justify-center text-[var(--color-text-muted)] hover:text-emerald-400 hover:bg-emerald-500/10 transition-colors cursor-pointer"
+                          >
+                            {copiedPartialId === p.id ? (
+                              <Check className="w-3.5 h-3.5 text-emerald-400" />
+                            ) : (
+                              <Copy className="w-3.5 h-3.5" />
+                            )}
+                          </button>
                         </div>
                       </td>
                     </tr>
