@@ -62,22 +62,22 @@ html[data-theme="dim"] {
 }
 
 html[data-theme="claro"] {
-  --color-bg-canvas: #140406;
-  --color-bg-surface: #22080c;
-  --color-bg-surface-raised: #330b11;
-  --color-bg-surface-hover: #3d0f16;
-  --color-border-subtle: rgba(226, 6, 19, 0.25);
-  --color-border-strong: rgba(226, 6, 19, 0.48);
+  --color-bg-canvas: #7f0910;
+  --color-bg-surface: #5e060b;
+  --color-bg-surface-raised: #960b14;
+  --color-bg-surface-hover: #ad0d17;
+  --color-border-subtle: rgba(255, 255, 255, 0.2);
+  --color-border-strong: rgba(255, 255, 255, 0.36);
   --color-text-primary: #ffffff;
-  --color-text-secondary: #fecaca;
-  --color-text-muted: #fca5a5;
+  --color-text-secondary: #ffe4e6;
+  --color-text-muted: #fecdd3;
   --color-accent: #e20613;
-  --color-accent-hover: #ff1e2d;
+  --color-accent-hover: #ff2432;
   color-scheme: dark;
 }
 
 html[data-theme="claro"] body {
-  background: radial-gradient(circle at top right, #2e070c 0%, #140406 58%, #0c0204 100%) !important;
+  background: radial-gradient(circle at top right, #b90913 0%, #7f0910 55%, #4d0408 100%) !important;
   color: #ffffff;
 }
 
