@@ -74,8 +74,8 @@ const THEME_LABELS: Record<ThemePref, string> = {
   claro: 'Perfil Claro',
 };
 
-export function resolveVisualTheme(pref: ThemePref): 'dark' | 'light' | 'claro' {
-  if (pref === 'light' || pref === 'claro') return pref;
+export function resolveVisualTheme(pref: ThemePref): 'dark' | 'light' {
+  if (pref === 'light') return 'light';
   return 'dark';
 }
 
@@ -96,7 +96,7 @@ export function applyDocumentTheme(pref: ThemePref) {
   }
   const metaThemeColor = document.querySelector('meta[name="theme-color"]');
   if (metaThemeColor) {
-    const color = resolved === 'light' ? '#ffffff' : resolved === 'claro' ? '#140406' : '#030305';
+    const color = resolved === 'light' ? '#ffffff' : '#030305';
     metaThemeColor.setAttribute('content', color);
   }
 }

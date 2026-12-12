@@ -20728,12 +20728,10 @@ def _sgo_classify_queue(col_l_raw, col_n_raw):
         return "MDU"
 
     if "OPTICA" in l_norm or "OTICA" in l_norm or "FIBRA" in l_norm or l_norm in ("FO", "REDE FO"):
-        if "GPON" in n_norm or "FTTH" in n_norm:
+        if "GPON" in n_norm or "FTTH" in n_norm or "MDU" in n_norm:
             return "GPON"
         if "HFC" in n_norm:
             return "FO"
-        if "MDU" in n_norm:
-            return "MDU"
         return "FO"
 
     if l_norm == "GPON":

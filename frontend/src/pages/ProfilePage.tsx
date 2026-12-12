@@ -75,22 +75,6 @@ const THEME_OPTIONS: ThemeOption[] = [
     previewMuted: '#111827',
     previewBorder: 'rgba(0,0,0,0.22)',
   },
-  {
-    id: 'claro',
-    title: 'Perfil Claro',
-    badge: 'Identidade Claro',
-    badgeClass: 'bg-red-500/20 text-red-300 border-red-500/40',
-    subtitle: 'Tema vermelho institucional Claro (#E20613) com superfície carmesim profunda e alto contraste.',
-    recommendation: 'Ideal para quem prefere a identidade visual vermelha da Claro em toda a operação.',
-    luminance: 'Vermelho Claro • Alto Contraste',
-    icon: Sparkles,
-    previewBg: '#140406',
-    previewSurface: '#22080c',
-    previewRaised: '#330b11',
-    previewText: '#ffffff',
-    previewMuted: '#fca5a5',
-    previewBorder: 'rgba(226,6,19,0.42)',
-  },
 ];
 
 export default function ProfilePage() {
@@ -437,7 +421,7 @@ export default function ProfilePage() {
               </span>
             ) : (
               <span className="inline-flex items-center gap-1.5 text-[11px] font-mono px-3 py-1.5 rounded-xl bg-white/[0.03] border border-white/[0.08] text-neutral-400">
-                Renderizando: <strong className="text-white uppercase">{resolvedNow === 'light' ? 'Claro Branco' : resolvedNow === 'claro' ? 'Perfil Claro' : 'Obsidian'}</strong>
+                Renderizando: <strong className="text-white uppercase">{resolvedNow === 'light' ? 'Claro Branco' : 'Obsidian'}</strong>
               </span>
             )}
           </div>

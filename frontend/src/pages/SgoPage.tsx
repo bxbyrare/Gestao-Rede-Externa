@@ -2422,9 +2422,9 @@ export default function SgoPage() {
                               <span
                                 className="text-xs font-mono font-bold text-sky-300 truncate select-text"
                                 data-allow-copy="true"
-                                title={t.node_name || '-'}
+                                title={t.topologia || t.node_name || '-'}
                               >
-                                {t.node_name || '-'}
+                                {t.topologia || t.node_name || '-'}
                               </span>
                             </div>
                           </div>
