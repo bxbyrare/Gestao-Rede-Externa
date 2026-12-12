@@ -628,6 +628,10 @@ export default function SgoPage() {
     setManualUploading(true);
     setManualUploadError(null);
     setManualUploadResult(null);
+    // Carga manual tem prioridade máxima: cancela qualquer processo automático em andamento
+    setAutCycleRunning(false);
+    setAutCycleStep(0);
+    setAutCountdownSec(0);
     try {
       const fd = new FormData();
       fd.append('sgo_file', manualSgoFile);
@@ -2382,8 +2386,8 @@ export default function SgoPage() {
                             </div>
                           </div>
 
-                          {/* Linha 3: Topologia (Col. N), Tipo de Outage (Col. I) e Nome do Node (Col. P) */}
-                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
+                          {/* Linha 3: Topologia (Col. N), Tipo de Outage (Col. I) e Nome do Node (Col. P) em linhas separadas */}
+                          <div className="grid grid-cols-1 gap-1.5">
                             <div className="flex items-center gap-1.5 min-w-0 bg-white/[0.03] border border-white/10 rounded-xl px-2.5 py-1.5">
                               <Network className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                               <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 shrink-0">
