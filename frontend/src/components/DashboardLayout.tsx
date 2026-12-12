@@ -228,7 +228,7 @@ export default function DashboardLayout() {
   if (user && !user.totp_verified) {
     return (
       <div className="anti-print-protected min-h-dvh flex items-center justify-center relative overflow-x-clip bg-[#030305] text-white">
-        <GsapSecurityBackground />
+        {document.documentElement.getAttribute('data-theme') !== 'claro' && <GsapSecurityBackground />}
         <AntiPrintGuard />
         <AuthenticatorModal />
       </div>
@@ -238,7 +238,7 @@ export default function DashboardLayout() {
   return (
     <div className="dashboard-theme-scope anti-print-protected min-h-dvh flex relative bg-[#030305] text-white overflow-x-clip">
       {/* Precision Lagos Digital Architecture Blueprint Background (adapts to dark, dim & light) */}
-      <GsapSecurityBackground />
+      {document.documentElement.getAttribute('data-theme') !== 'claro' && <GsapSecurityBackground />}
       <AntiPrintGuard />
 
       {/* Mandatory Blocking Modal if user has no email registered */}
