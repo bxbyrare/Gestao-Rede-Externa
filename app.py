@@ -21089,23 +21089,22 @@ def _parse_sgo_row_stream(rows_iter):
         c1_norm = _sgo_norm_ascii_upper(row[1] if len(row) > 1 else "")
 
         if row_pos <= 4 and (c0_norm in header_tokens or c1_norm in ("CIDADE", "MUNICIPIO", "LOCALIDADE")):
-            if len(row) < 16:
-                norm_hdrs = [_sgo_norm_ascii_upper(h) for h in row]
-                for h_idx, h_val in enumerate(norm_hdrs):
-                    if h_val in ("INCIDENTE", "CHAMADO", "TICKET"):
-                        idx_inc = h_idx
-                    elif h_val in ("CIDADE", "MUNICIPIO"):
-                        idx_city = h_idx
-                    elif "INICIO" in h_val or "ABERTURA" in h_val:
-                        idx_ini = h_idx
-                    elif "OUTAGE" in h_val:
-                        idx_outage = h_idx
-                    elif h_val in ("REDE", "TIPO REDE", "TIPO DE REDE", "TECNOLOGIA"):
-                        idx_rede = h_idx
-                    elif "TOPOLOGIA" in h_val:
-                        idx_topo = h_idx
-                    elif "NODE" in h_val:
-                        idx_node = h_idx
+            norm_hdrs = [_sgo_norm_ascii_upper(h) for h in row]
+            for h_idx, h_val in enumerate(norm_hdrs):
+                if h_val in ("INCIDENTE", "CHAMADO", "TICKET"):
+                    idx_inc = h_idx
+                elif h_val in ("CIDADE", "MUNICIPIO", "LOCALIDADE"):
+                    idx_city = h_idx
+                elif "INICIO" in h_val or "ABERTURA" in h_val:
+                    idx_ini = h_idx
+                elif "OUTAGE" in h_val or h_val in ("CAT. OP. 2", "CAT OP 2", "TIPO OUTAGE", "TIPO DE OUTAGE"):
+                    idx_outage = h_idx
+                elif h_val in ("REDE", "TIPO REDE", "TIPO DE REDE", "TECNOLOGIA", "CAT. OP. 3", "CAT OP 3"):
+                    idx_rede = h_idx
+                elif "TOPOLOGIA" in h_val:
+                    idx_topo = h_idx
+                elif "NODE" in h_val or h_val in ("NOME DO NODE", "ELEMENTO"):
+                    idx_node = h_idx
             continue
 
         inc_raw = _sgo_clean_str(row[idx_inc] if idx_inc < len(row) else None)
