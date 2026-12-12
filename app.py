@@ -21432,7 +21432,7 @@ def api_sgo_dashboard():
         return jsonify({"error": "Falha ao carregar painel SGO."}), 500
 
 
-def _ingest_sgo_parsed_batch(parsed_tickets, uploader, now_brt):
+def _ingest_sgo_parsed_batch(parsed_tickets, uploader, now_brt, force_priority=False):
     """Persiste lote SGO no PostgreSQL (arquivamento de sanadas, upsert preservando notas/status/endereço e meta)."""
     conn = None
     cur = None
@@ -21446,7 +21446,17 @@ def _ingest_sgo_parsed_batch(parsed_tickets, uploader, now_brt):
         lock_row = cur.fetchone()
         locked = bool(lock_row and lock_row.get("locked"))
         if not locked:
-            return {"error": "Atualização da base SGO já está em andamento. Aguarde alguns segundos e tente novamente."}, 409
+            if force_priority:
+                try:
+                    cur.execute(
+                        "SELECT pg_terminate_backend(pid) FROM pg_locks WHERE locktype = 'advisory' AND objid = 984513 AND pid <> pg_backend_pid();"
+                    )
+                    cur.execute("SELECT pg_advisory_lock(984513);")
+                    locked = True
+                except Exception:
+                    locked = False
+            if not locked:
+                return {"error": "Atualização da base SGO já está em andamento. Aguarde alguns segundos e tente novamente."}, 409
 
         cur.execute("SELECT ticket_key, first_seen_at FROM sgo_tickets;")
         existing_rows = cur.fetchall()
@@ -21620,7 +21630,7 @@ def api_sgo_manual_upload():
             150,
         ) or 'Operador'
 
-        payload, status_code = _ingest_sgo_parsed_batch(parsed_tickets, uploader, now_brt)
+        payload, status_code = _ingest_sgo_parsed_batch(parsed_tickets, uploader, now_brt, force_priority=True)
         if status_code == 200:
             log_action(session.get('user_id'), session.get('username'), f"Base SGO atualizada manualmente ({len(parsed_tickets)} incidentes ativos)")
         return jsonify(payload), status_code
@@ -21679,7 +21689,7 @@ def api_sgo_auto_ingest():
             return jsonify({"error": "Nenhum incidente SGO válido encontrado no conteúdo enviado."}), 400
 
         uploader = _sgo_clean_str(request.headers.get('X-SGO-Source') or 'Automação SGO', 150) or 'Automação SGO'
-        payload, status_code = _ingest_sgo_parsed_batch(parsed_tickets, uploader, now_brt)
+        payload, status_code = _ingest_sgo_parsed_batch(parsed_tickets, uploader, now_brt, force_priority=False)
         return jsonify(payload), status_code
     except ValueError as ve:
         return jsonify({"error": str(ve)}), 400
