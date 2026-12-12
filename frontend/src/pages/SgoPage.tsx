@@ -473,6 +473,35 @@ export default function SgoPage() {
   const [autToast, setAutToast] = useState<string | null>(null);
   const autDirHandleRef = useRef<any>(null);
   const autLastFileKeyRef = useRef<string>('');
+  const enderecosInputRef = useRef<HTMLInputElement | null>(null);
+  const [uploadingEnderecos, setUploadingEnderecos] = useState(false);
+
+  async function handleEnderecosUpload(file: File | undefined) {
+    if (!file) return;
+    setUploadingEnderecos(true);
+    try {
+      const fd = new FormData();
+      fd.append('file', file);
+      const res = await fetch('/api/sgo/upload-enderecos', {
+        method: 'POST',
+        body: fd,
+        credentials: 'include',
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        alert(data?.error || 'Erro ao subir planilha de endereços.');
+        return;
+      }
+      const msg = `Endereços atualizados: ${data.added_or_updated} node(s) importado(s) (total: ${data.total_nodes}).`;
+      setAutToast(msg);
+      setTimeout(() => setAutToast((curr) => (curr === msg ? null : curr)), 6000);
+    } catch (err: any) {
+      alert(err?.message || 'Erro ao enviar planilha de endereços.');
+    } finally {
+      setUploadingEnderecos(false);
+      if (enderecosInputRef.current) enderecosInputRef.current.value = '';
+    }
+  }
 
   const fetchDashboard = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
@@ -1448,6 +1477,24 @@ export default function SgoPage() {
           >
             <Sparkles className="w-3.5 h-3.5" />
             AUT
+          </button>
+
+          <input
+            ref={enderecosInputRef}
+            type="file"
+            accept=".xlsx,.xlsm,.xls,.csv"
+            className="hidden"
+            onChange={(e) => handleEnderecosUpload(e.target.files?.[0])}
+          />
+          <button
+            type="button"
+            disabled={uploadingEnderecos}
+            onClick={() => enderecosInputRef.current?.click()}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/35 text-sky-300 transition cursor-pointer disabled:opacity-50"
+            title="Subir nova planilha de endereços e referências para todas as caixas (FO, MDU, GPON, HFC)"
+          >
+            <Upload className="w-3.5 h-3.5" />
+            {uploadingEnderecos ? 'Enviando...' : 'Subir Endereços'}
           </button>
 
           <button

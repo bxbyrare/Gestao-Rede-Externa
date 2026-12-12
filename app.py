@@ -21099,9 +21099,9 @@ def _parse_sgo_row_stream(rows_iter):
                     idx_ini = h_idx
                 elif "OUTAGE" in h_val or h_val in ("CAT. OP. 2", "CAT OP 2", "TIPO OUTAGE", "TIPO DE OUTAGE"):
                     idx_outage = h_idx
-                elif h_val in ("REDE", "TIPO REDE", "TIPO DE REDE", "TECNOLOGIA", "CAT. OP. 3", "CAT OP 3"):
+                elif h_val in ("REDE", "TIPO REDE", "TIPO DE REDE", "TECNOLOGIA", "CAT. PROD. 2", "CAT PROD 2", "CAT PROD. 2"):
                     idx_rede = h_idx
-                elif "TOPOLOGIA" in h_val:
+                elif "TOPOLOGIA" in h_val or h_val in ("CAT. PROD. 3", "CAT PROD 3", "CAT PROD. 3"):
                     idx_topo = h_idx
                 elif "NODE" in h_val or h_val in ("NOME DO NODE", "ELEMENTO"):
                     idx_node = h_idx
@@ -21689,6 +21689,84 @@ def api_sgo_auto_ingest():
         print("[SGO AUTO INGEST ERROR]", e)
         traceback.print_exc()
         return jsonify({"error": f"Falha na ingestão automática SGO ({type(e).__name__})."}), 500
+
+
+@app.route('/api/sgo/upload-enderecos', methods=['POST'])
+@login_required
+def api_sgo_upload_enderecos():
+    """Recebe planilha de endereços (.xlsx/.xls/.csv) e atualiza data/sgo_enderecos.json para todas as caixas SGO."""
+    global _SGO_ENDERECOS_CACHE
+    f = request.files.get('file') or request.files.get('enderecos_file')
+    if not f or not (f.filename or '').strip():
+        return jsonify({"error": "Nenhum arquivo de endereços enviado."}), 400
+    raw = f.read() or b''
+    if not raw:
+        return jsonify({"error": "O arquivo enviado está vazio."}), 400
+
+    fname = (f.filename or '').lower()
+    rows = []
+    try:
+        if raw[:4] == b"PK\x03\x04" or fname.endswith(('.xlsx', '.xlsm')):
+            import openpyxl
+            wb = openpyxl.load_workbook(io.BytesIO(raw), read_only=True, data_only=True)
+            ws = wb.active
+            if ws is not None:
+                rows = list(ws.iter_rows(values_only=True, max_col=20))
+            wb.close()
+        elif raw[:8] == b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" or fname.endswith('.xls'):
+            import xlrd
+            book = xlrd.open_workbook(file_contents=raw)
+            sh = book.sheet_by_index(0)
+            rows = [[sh.cell_value(r, c) for c in range(min(sh.ncols, 20))] for r in range(sh.nrows)]
+        else:
+            import csv
+            text = raw.decode('utf-8-sig', errors='replace')
+            delim = ';' if text.count(';') >= text.count(',') else ','
+            rows = list(csv.reader(io.StringIO(text), delimiter=delim))
+    except Exception as exc:
+        return jsonify({"error": f"Falha ao ler arquivo de endereços: {exc}"}), 400
+
+    if not rows:
+        return jsonify({"error": "Planilha de endereços vazia."}), 400
+
+    idx_node, idx_end, idx_ref = 0, 1, 2
+    start_row = 0
+    for r_i, r in enumerate(rows[:5]):
+        hdrs = [_sgo_norm_ascii_upper(c) for c in r]
+        if any("NODE" in h or "ENDERECO" in h for h in hdrs):
+            for c_i, h in enumerate(hdrs):
+                if "NODE" in h:
+                    idx_node = c_i
+                elif "ENDERECO" in h or "LOGRADOURO" in h or "RUA" in h:
+                    idx_end = c_i
+                elif "NUMERO" in h or "REFERENCIA" in h or "REF" in h:
+                    idx_ref = c_i
+            start_row = r_i + 1
+            break
+
+    emap = dict(_sgo_load_enderecos_map() or {})
+    updated = 0
+    for r in rows[start_row:]:
+        if not r or idx_node >= len(r):
+            continue
+        node_norm = _sgo_norm_ascii_upper(r[idx_node])
+        if not node_norm:
+            continue
+        end_val = _sgo_clean_str(r[idx_end] if idx_end < len(r) else "", 300)
+        ref_val = _sgo_clean_str(r[idx_ref] if idx_ref < len(r) else "", 255)
+        if not end_val and not ref_val:
+            continue
+        emap[node_norm] = {"e": end_val, "r": ref_val}
+        updated += 1
+
+    base_dir = os.path.dirname(os.path.abspath(__file__))
+    json_path = os.path.join(base_dir, "data", "sgo_enderecos.json")
+    os.makedirs(os.path.dirname(json_path), exist_ok=True)
+    with open(json_path, "w", encoding="utf-8") as jf:
+        json.dump(emap, jf, ensure_ascii=False)
+    _SGO_ENDERECOS_CACHE = emap
+
+    return jsonify({"ok": True, "added_or_updated": updated, "total_nodes": len(emap)}), 200
 
 
 @app.route('/api/sgo/tickets', methods=['GET'])
