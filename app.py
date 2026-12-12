@@ -4403,6 +4403,8 @@ REACT_DIST = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'frontend'
 def serve_react_app():
     resp = make_response(send_from_directory(REACT_DIST, 'index.html'))
     resp.headers['Cache-Control'] = 'no-cache, no-store, must-revalidate'
+    resp.headers['CDN-Cache-Control'] = 'no-store'
+    resp.headers['Cloudflare-CDN-Cache-Control'] = 'no-store'
     resp.headers['Pragma'] = 'no-cache'
     resp.headers['Expires'] = '0'
     return resp
@@ -4410,12 +4412,25 @@ def serve_react_app():
 @app.route('/assets/<path:filename>')
 def react_assets(filename):
     assets_dir = os.path.join(REACT_DIST, 'assets')
+    norm_assets = os.path.normpath(assets_dir)
     full_path = os.path.normpath(os.path.join(assets_dir, filename))
-    if not full_path.startswith(os.path.normpath(assets_dir)) or not os.path.isfile(full_path):
+    if not full_path.startswith(norm_assets):
         return Response("Asset not found", status=404, mimetype="text/plain")
-    resp = send_from_directory(assets_dir, filename)
-    resp.headers['Cache-Control'] = 'public, max-age=31536000, immutable'
-    return resp
+    if os.path.isfile(full_path):
+        resp = send_from_directory(assets_dir, filename)
+        resp.headers['Cache-Control'] = 'public, max-age=31536000, immutable'
+        return resp
+    # Fallback for stale index.html requesting an older Vite chunk hash
+    m = re.match(r'^([A-Za-z0-9_-]+)-[A-Za-z0-9_-]+\.(js|css)$', filename)
+    if m and os.path.isdir(assets_dir):
+        prefix, ext = m.group(1), m.group(2)
+        pattern = re.compile(r'^' + re.escape(prefix) + r'-[A-Za-z0-9_-]+\.' + re.escape(ext) + r'$')
+        for entry in os.listdir(assets_dir):
+            if pattern.match(entry):
+                resp = send_from_directory(assets_dir, entry)
+                resp.headers['Cache-Control'] = 'no-cache, must-revalidate'
+                return resp
+    return Response("Asset not found", status=404, mimetype="text/plain")
 
 @app.route('/logout')
 def logout():
