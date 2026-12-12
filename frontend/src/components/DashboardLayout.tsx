@@ -5,6 +5,7 @@ import {
   ClipboardCheck, FolderKanban, FileText, Route as RouteIcon, BarChart3,
   Settings, Menu, X, LogOut, BellRing, ShieldCheck, CheckSquare,
   UserCheck, AlertTriangle, ArrowRight, CalendarCheck, Activity, Compass, Radio,
+  ChevronDown, LayoutGrid,
 } from 'lucide-react';
 import gsap from 'gsap';
 import { useAuth } from '../state/AuthContext';
@@ -42,23 +43,26 @@ const NAV_ITEMS = [
   { to: '/sgo', label: 'SGO', icon: Radio },
   { to: '/favoritos', label: 'Favoritos', icon: Star },
   { to: '/area-de-trabalho', label: 'Área de Trabalho', icon: Briefcase },
-  { to: '/pessoas', label: 'Pessoas', icon: Users },
-  { to: '/veiculos', label: 'Veículos', icon: Truck },
   { to: '/buscador', label: 'Buscador', icon: Search },
-  { to: '/auditoria', label: 'Auditoria', icon: ShieldCheck },
-  { to: '/aceitacao', label: 'Aceitação', icon: CheckSquare },
   { to: '/pos-evento', label: 'Pós Evento', icon: CalendarCheck },
   { to: '/preventiva', label: 'Preventiva', icon: Compass },
   { to: '/mapa-eventos', label: 'Mapa de Eventos', icon: MapPinned },
-  { to: '/avaliacao', label: 'Avaliação', icon: ClipboardCheck },
   { to: '/projetos', label: 'Projetos', icon: FolderKanban },
   { to: '/formularios', label: 'Formulários', icon: FileText },
   { to: '/rotas', label: 'Rotas', icon: RouteIcon },
   { to: '/indicadores', label: 'Indicadores', icon: BarChart3 },
   { to: '/escala', label: 'Escala', icon: CalendarDays, inDev: true },
   { to: '/financeiro', label: 'Financeiro', icon: Wallet, inDev: true },
-  { to: '/notificacoes', label: 'Notificações', icon: BellRing },
   { to: '/perfil', label: 'Meu Perfil', icon: UserCheck },
+];
+
+const GESTAO_ITEMS = [
+  { to: '/pessoas', label: 'Pessoas', icon: Users },
+  { to: '/veiculos', label: 'Veículos', icon: Truck },
+  { to: '/auditoria', label: 'Auditoria', icon: ShieldCheck },
+  { to: '/aceitacao', label: 'Aceitação', icon: CheckSquare },
+  { to: '/avaliacao', label: 'Avaliação', icon: ClipboardCheck },
+  { to: '/notificacoes', label: 'Notificações', icon: BellRing },
   { to: '/gerenciamento', label: 'Gerenciamento', icon: Settings },
 ];
 
@@ -102,6 +106,12 @@ export default function DashboardLayout() {
   const navigate = useNavigate();
   const location = useLocation();
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const isGestaoRoute = GESTAO_ITEMS.some((g) => location.pathname.startsWith(g.to));
+  const [gestaoOpen, setGestaoOpen] = useState(isGestaoRoute);
+
+  useEffect(() => {
+    if (isGestaoRoute) setGestaoOpen(true);
+  }, [isGestaoRoute]);
   const [dismissBanner, setDismissBanner] = useState(() => {
     try {
       return localStorage.getItem('claro_dismiss_profile_banner') === '1';
@@ -331,6 +341,59 @@ export default function DashboardLayout() {
               </NavLink>
             );
           })}
+
+          <div className="pt-1">
+            <button
+              type="button"
+              onClick={() => setGestaoOpen((prev) => !prev)}
+              aria-expanded={gestaoOpen}
+              className={`relative z-10 w-full group flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-semibold transition-colors duration-200 ${
+                isGestaoRoute
+                  ? 'text-white bg-white/[0.06]'
+                  : 'text-neutral-400 hover:bg-white/[0.04] hover:text-white'
+              }`}
+            >
+              <GlassIcon icon={LayoutGrid} active={isGestaoRoute} size={16} />
+              <span className="truncate">Gestão</span>
+              <ChevronDown
+                className={`ml-auto w-4 h-4 transition-transform duration-200 ${
+                  gestaoOpen ? 'rotate-180' : ''
+                }`}
+              />
+            </button>
+
+            {gestaoOpen && (
+              <div className="mt-1 ml-3 pl-3 border-l border-white/10 space-y-1">
+                {GESTAO_ITEMS.map((item) => {
+                  const Icon = item.icon;
+                  return (
+                    <NavLink
+                      key={item.to}
+                      to={item.to}
+                      onClick={() => setMobileNavOpen(false)}
+                      className={({ isActive }) =>
+                        `relative z-10 group flex items-center gap-3 px-3 py-2 rounded-xl text-sm font-semibold transition-colors duration-200 ${
+                          isActive
+                            ? 'text-white'
+                            : 'text-neutral-400 hover:bg-white/[0.04] hover:text-white border border-transparent'
+                        }`
+                      }
+                    >
+                      {({ isActive }) => (
+                        <div
+                          data-active={isActive ? 'true' : 'false'}
+                          className="flex items-center gap-3 w-full min-w-0"
+                        >
+                          <GlassIcon icon={Icon} active={isActive} size={15} />
+                          <span className="truncate">{item.label}</span>
+                        </div>
+                      )}
+                    </NavLink>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         </nav>
 
         <div className="p-3 border-t border-white/[0.06] space-y-2">
