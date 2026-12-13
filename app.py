@@ -22614,22 +22614,86 @@ def api_rotas_analyze_otdr():
 
     text = _extract_pdf_text_fallback(raw)
     lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    flat_text = " ".join(lines)
 
-    wavelength_m = re.search(r"(1310|1550|1625|1490)\s*nm", text, re.I)
+    wavelength_m = re.search(r"(1310|1550|1625|1490)\s*nm", flat_text, re.I)
     wavelength = f"{wavelength_m.group(1)} nm" if wavelength_m else "Não identificado"
 
-    dist_total_m = re.search(r"(?:total\s*(?:length|distance|dist[âa]ncia)|comprimento|span\s*length)[:\s]*([0-9]+[.,][0-9]+)\s*(km|m)", text, re.I)
-    total_distance = f"{dist_total_m.group(1)} {dist_total_m.group(2)}" if dist_total_m else "Não identificado"
+    dist_total_m = re.search(
+        r"(?:total\s*(?:length|distance|dist[âa]ncia)|comprimento|span\s*length|fim\s*da\s*fibra\s*m?)[:\s]*([0-9]+[.,][0-9]+)\s*(km|m)?",
+        flat_text,
+        re.I,
+    )
+    if dist_total_m:
+        u = dist_total_m.group(2) or ("m" if float(dist_total_m.group(1).replace(",", ".")) > 500 else "km")
+        total_distance = f"{dist_total_m.group(1)} {u}"
+    else:
+        total_distance = "Não identificado"
 
-    loss_total_m = re.search(r"(?:total\s*loss|perda\s*total|span\s*loss)[:\s]*([0-9]+[.,][0-9]+)\s*dB", text, re.I)
+    loss_total_m = re.search(
+        r"(?:total\s*loss|perda\s*total\s*(?:db)?|span\s*loss)[:\s]*([0-9]+[.,][0-9]+)\s*(?:dB)?",
+        flat_text,
+        re.I,
+    )
     total_loss = f"{loss_total_m.group(1)} dB" if loss_total_m else "Não identificado"
 
-    avg_att_m = re.search(r"(?:avg\.?\s*loss|atenua[çc][ãa]o\s*m[ée]dia|average\s*attenuation)[:\s]*([0-9]+[.,][0-9]+)\s*dB/km", text, re.I)
+    avg_att_m = re.search(
+        r"(?:avg\.?\s*loss|atenua[çc][ãa]o\s*m[ée]dia|perda\s*m[ée]dia\s*(?:db/km)?|average\s*attenuation)[:\s]*([0-9]+[.,][0-9]+)\s*(?:dB/km)?",
+        flat_text,
+        re.I,
+    )
     avg_attenuation = f"{avg_att_m.group(1)} dB/km" if avg_att_m else "Não identificado"
 
     measurements = []
     attenuation_issues = []
     cable_change_points = []
+
+    def _add_event(ev_idx, dist_str, loss_val, refl_val, att_val, ev_type_hint=""):
+        dist_num = float(dist_str.replace(",", "."))
+        dist_label = f"{dist_num:.2f} m" if dist_num > 500 else f"{dist_num:.3f} km"
+        if "end" in ev_type_hint or "fim" in ev_type_hint:
+            ev_type = "Fim da Fibra"
+        elif "conn" in ev_type_hint or "conec" in ev_type_hint or (refl_val is not None and refl_val > -55):
+            ev_type = "Conector / Reflexão"
+        elif "bend" in ev_type_hint or "dobr" in ev_type_hint:
+            ev_type = "Macrocurvatura"
+        else:
+            ev_type = "Fusão / Emenda"
+
+        status = "OK"
+        if loss_val > 0.30 and ev_type == "Fusão / Emenda":
+            status = "Atenuação Alta"
+            attenuation_issues.append(
+                f"Evento #{ev_idx} ({dist_label}): perda de {loss_val:.3f} dB acima do limite recomendado (0.30 dB) — verificar fusão/emenda."
+            )
+        elif loss_val > 0.75:
+            status = "Atenuação Crítica"
+            attenuation_issues.append(
+                f"Evento #{ev_idx} ({dist_label}): perda elevada de {loss_val:.3f} dB — possível conector sujo, macrocurvatura ou cabo danificado."
+            )
+        if att_val is not None and att_val > 0.40:
+            if status == "OK":
+                status = "Trecho Degradado"
+            attenuation_issues.append(
+                f"Trecho no evento #{ev_idx} ({dist_label}): atenuação linear de {att_val:.3f} dB/km acima do padrão."
+            )
+            cable_change_points.append(
+                f"Ponto {dist_label} (Evento #{ev_idx}): possível ponto de troca de cabo ou trecho com fibra degradada ({att_val:.3f} dB/km)."
+            )
+        if refl_val is not None and refl_val > -40.0:
+            cable_change_points.append(
+                f"Ponto {dist_label} (Evento #{ev_idx}): reflexão elevada ({refl_val:.2f} dB) — possível emenda mecânica, conector ou transição/troca de cabo."
+            )
+
+        measurements.append({
+            "evento": str(ev_idx),
+            "distancia": dist_label,
+            "tipo": ev_type,
+            "perda_db": f"{loss_val:.3f} dB",
+            "refletancia_db": f"{refl_val:.2f} dB" if refl_val is not None else "-",
+            "atenuacao_db_km": f"{att_val:.3f} dB/km" if att_val is not None else "-",
+            "status": status,
+        })
 
     row_re = re.compile(
         r"^(?P<idx>\d{1,3})\s+"
@@ -22643,56 +22707,38 @@ def api_rotas_analyze_otdr():
         m = row_re.match(ln)
         if not m:
             continue
-        ev_idx = m.group("idx")
-        dist_val = m.group("dist").replace(",", ".")
-        loss_val = float(m.group("loss").replace(",", "."))
-        refl_val = float(m.group("refl").replace(",", ".")) if m.group("refl") else None
-        att_val = float(m.group("att").replace(",", ".")) if m.group("att") else None
+        _add_event(
+            m.group("idx"),
+            m.group("dist"),
+            float(m.group("loss").replace(",", ".")),
+            float(m.group("refl").replace(",", ".")) if m.group("refl") else None,
+            float(m.group("att").replace(",", ".")) if m.group("att") else None,
+            ln.lower(),
+        )
 
-        ln_low = ln.lower()
-        if "end" in ln_low or "fim" in ln_low:
-            ev_type = "Fim da Fibra"
-        elif "conn" in ln_low or "conec" in ln_low or (refl_val is not None and refl_val > -55):
-            ev_type = "Conector / Reflexão"
-        elif "bend" in ln_low or "dobr" in ln_low:
-            ev_type = "Macrocurvatura"
-        else:
-            ev_type = "Fusão / Emenda"
-
-        status = "OK"
-        if loss_val > 0.30 and ev_type == "Fusão / Emenda":
-            status = "Atenuação Alta"
-            attenuation_issues.append(
-                f"Evento #{ev_idx} ({dist_val} km): perda de {loss_val:.2f} dB acima do limite recomendado (0.30 dB) — verificar fusão/emenda."
+    # Fallback para PDFs onde cada célula vem em uma linha/token separado (ex: VIAVI SmartOTDR)
+    if not measurements:
+        viavi_re = re.compile(
+            r"\b(?P<idx>\d{1,2})\s+"
+            r"(?P<dist>\d{1,6}\.\d{2})\s+"
+            r"(?P<loss>-?\d+\.\d{3})\s+"
+            r"(?:(?P<decl>-?\d+\.\d{3})\s+)?"
+            r"(?P<sec>\d{1,6}\.\d{2})\s+"
+            r"(?P<ptot>-?\d+\.\d{3})\b"
+        )
+        seen_idx = set()
+        for m in viavi_re.finditer(flat_text):
+            idx_s = m.group("idx")
+            if idx_s in seen_idx:
+                continue
+            seen_idx.add(idx_s)
+            _add_event(
+                idx_s,
+                m.group("dist"),
+                float(m.group("loss")),
+                None,
+                float(m.group("decl")) if m.group("decl") else None,
             )
-        elif loss_val > 0.75:
-            status = "Atenuação Crítica"
-            attenuation_issues.append(
-                f"Evento #{ev_idx} ({dist_val} km): perda elevada de {loss_val:.2f} dB — possível conector sujo, macrocurvatura ou cabo danificado."
-            )
-        if att_val is not None and att_val > 0.40:
-            if status == "OK":
-                status = "Trecho Degradado"
-            attenuation_issues.append(
-                f"Trecho no evento #{ev_idx} ({dist_val} km): atenuação linear de {att_val:.3f} dB/km acima do padrão."
-            )
-            cable_change_points.append(
-                f"Ponto {dist_val} km (Evento #{ev_idx}): possível ponto de troca de cabo ou trecho com fibra degradada ({att_val:.3f} dB/km)."
-            )
-        if refl_val is not None and refl_val > -40.0:
-            cable_change_points.append(
-                f"Ponto {dist_val} km (Evento #{ev_idx}): reflexão elevada ({refl_val:.1f} dB) — possível emenda mecânica, conector ou transição/troca de cabo."
-            )
-
-        measurements.append({
-            "evento": ev_idx,
-            "distancia": f"{dist_val} km",
-            "tipo": ev_type,
-            "perda_db": f"{loss_val:.2f} dB",
-            "refletancia_db": f"{refl_val:.1f} dB" if refl_val is not None else "-",
-            "atenuacao_db_km": f"{att_val:.3f} dB/km" if att_val is not None else "-",
-            "status": status,
-        })
 
     if not attenuation_issues:
         attenuation_issues.append(
