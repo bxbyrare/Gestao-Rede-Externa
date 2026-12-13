@@ -8027,6 +8027,7 @@ def _format_route_row(r):
         "created_at": r["created_at"].isoformat() if r.get("created_at") and hasattr(r["created_at"], "isoformat") else str(r.get("created_at") or ""),
         "created_at_fmt": r["created_at"].strftime('%d/%m/%Y às %H:%M') if r.get("created_at") and hasattr(r["created_at"], "strftime") else "",
         "lines_count": int(r.get("lines_count") or 0),
+        "folders_count": int(r.get("folders_count") or 0),
         "visit_count": int(r.get("visit_count") or 0),
         "has_kmz": has_kmz,
         "kmz_count": len(sanitized_files),
@@ -8061,39 +8062,40 @@ def api_routes():
                     r.id DESC
             """
 
+            where_sql = ""
+            params = ()
             if route_type and route_type in ['Empresarial', 'Residencial']:
-                cur.execute(
-                    f"""
-                    SELECT r.id, r.name, r.type, r.description, r.created_at,
-                           COALESCE(r.kmz_filename, '') AS kmz_filename,
-                           COALESCE(r.kmz_stored_path, '') AS kmz_stored_path,
-                           COALESCE(r.kmz_paths_json, '[]'::jsonb) AS kmz_paths_json,
-                           COALESCE(r.kmz_points_json, '[]'::jsonb) AS kmz_points_json,
-                           COALESCE(r.kmz_distance_km, 0) AS kmz_distance_km,
-                           COALESCE(r.kmz_files_json, '[]'::jsonb) AS kmz_files_json,
-                           COALESCE(r.visit_count, 0) AS visit_count,
-                           COUNT(l.id) AS lines_count
-                    FROM routes r LEFT JOIN route_lines l ON r.id = l.route_id
-                    WHERE r.type = %s GROUP BY r.id {order_sql};
-                    """,
-                    (route_type,)
-                )
-            else:
-                cur.execute(
-                    f"""
-                    SELECT r.id, r.name, r.type, r.description, r.created_at,
-                           COALESCE(r.kmz_filename, '') AS kmz_filename,
-                           COALESCE(r.kmz_stored_path, '') AS kmz_stored_path,
-                           COALESCE(r.kmz_paths_json, '[]'::jsonb) AS kmz_paths_json,
-                           COALESCE(r.kmz_points_json, '[]'::jsonb) AS kmz_points_json,
-                           COALESCE(r.kmz_distance_km, 0) AS kmz_distance_km,
-                           COALESCE(r.kmz_files_json, '[]'::jsonb) AS kmz_files_json,
-                           COALESCE(r.visit_count, 0) AS visit_count,
-                           COUNT(l.id) AS lines_count
-                    FROM routes r LEFT JOIN route_lines l ON r.id = l.route_id
-                    GROUP BY r.id {order_sql};
-                    """
-                )
+                where_sql = "WHERE r.type = %s"
+                params = (route_type,)
+
+            cur.execute(
+                f"""
+                SELECT r.id, r.name, r.type, r.description, r.created_at,
+                       COALESCE(r.kmz_filename, '') AS kmz_filename,
+                       COALESCE(r.kmz_stored_path, '') AS kmz_stored_path,
+                       COALESCE(r.kmz_paths_json, '[]'::jsonb) AS kmz_paths_json,
+                       COALESCE(r.kmz_points_json, '[]'::jsonb) AS kmz_points_json,
+                       COALESCE(r.kmz_distance_km, 0) AS kmz_distance_km,
+                       COALESCE(r.kmz_files_json, '[]'::jsonb) AS kmz_files_json,
+                       COALESCE(r.visit_count, 0) AS visit_count,
+                       COALESCE(lc.cnt, 0) AS lines_count,
+                       COALESCE(fc.cnt, 0) AS folders_count
+                FROM routes r
+                LEFT JOIN (
+                    SELECT route_id, COUNT(*) AS cnt
+                    FROM route_lines
+                    GROUP BY route_id
+                ) lc ON lc.route_id = r.id
+                LEFT JOIN (
+                    SELECT route_id, COUNT(*) AS cnt
+                    FROM route_folders
+                    GROUP BY route_id
+                ) fc ON fc.route_id = r.id
+                {where_sql}
+                {order_sql};
+                """,
+                params
+            )
             rows = cur.fetchall()
             cur.close()
             conn.close()
@@ -8182,7 +8184,9 @@ def api_route_detail(route_id):
                        COALESCE(kmz_points_json, '[]'::jsonb) AS kmz_points_json,
                        COALESCE(kmz_distance_km, 0) AS kmz_distance_km,
                        COALESCE(kmz_files_json, '[]'::jsonb) AS kmz_files_json,
-                       COALESCE(visit_count, 0) AS visit_count
+                       COALESCE(visit_count, 0) AS visit_count,
+                       (SELECT COUNT(*) FROM route_lines l WHERE l.route_id = routes.id) AS lines_count,
+                       (SELECT COUNT(*) FROM route_folders rf WHERE rf.route_id = routes.id) AS folders_count
                 FROM routes WHERE id = %s;
             """, (route_id,))
             route = cur.fetchone()

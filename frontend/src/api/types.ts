@@ -268,6 +268,7 @@ export interface RouteItem {
   created_at: string;
   created_at_fmt: string;
   lines_count: number;
+  folders_count?: number;
   visit_count?: number;
   has_kmz?: boolean;
   kmz_count?: number;
