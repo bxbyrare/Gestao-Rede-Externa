@@ -25,7 +25,8 @@ import {
   MapPin,
   CheckCircle2,
   AlertTriangle,
-  Zap
+  Zap,
+  Play
 } from 'lucide-react';
 import { api, ApiError } from '../api/client';
 import type { RouteFile, RouteFolder, RouteItem, RouteKmzFile, RouteKmzPath, RouteKmzPoint, RouteLine } from '../api/types';
@@ -265,6 +266,39 @@ export default function RotasPage() {
   const [uploadingCardId, setUploadingCardId] = useState<number | null>(null);
   const cardKmzInputRef = useRef<HTMLInputElement>(null);
   const uploadTargetRouteIdRef = useRef<number | null>(null);
+  const otdrInputRef = useRef<HTMLInputElement | null>(null);
+  const [otdrFile, setOtdrFile] = useState<File | null>(null);
+  const [otdrLoading, setOtdrLoading] = useState(false);
+  const [otdrResult, setOtdrResult] = useState<any>(null);
+  const [showOtdrModal, setShowOtdrModal] = useState(false);
+
+  async function handleAnalyzeOtdr() {
+    if (!otdrFile) {
+      otdrInputRef.current?.click();
+      return;
+    }
+    setOtdrLoading(true);
+    try {
+      const fd = new FormData();
+      fd.append('file', otdrFile);
+      const res = await fetch('/api/rotas/analyze-otdr', {
+        method: 'POST',
+        body: fd,
+        credentials: 'include',
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        alert(data?.error || 'Erro ao analisar curva OTDR.');
+        return;
+      }
+      setOtdrResult(data);
+      setShowOtdrModal(true);
+    } catch (err: any) {
+      alert(err?.message || 'Falha ao enviar curva OTDR.');
+    } finally {
+      setOtdrLoading(false);
+    }
+  }
 
   function recordVisit(routeId: number) {
     api
@@ -451,6 +485,31 @@ export default function RotasPage() {
         subtitle="Catalogação técnica de trechos ópticos, medições de campo e histórico de ocorrências"
         actions={
           <div className="flex gap-2 flex-wrap">
+            <input
+              ref={otdrInputRef}
+              type="file"
+              accept=".pdf,application/pdf"
+              className="hidden"
+              onChange={(e) => setOtdrFile(e.target.files?.[0] || null)}
+            />
+            <Button
+              variant="outline"
+              onClick={() => otdrInputRef.current?.click()}
+              className="border-white/10 hover:border-emerald-500/40 text-slate-200"
+              title="Selecionar curva OTDR em .pdf"
+            >
+              <Upload className="w-4 h-4 text-emerald-400 mr-1.5" />
+              {otdrFile ? otdrFile.name.slice(0, 18) : 'Curva OTDR (.pdf)'}
+            </Button>
+            <Button
+              onClick={handleAnalyzeOtdr}
+              disabled={otdrLoading}
+              className="bg-emerald-600 hover:bg-emerald-500 text-white font-semibold shadow-lg shadow-emerald-600/20"
+              title="Analisar curva de OTDR, identificar atenuações, pontos de troca de cabos e tabela de medições"
+            >
+              <Play className="w-4 h-4 mr-1.5 fill-current" />
+              {otdrLoading ? 'Analisando...' : 'Play OTDR'}
+            </Button>
             <Button
               variant="outline"
               onClick={() => { window.location.href = '/api/routes/export'; }}
@@ -469,6 +528,93 @@ export default function RotasPage() {
           </div>
         }
       />
+
+      {/* Modal Análise OTDR */}
+      <Modal
+        open={showOtdrModal}
+        onClose={() => setShowOtdrModal(false)}
+        title={`Análise da Curva OTDR — ${otdrResult?.filename || ''}`}
+        footer={
+          <Button onClick={() => setShowOtdrModal(false)} className="bg-emerald-600 hover:bg-emerald-500 text-white font-semibold">
+            Fechar
+          </Button>
+        }
+      >
+        {otdrResult && (
+          <div className="space-y-4 text-xs text-slate-200 max-h-[70vh] overflow-y-auto pr-1">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              <div className="bg-white/[0.04] border border-white/10 rounded-xl p-2.5">
+                <div className="text-[10px] text-slate-400 uppercase">Comprimento</div>
+                <div className="font-bold text-white mt-0.5">{otdrResult.summary?.wavelength}</div>
+              </div>
+              <div className="bg-white/[0.04] border border-white/10 rounded-xl p-2.5">
+                <div className="text-[10px] text-slate-400 uppercase">Distância Total</div>
+                <div className="font-bold text-white mt-0.5">{otdrResult.summary?.total_distance}</div>
+              </div>
+              <div className="bg-white/[0.04] border border-white/10 rounded-xl p-2.5">
+                <div className="text-[10px] text-slate-400 uppercase">Perda Total</div>
+                <div className="font-bold text-white mt-0.5">{otdrResult.summary?.total_loss}</div>
+              </div>
+              <div className="bg-white/[0.04] border border-white/10 rounded-xl p-2.5">
+                <div className="text-[10px] text-slate-400 uppercase">Atenuação Média</div>
+                <div className="font-bold text-white mt-0.5">{otdrResult.summary?.avg_attenuation}</div>
+              </div>
+            </div>
+
+            <div className="bg-amber-500/10 border border-amber-500/30 rounded-xl p-3 space-y-1.5">
+              <div className="font-bold text-amber-300 uppercase text-[11px]">Possíveis Problemas de Atenuação</div>
+              {(otdrResult.attenuation_issues || []).map((msg: string, i: number) => (
+                <div key={i} className="text-amber-100">• {msg}</div>
+              ))}
+            </div>
+
+            <div className="bg-sky-500/10 border border-sky-500/30 rounded-xl p-3 space-y-1.5">
+              <div className="font-bold text-sky-300 uppercase text-[11px]">Pontos de Troca de Cabos</div>
+              {(otdrResult.cable_change_points || []).map((msg: string, i: number) => (
+                <div key={i} className="text-sky-100">• {msg}</div>
+              ))}
+            </div>
+
+            <div>
+              <div className="font-bold text-slate-300 uppercase text-[11px] mb-2">
+                Tabela com as Medições do Anexo ({otdrResult.measurements?.length || 0} eventos)
+              </div>
+              {otdrResult.measurements?.length > 0 ? (
+                <div className="overflow-x-auto border border-white/10 rounded-xl">
+                  <table className="w-full text-left border-collapse text-[11px]">
+                    <thead>
+                      <tr className="bg-white/[0.05] text-slate-300 border-b border-white/10">
+                        <th className="py-2 px-2.5">Evento</th>
+                        <th className="py-2 px-2.5">Distância</th>
+                        <th className="py-2 px-2.5">Tipo</th>
+                        <th className="py-2 px-2.5">Perda</th>
+                        <th className="py-2 px-2.5">Refletância</th>
+                        <th className="py-2 px-2.5">Atenuação</th>
+                        <th className="py-2 px-2.5">Status</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {otdrResult.measurements.map((row: any, idx: number) => (
+                        <tr key={idx} className="border-b border-white/5 hover:bg-white/[0.03]">
+                          <td className="py-1.5 px-2.5 font-mono">#{row.evento}</td>
+                          <td className="py-1.5 px-2.5 font-mono">{row.distancia}</td>
+                          <td className="py-1.5 px-2.5">{row.tipo}</td>
+                          <td className="py-1.5 px-2.5 font-mono">{row.perda_db}</td>
+                          <td className="py-1.5 px-2.5 font-mono">{row.refletancia_db}</td>
+                          <td className="py-1.5 px-2.5 font-mono">{row.atenuacao_db_km}</td>
+                          <td className="py-1.5 px-2.5 font-semibold">{row.status}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <div className="text-slate-400 italic">Nenhuma linha numérica de eventos encontrada no PDF.</div>
+              )}
+            </div>
+          </div>
+        )}
+      </Modal>
 
       <div className="flex flex-col sm:flex-row gap-3 items-stretch sm:items-center justify-between">
         <div className="relative flex-1 max-w-md">

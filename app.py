@@ -22575,6 +22575,154 @@ def handle_uncaught_exception(e):
         return jsonify({"error": "Ocorreu uma falha no processamento da solicitação.", "status": 500}), 500
     return _serve_custom_error_html(500)
 
+def _extract_pdf_text_fallback(raw_bytes):
+    """Extrai texto de PDFs sem dependências externas (suporta FlateDecode + Tj/TJ)."""
+    try:
+        import pypdf  # type: ignore
+        reader = pypdf.PdfReader(io.BytesIO(raw_bytes))
+        return "\n".join((p.extract_text() or "") for p in reader.pages)
+    except Exception:
+        pass
+    import zlib
+    chunks = []
+    for m in re.finditer(rb"stream[\r\n]+(.*?)[\r\n]+endstream", raw_bytes, re.S):
+        stream_data = m.group(1)
+        try:
+            text_bytes = zlib.decompress(stream_data)
+        except Exception:
+            text_bytes = stream_data
+        txt = text_bytes.decode("latin-1", errors="ignore")
+        for tj in re.findall(r"\(([^()\\]*(?:\\.[^()\\]*)*)\)\s*Tj", txt):
+            chunks.append(tj.replace(r"\(", "(").replace(r"\)", ")").replace(r"\\", "\\"))
+        for arr in re.findall(r"\[(.*?)\]\s*TJ", txt, re.S):
+            parts = re.findall(r"\(([^()\\]*(?:\\.[^()\\]*)*)\)", arr)
+            if parts:
+                chunks.append("".join(parts).replace(r"\(", "(").replace(r"\)", ")").replace(r"\\", "\\"))
+    return "\n".join(chunks)
+
+
+@app.route('/api/rotas/analyze-otdr', methods=['POST'])
+@login_required
+def api_rotas_analyze_otdr():
+    """Analisa curva OTDR em PDF: problemas de atenuação, pontos de troca de cabo e tabela de medições."""
+    f = request.files.get('file') or request.files.get('otdr_pdf')
+    if not f or not (f.filename or '').strip():
+        return jsonify({"error": "Selecione um arquivo .pdf da curva OTDR."}), 400
+    raw = f.read() or b''
+    if not raw or not raw.lstrip().startswith(b'%PDF'):
+        return jsonify({"error": "Arquivo inválido. Envie uma curva OTDR em formato .pdf."}), 400
+
+    text = _extract_pdf_text_fallback(raw)
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+
+    wavelength_m = re.search(r"(1310|1550|1625|1490)\s*nm", text, re.I)
+    wavelength = f"{wavelength_m.group(1)} nm" if wavelength_m else "Não identificado"
+
+    dist_total_m = re.search(r"(?:total\s*(?:length|distance|dist[âa]ncia)|comprimento|span\s*length)[:\s]*([0-9]+[.,][0-9]+)\s*(km|m)", text, re.I)
+    total_distance = f"{dist_total_m.group(1)} {dist_total_m.group(2)}" if dist_total_m else "Não identificado"
+
+    loss_total_m = re.search(r"(?:total\s*loss|perda\s*total|span\s*loss)[:\s]*([0-9]+[.,][0-9]+)\s*dB", text, re.I)
+    total_loss = f"{loss_total_m.group(1)} dB" if loss_total_m else "Não identificado"
+
+    avg_att_m = re.search(r"(?:avg\.?\s*loss|atenua[çc][ãa]o\s*m[ée]dia|average\s*attenuation)[:\s]*([0-9]+[.,][0-9]+)\s*dB/km", text, re.I)
+    avg_attenuation = f"{avg_att_m.group(1)} dB/km" if avg_att_m else "Não identificado"
+
+    measurements = []
+    attenuation_issues = []
+    cable_change_points = []
+
+    row_re = re.compile(
+        r"^(?P<idx>\d{1,3})\s+"
+        r"(?P<dist>[0-9]+[.,][0-9]+)\s*(?:km|m)?\s+"
+        r"(?P<loss>-?[0-9]+[.,][0-9]+)\s*"
+        r"(?P<refl>-?[0-9]+[.,][0-9]+)?\s*"
+        r"(?P<att>-?[0-9]+[.,][0-9]+)?",
+        re.I,
+    )
+    for ln in lines:
+        m = row_re.match(ln)
+        if not m:
+            continue
+        ev_idx = m.group("idx")
+        dist_val = m.group("dist").replace(",", ".")
+        loss_val = float(m.group("loss").replace(",", "."))
+        refl_val = float(m.group("refl").replace(",", ".")) if m.group("refl") else None
+        att_val = float(m.group("att").replace(",", ".")) if m.group("att") else None
+
+        ln_low = ln.lower()
+        if "end" in ln_low or "fim" in ln_low:
+            ev_type = "Fim da Fibra"
+        elif "conn" in ln_low or "conec" in ln_low or (refl_val is not None and refl_val > -55):
+            ev_type = "Conector / Reflexão"
+        elif "bend" in ln_low or "dobr" in ln_low:
+            ev_type = "Macrocurvatura"
+        else:
+            ev_type = "Fusão / Emenda"
+
+        status = "OK"
+        if loss_val > 0.30 and ev_type == "Fusão / Emenda":
+            status = "Atenuação Alta"
+            attenuation_issues.append(
+                f"Evento #{ev_idx} ({dist_val} km): perda de {loss_val:.2f} dB acima do limite recomendado (0.30 dB) — verificar fusão/emenda."
+            )
+        elif loss_val > 0.75:
+            status = "Atenuação Crítica"
+            attenuation_issues.append(
+                f"Evento #{ev_idx} ({dist_val} km): perda elevada de {loss_val:.2f} dB — possível conector sujo, macrocurvatura ou cabo danificado."
+            )
+        if att_val is not None and att_val > 0.40:
+            if status == "OK":
+                status = "Trecho Degradado"
+            attenuation_issues.append(
+                f"Trecho no evento #{ev_idx} ({dist_val} km): atenuação linear de {att_val:.3f} dB/km acima do padrão."
+            )
+            cable_change_points.append(
+                f"Ponto {dist_val} km (Evento #{ev_idx}): possível ponto de troca de cabo ou trecho com fibra degradada ({att_val:.3f} dB/km)."
+            )
+        if refl_val is not None and refl_val > -40.0:
+            cable_change_points.append(
+                f"Ponto {dist_val} km (Evento #{ev_idx}): reflexão elevada ({refl_val:.1f} dB) — possível emenda mecânica, conector ou transição/troca de cabo."
+            )
+
+        measurements.append({
+            "evento": ev_idx,
+            "distancia": f"{dist_val} km",
+            "tipo": ev_type,
+            "perda_db": f"{loss_val:.2f} dB",
+            "refletancia_db": f"{refl_val:.1f} dB" if refl_val is not None else "-",
+            "atenuacao_db_km": f"{att_val:.3f} dB/km" if att_val is not None else "-",
+            "status": status,
+        })
+
+    if not attenuation_issues:
+        attenuation_issues.append(
+            "Nenhum pico de atenuação crítica detectado automaticamente na tabela extraída."
+            if measurements
+            else "Não foi possível extrair linhas numéricas da tabela de eventos deste PDF (verifique se o PDF possui texto selecionável)."
+        )
+    if not cable_change_points:
+        cable_change_points.append(
+            "Nenhum ponto evidente de troca de cabo/transição brusca identificado."
+            if measurements
+            else "Sem dados numéricos suficientes para apontar pontos de troca de cabo."
+        )
+
+    return jsonify({
+        "ok": True,
+        "filename": f.filename,
+        "summary": {
+            "wavelength": wavelength,
+            "total_distance": total_distance,
+            "total_loss": total_loss,
+            "avg_attenuation": avg_attenuation,
+            "events_found": len(measurements),
+        },
+        "attenuation_issues": attenuation_issues,
+        "cable_change_points": cable_change_points,
+        "measurements": measurements,
+    }), 200
+
+
 if __name__ == '__main__':
     port = int(os.environ.get("PORT", 5000))
     print(f"[BOOT] Servidor Claro Gestao iniciado na porta {port} em tempo recorde!", flush=True)
