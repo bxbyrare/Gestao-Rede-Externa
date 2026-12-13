@@ -21054,6 +21054,8 @@ def _parse_sgo_row_stream(rows_iter):
     idx_rede = 11
     idx_topo = 13
     idx_node = 15
+    idx_cat_prod_2 = None
+    idx_cat_prod_3 = None
 
     header_tokens = {"INCIDENTE", "CHAMADO", "NUMERO", "ID_INCIDENTE", "OUTAGE", "TICKET", "CIDADE", "MUNICIPIO"}
     raw_data_rows = 0
@@ -21099,9 +21101,14 @@ def _parse_sgo_row_stream(rows_iter):
                     idx_ini = h_idx
                 elif "OUTAGE" in h_val or h_val in ("CAT. OP. 2", "CAT OP 2", "TIPO OUTAGE", "TIPO DE OUTAGE"):
                     idx_outage = h_idx
-                elif h_val in ("REDE", "TIPO REDE", "TIPO DE REDE", "TECNOLOGIA", "CAT. PROD. 2", "CAT PROD 2", "CAT PROD. 2"):
+                elif h_val in ("CAT. PROD. 2", "CAT PROD 2", "CAT PROD. 2"):
+                    idx_cat_prod_2 = h_idx
                     idx_rede = h_idx
-                elif "TOPOLOGIA" in h_val or h_val in ("CAT. PROD. 3", "CAT PROD 3", "CAT PROD. 3"):
+                elif h_val in ("REDE", "TIPO REDE", "TIPO DE REDE", "TECNOLOGIA"):
+                    idx_rede = h_idx
+                elif h_val in ("CAT. PROD. 3", "CAT PROD 3", "CAT PROD. 3"):
+                    idx_cat_prod_3 = h_idx
+                elif "TOPOLOGIA" in h_val:
                     idx_topo = h_idx
                 elif "NODE" in h_val or h_val in ("NOME DO NODE", "ELEMENTO"):
                     idx_node = h_idx
@@ -21123,11 +21130,12 @@ def _parse_sgo_row_stream(rows_iter):
             continue
 
         outage_val = _sgo_clean_str(row[idx_outage] if idx_outage < len(row) else None, 120)
-        rede_val = _sgo_clean_str(row[idx_rede] if idx_rede < len(row) else None, 120)
+        rede_val = _sgo_clean_str(row[idx_cat_prod_2] if idx_cat_prod_2 is not None and idx_cat_prod_2 < len(row) else (row[idx_rede] if idx_rede < len(row) else None), 120)
         topo_val = _sgo_clean_str(row[idx_topo] if idx_topo < len(row) else None, 120)
+        cat3_val = _sgo_clean_str(row[idx_cat_prod_3] if idx_cat_prod_3 is not None and idx_cat_prod_3 < len(row) else None, 120)
         node_val = _sgo_clean_str(row[idx_node] if idx_node < len(row) else None, 120)
 
-        queue_type = _sgo_classify_queue(rede_val, topo_val)
+        queue_type = _sgo_classify_queue(rede_val, cat3_val or topo_val)
         if not queue_type:
             continue
 
