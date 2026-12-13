@@ -21350,22 +21350,24 @@ def api_sgo_dashboard():
                 "mdu": 0,
                 "gpon": 0,
                 "hfc": 0,
+                "hfc_mdu": 0,
                 "new_fo": 0,
                 "new_mdu": 0,
                 "new_gpon": 0,
                 "new_hfc": 0,
+                "new_hfc_mdu": 0,
             }
             for item in SGO_CF_LIST
         }
 
         totals = {
-            "ALL": {"fo": 0, "mdu": 0, "gpon": 0, "hfc": 0},
-            "INTERIOR": {"fo": 0, "mdu": 0, "gpon": 0, "hfc": 0},
-            "CAPITAL": {"fo": 0, "mdu": 0, "gpon": 0, "hfc": 0},
+            "ALL": {"fo": 0, "mdu": 0, "gpon": 0, "hfc": 0, "hfc_mdu": 0},
+            "INTERIOR": {"fo": 0, "mdu": 0, "gpon": 0, "hfc": 0, "hfc_mdu": 0},
+            "CAPITAL": {"fo": 0, "mdu": 0, "gpon": 0, "hfc": 0, "hfc_mdu": 0},
         }
 
         timeline = []
-        new_feed = {"fo": [], "mdu": [], "gpon": [], "hfc": []}
+        new_feed = {"fo": [], "mdu": [], "gpon": [], "hfc": [], "hfc_mdu": []}
 
         for r in rows:
             cf_code = r["cf"]
