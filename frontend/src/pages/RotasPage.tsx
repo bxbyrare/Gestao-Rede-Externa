@@ -1216,6 +1216,37 @@ function RouteDetail({ route, onBack }: { route: RouteItem; onBack: () => void }
       alert(err instanceof ApiError ? err.message : 'Erro ao excluir pasta.');
     }
   }
+  const [subOtdrLoadingId, setSubOtdrLoadingId] = useState<number | null>(null);
+  const [subOtdrResult, setSubOtdrResult] = useState<any>(null);
+  const [showSubOtdrModal, setShowSubOtdrModal] = useState(false);
+
+  async function analyzeRoutePdf(f: RouteFile) {
+    setSubOtdrLoadingId(f.id);
+    try {
+      const fileResp = await fetch(`/uploads/${f.filepath}`, { credentials: 'include' });
+      if (!fileResp.ok) throw new Error('Não foi possível baixar o PDF da rota.');
+      const blob = await fileResp.blob();
+      const fd = new FormData();
+      fd.append('file', blob, f.filename);
+      const res = await fetch('/api/rotas/analyze-otdr', {
+        method: 'POST',
+        body: fd,
+        credentials: 'include',
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        alert(data?.error || 'Erro ao analisar curva OTDR.');
+        return;
+      }
+      setSubOtdrResult(data);
+      setShowSubOtdrModal(true);
+    } catch (err: any) {
+      alert(err?.message || 'Falha ao analisar curva OTDR.');
+    } finally {
+      setSubOtdrLoadingId(null);
+    }
+  }
+
   async function deleteFile(f: RouteFile) {
     if (!confirm(`Excluir o arquivo "${f.filename}"?`)) return;
     try {
@@ -1477,6 +1508,17 @@ function RouteDetail({ route, onBack }: { route: RouteItem; onBack: () => void }
                       {formatBytes(f.filesize)} · {f.uploaded_at || ''}
                     </div>
                   </div>
+                  {f.filename.toLowerCase().endsWith('.pdf') && (
+                    <button
+                      type="button"
+                      disabled={subOtdrLoadingId === f.id}
+                      onClick={() => analyzeRoutePdf(f)}
+                      title="Analisar curva OTDR com Play"
+                      className="w-8 h-8 rounded-lg flex items-center justify-center text-emerald-400 hover:text-emerald-300 hover:bg-emerald-500/15 transition-colors disabled:opacity-50"
+                    >
+                      <Play className="w-3.5 h-3.5 fill-current" />
+                    </button>
+                  )}
                   <a
                     href={`/uploads/${f.filepath}`}
                     target="_blank"
@@ -1665,6 +1707,92 @@ function RouteDetail({ route, onBack }: { route: RouteItem; onBack: () => void }
             className="bg-[#090D16] border-white/10 text-slate-100"
           />
         </Field>
+      </Modal>
+
+      <Modal
+        open={showSubOtdrModal}
+        onClose={() => setShowSubOtdrModal(false)}
+        title={`Análise da Curva OTDR — ${subOtdrResult?.filename || ''}`}
+        footer={
+          <Button onClick={() => setShowSubOtdrModal(false)} className="bg-emerald-600 hover:bg-emerald-500 text-white font-semibold">
+            Fechar
+          </Button>
+        }
+      >
+        {subOtdrResult && (
+          <div className="space-y-4 text-xs text-slate-200 max-h-[70vh] overflow-y-auto pr-1">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              <div className="bg-white/[0.04] border border-white/10 rounded-xl p-2.5">
+                <div className="text-[10px] text-slate-400 uppercase">Comprimento</div>
+                <div className="font-bold text-white mt-0.5">{subOtdrResult.summary?.wavelength}</div>
+              </div>
+              <div className="bg-white/[0.04] border border-white/10 rounded-xl p-2.5">
+                <div className="text-[10px] text-slate-400 uppercase">Distância Total</div>
+                <div className="font-bold text-white mt-0.5">{subOtdrResult.summary?.total_distance}</div>
+              </div>
+              <div className="bg-white/[0.04] border border-white/10 rounded-xl p-2.5">
+                <div className="text-[10px] text-slate-400 uppercase">Perda Total</div>
+                <div className="font-bold text-white mt-0.5">{subOtdrResult.summary?.total_loss}</div>
+              </div>
+              <div className="bg-white/[0.04] border border-white/10 rounded-xl p-2.5">
+                <div className="text-[10px] text-slate-400 uppercase">Atenuação Média</div>
+                <div className="font-bold text-white mt-0.5">{subOtdrResult.summary?.avg_attenuation}</div>
+              </div>
+            </div>
+
+            <div className="bg-amber-500/10 border border-amber-500/30 rounded-xl p-3 space-y-1.5">
+              <div className="font-bold text-amber-300 uppercase text-[11px]">Possíveis Problemas de Atenuação</div>
+              {(subOtdrResult.attenuation_issues || []).map((msg: string, i: number) => (
+                <div key={i} className="text-amber-100">• {msg}</div>
+              ))}
+            </div>
+
+            <div className="bg-sky-500/10 border border-sky-500/30 rounded-xl p-3 space-y-1.5">
+              <div className="font-bold text-sky-300 uppercase text-[11px]">Pontos de Troca de Cabos</div>
+              {(subOtdrResult.cable_change_points || []).map((msg: string, i: number) => (
+                <div key={i} className="text-sky-100">• {msg}</div>
+              ))}
+            </div>
+
+            <div>
+              <div className="font-bold text-slate-300 uppercase text-[11px] mb-2">
+                Tabela com as Medições do Anexo ({subOtdrResult.measurements?.length || 0} eventos)
+              </div>
+              {subOtdrResult.measurements?.length > 0 ? (
+                <div className="overflow-x-auto border border-white/10 rounded-xl">
+                  <table className="w-full text-left border-collapse text-[11px]">
+                    <thead>
+                      <tr className="bg-white/[0.05] text-slate-300 border-b border-white/10">
+                        <th className="py-2 px-2.5">Evento</th>
+                        <th className="py-2 px-2.5">Distância</th>
+                        <th className="py-2 px-2.5">Tipo</th>
+                        <th className="py-2 px-2.5">Perda</th>
+                        <th className="py-2 px-2.5">Refletância</th>
+                        <th className="py-2 px-2.5">Atenuação</th>
+                        <th className="py-2 px-2.5">Status</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {subOtdrResult.measurements.map((row: any, idx: number) => (
+                        <tr key={idx} className="border-b border-white/5 hover:bg-white/[0.03]">
+                          <td className="py-1.5 px-2.5 font-mono">#{row.evento}</td>
+                          <td className="py-1.5 px-2.5 font-mono">{row.distancia}</td>
+                          <td className="py-1.5 px-2.5">{row.tipo}</td>
+                          <td className="py-1.5 px-2.5 font-mono">{row.perda_db}</td>
+                          <td className="py-1.5 px-2.5 font-mono">{row.refletancia_db}</td>
+                          <td className="py-1.5 px-2.5 font-mono">{row.atenuacao_db_km}</td>
+                          <td className="py-1.5 px-2.5 font-semibold">{row.status}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <div className="text-slate-400 italic">Nenhuma linha numérica de eventos encontrada no PDF.</div>
+              )}
+            </div>
+          </div>
+        )}
       </Modal>
     </div>
   );
