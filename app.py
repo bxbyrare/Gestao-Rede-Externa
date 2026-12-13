@@ -21091,11 +21091,14 @@ def _parse_sgo_row_stream(rows_iter):
         row_pos = seen_non_empty
         seen_non_empty += 1
 
-        c0_norm = _sgo_norm_ascii_upper(row[0] if len(row) > 0 else "")
-        c1_norm = _sgo_norm_ascii_upper(row[1] if len(row) > 1 else "")
+        c0_norm = re.sub(r"(?:ARROW_UPWARD|ARROW_DOWNWARD|UNFOLD_MORE)+", "", _sgo_norm_ascii_upper(row[0] if len(row) > 0 else "")).strip()
+        c1_norm = re.sub(r"(?:ARROW_UPWARD|ARROW_DOWNWARD|UNFOLD_MORE)+", "", _sgo_norm_ascii_upper(row[1] if len(row) > 1 else "")).strip()
 
         if row_pos <= 4 and (c0_norm in header_tokens or c1_norm in ("CIDADE", "MUNICIPIO", "LOCALIDADE")):
-            norm_hdrs = [_sgo_norm_ascii_upper(h) for h in row]
+            norm_hdrs = [
+                re.sub(r"(?:ARROW_UPWARD|ARROW_DOWNWARD|UNFOLD_MORE)+", "", _sgo_norm_ascii_upper(h)).strip()
+                for h in row
+            ]
             for h_idx, h_val in enumerate(norm_hdrs):
                 if h_val in ("INCIDENTE", "CHAMADO", "TICKET"):
                     idx_inc = h_idx
