@@ -1738,34 +1738,34 @@ export default function SgoPage() {
                 )}
               </div>
 
-              <div className="grid grid-cols-4 gap-2 mt-3">
+              <div className="grid grid-cols-5 gap-1.5 mt-3">
                 <button
                   type="button"
                   onClick={() => handleSelectQueue(scopeKey, 'FO')}
                   title={`Ver incidentes FO (${card.title})`}
-                  className="text-left bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/25 hover:border-emerald-400/45 rounded-xl px-2.5 py-2 transition cursor-pointer"
+                  className="text-left bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/25 hover:border-emerald-400/45 rounded-xl px-2 py-2 transition cursor-pointer"
                 >
-                  <div className="text-[10px] font-bold text-emerald-300">FO</div>
+                  <div className="text-[10px] font-bold text-emerald-300 truncate">FO</div>
                   <div className="text-xl font-extrabold text-white tabular-nums">{t.fo}</div>
                 </button>
 
                 <button
                   type="button"
                   onClick={() => handleSelectQueue(scopeKey, 'MDU')}
-                  title={`Ver incidentes MDU (${card.title})`}
-                  className="text-left bg-sky-500/10 hover:bg-sky-500/20 border border-sky-500/25 hover:border-sky-400/45 rounded-xl px-2.5 py-2 transition cursor-pointer"
+                  title={`Ver incidentes FO MDU (${card.title})`}
+                  className="text-left bg-sky-500/10 hover:bg-sky-500/20 border border-sky-500/25 hover:border-sky-400/45 rounded-xl px-2 py-2 transition cursor-pointer"
                 >
-                  <div className="text-[10px] font-bold text-sky-300">MDU</div>
+                  <div className="text-[10px] font-bold text-sky-300 truncate">FO MDU</div>
                   <div className="text-xl font-extrabold text-sky-200 tabular-nums">{t.mdu}</div>
                 </button>
 
                 <button
                   type="button"
                   onClick={() => handleSelectQueue(scopeKey, 'GPON')}
-                  title={`Ver incidentes GPON (${card.title})`}
-                  className="text-left bg-violet-500/10 hover:bg-violet-500/20 border border-violet-500/25 hover:border-violet-400/45 rounded-xl px-2.5 py-2 transition cursor-pointer"
+                  title={`Ver incidentes FO GPON (${card.title})`}
+                  className="text-left bg-violet-500/10 hover:bg-violet-500/20 border border-violet-500/25 hover:border-violet-400/45 rounded-xl px-2 py-2 transition cursor-pointer"
                 >
-                  <div className="text-[10px] font-bold text-violet-300">GPON</div>
+                  <div className="text-[10px] font-bold text-violet-300 truncate">FO GPON</div>
                   <div className="text-xl font-extrabold text-violet-200 tabular-nums">{t.gpon}</div>
                 </button>
 
@@ -1773,10 +1773,20 @@ export default function SgoPage() {
                   type="button"
                   onClick={() => handleSelectQueue(scopeKey, 'HFC')}
                   title={`Ver incidentes HFC (${card.title})`}
-                  className="text-left bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/25 hover:border-amber-400/45 rounded-xl px-2.5 py-2 transition cursor-pointer"
+                  className="text-left bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/25 hover:border-amber-400/45 rounded-xl px-2 py-2 transition cursor-pointer"
                 >
-                  <div className="text-[10px] font-bold text-amber-300">HFC</div>
+                  <div className="text-[10px] font-bold text-amber-300 truncate">HFC</div>
                   <div className="text-xl font-extrabold text-amber-200 tabular-nums">{t.hfc}</div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleSelectQueue(scopeKey, 'HFC_MDU')}
+                  title={`Ver incidentes HFC MDU (${card.title})`}
+                  className="text-left bg-orange-500/10 hover:bg-orange-500/20 border border-orange-500/25 hover:border-orange-400/45 rounded-xl px-2 py-2 transition cursor-pointer"
+                >
+                  <div className="text-[10px] font-bold text-orange-300 truncate">HFC MDU</div>
+                  <div className="text-xl font-extrabold text-orange-200 tabular-nums">{(t as any).hfc_mdu ?? 0}</div>
                 </button>
               </div>
             </div>
