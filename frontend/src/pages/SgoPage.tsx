@@ -1855,12 +1855,12 @@ export default function SgoPage() {
                               </div>
                             </div>
                             <span className="text-[10px] font-mono font-bold text-slate-400 shrink-0">
-                              Total: {cfItem.fo + cfItem.mdu + cfItem.gpon + cfItem.hfc}
+                              Total: {cfItem.fo + cfItem.mdu + cfItem.gpon + cfItem.hfc + ((cfItem as any).hfc_mdu ?? 0)}
                             </span>
                           </div>
 
-                          {/* 4 Caixas: FO | MDU | GPON | HFC */}
-                          <div className="grid grid-cols-4 gap-1.5">
+                          {/* 5 Caixas: FO | FO MDU | FO GPON | HFC | HFC MDU */}
+                          <div className="grid grid-cols-5 gap-1">
                             {SGO_QUEUES.map((qName) => {
                               const countVal =
                                 qName === 'FO'
@@ -1869,13 +1869,23 @@ export default function SgoPage() {
                                   ? cfItem.mdu
                                   : qName === 'GPON'
                                   ? cfItem.gpon
-                                  : cfItem.hfc;
+                                  : qName === 'HFC'
+                                  ? cfItem.hfc
+                                  : ((cfItem as any).hfc_mdu ?? 0);
+                              const qLabel =
+                                qName === 'MDU'
+                                  ? 'FO MDU'
+                                  : qName === 'GPON'
+                                  ? 'FO GPON'
+                                  : qName === 'HFC_MDU'
+                                  ? 'HFC MDU'
+                                  : qName;
                               return (
                                 <button
                                   key={qName}
                                   type="button"
                                   onClick={() => handleSelectQueue(cfItem.cf, qName)}
-                                  className={`rounded-lg py-1.5 px-1 border text-center transition hover:brightness-125 cursor-pointer ${getQueueBoxTone(
+                                  className={`rounded-lg py-1.5 px-0.5 border text-center transition hover:brightness-125 cursor-pointer ${getQueueBoxTone(
                                     countVal,
                                     qName
                                   )} ${
@@ -1883,10 +1893,10 @@ export default function SgoPage() {
                                       ? 'ring-1 ring-white/80'
                                       : ''
                                   }`}
-                                  title={`Abrir ${qName} de ${cfItem.cf}`}
+                                  title={`Abrir ${qLabel} de ${cfItem.cf}`}
                                 >
-                                  <div className="text-[9px] font-extrabold uppercase opacity-85">
-                                    {qName}
+                                  <div className="text-[8px] font-extrabold uppercase opacity-85 truncate">
+                                    {qLabel}
                                   </div>
                                   <div className="text-sm font-bold tabular-nums">{countVal}</div>
                                 </button>
