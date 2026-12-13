@@ -20727,6 +20727,8 @@ def _sgo_classify_queue(col_l_raw, col_n_raw):
         return "HFC"
 
     if "MDU" in l_norm or "PREDIAL" in l_norm:
+        if "HFC" in n_norm or "COAX" in n_norm:
+            return "HFC_MDU"
         return "MDU"
 
     if "OPTICA" in l_norm or "OTICA" in l_norm or "FIBRA" in l_norm or l_norm in ("FO", "REDE FO"):
