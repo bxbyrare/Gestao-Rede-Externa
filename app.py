@@ -20618,7 +20618,7 @@ def api_grafana_export():
 # --------------------------------------------------------------------------
 # SGO · COP REDE (FO / MDU / GPON / HFC — SLA 6h & EQUIVALÊNCIA CIDADE -> CF)
 # --------------------------------------------------------------------------
-SGO_QUEUES = ("FO", "MDU", "GPON", "HFC")
+SGO_QUEUES = ("FO", "MDU", "GPON", "HFC", "HFC_MDU")
 
 SGO_CF_LIST = [
     {"cf": "SUF", "label": "Sul Fluminense - RJ", "regional": "INTERIOR"},
@@ -20722,6 +20722,8 @@ def _sgo_classify_queue(col_l_raw, col_n_raw):
     n_norm = _sgo_norm_ascii_upper(col_n_raw)
 
     if "COAXIAL" in l_norm or l_norm == "COAX":
+        if "MDU" in n_norm or "PREDIAL" in n_norm:
+            return "HFC_MDU"
         return "HFC"
 
     if "MDU" in l_norm or "PREDIAL" in l_norm:
@@ -21369,7 +21371,7 @@ def api_sgo_dashboard():
                 continue
             qt = (r["queue_type"] or "").upper()
             q_key = qt.lower()
-            if q_key not in ("fo", "mdu", "gpon", "hfc"):
+            if q_key not in ("fo", "mdu", "gpon", "hfc", "hfc_mdu"):
                 continue
 
             st = cf_stats[cf_code]
@@ -22376,7 +22378,7 @@ def api_sgo_export():
         cf = cf_raw if cf_raw in SGO_CF_META else ""
         reg_filter = cf_raw.replace("REG:", "") if cf_raw in ("REG:INTERIOR", "INTERIOR", "REG:CAPITAL", "CAPITAL") else ""
         queue = (request.args.get("queue") or "ALL").strip().upper()
-        if queue not in ("FO", "MDU", "GPON", "HFC", "ALL"):
+        if queue not in ("FO", "MDU", "GPON", "HFC", "HFC_MDU", "ALL"):
             queue = "ALL"
         status_filter = (request.args.get("status") or "").strip()
         search = (request.args.get("search") or "").strip().lower()

@@ -29,7 +29,7 @@ import {
 import { api } from '../api/client';
 import { useAuth } from '../state/AuthContext';
 
-export type SgoQueueType = 'FO' | 'MDU' | 'GPON' | 'HFC';
+export type SgoQueueType = 'FO' | 'MDU' | 'GPON' | 'HFC' | 'HFC_MDU';
 type SortField = 'inicio' | 'classification' | 'city';
 
 interface SgoSyncMeta {
@@ -252,13 +252,14 @@ const ALL_STATUSES = [
   'Sem classificação',
 ];
 
-const SGO_QUEUES: SgoQueueType[] = ['FO', 'MDU', 'GPON', 'HFC'];
+const SGO_QUEUES: SgoQueueType[] = ['FO', 'MDU', 'GPON', 'HFC', 'HFC_MDU'];
 
 const QUEUE_BADGE_CLS: Record<SgoQueueType, string> = {
   FO: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/35',
   MDU: 'bg-sky-500/20 text-sky-300 border-sky-500/35',
   GPON: 'bg-violet-500/20 text-violet-300 border-violet-500/35',
   HFC: 'bg-amber-500/20 text-amber-300 border-amber-500/35',
+  HFC_MDU: 'bg-orange-500/20 text-orange-300 border-orange-500/35',
 };
 
 function getStatusBadgeInlineStyle(st: StatusStyleConfig): CSSProperties {
@@ -1908,12 +1909,13 @@ export default function SgoPage() {
             {(
               [
                 { key: 'fo' as const, label: 'FO', queue: 'FO' as SgoQueueType },
-                { key: 'mdu' as const, label: 'MDU', queue: 'MDU' as SgoQueueType },
-                { key: 'gpon' as const, label: 'GPON', queue: 'GPON' as SgoQueueType },
+                { key: 'mdu' as const, label: 'FO MDU', queue: 'MDU' as SgoQueueType },
+                { key: 'gpon' as const, label: 'FO GPON', queue: 'GPON' as SgoQueueType },
                 { key: 'hfc' as const, label: 'HFC', queue: 'HFC' as SgoQueueType },
+                { key: 'hfc_mdu' as const, label: 'HFC MDU', queue: 'HFC_MDU' as SgoQueueType },
               ]
             ).map((sec) => {
-              const items = visibleNewFeed[sec.key] || [];
+              const items: SgoNewFeedItem[] = (visibleNewFeed as Record<string, SgoNewFeedItem[]>)[sec.key] || [];
               return (
                 <div key={sec.key} className="p-3">
                   <div className="flex items-center justify-between text-[11px] font-bold text-slate-300 mb-1.5">
@@ -2123,9 +2125,10 @@ export default function SgoPage() {
               {(
                 [
                   { id: 'FO' as SgoQueueType, label: 'FO', count: selectedScopeHeader.fo },
-                  { id: 'MDU' as SgoQueueType, label: 'MDU', count: selectedScopeHeader.mdu },
-                  { id: 'GPON' as SgoQueueType, label: 'GPON', count: selectedScopeHeader.gpon },
+                  { id: 'MDU' as SgoQueueType, label: 'FO MDU', count: selectedScopeHeader.mdu },
+                  { id: 'GPON' as SgoQueueType, label: 'FO GPON', count: selectedScopeHeader.gpon },
                   { id: 'HFC' as SgoQueueType, label: 'HFC', count: selectedScopeHeader.hfc },
+                  { id: 'HFC_MDU' as SgoQueueType, label: 'HFC MDU', count: (selectedScopeHeader as any).hfc_mdu ?? 0 },
                 ]
               ).map((tab) => {
                 const active = selectedQueue === tab.id;
