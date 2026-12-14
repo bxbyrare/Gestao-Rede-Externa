@@ -3411,6 +3411,36 @@ def init_db():
             cur.execute("CREATE INDEX IF NOT EXISTS idx_fault_searcher_topic_col1 ON fault_searcher_records(topic, col1);")
             cur.execute("CREATE INDEX IF NOT EXISTS idx_grafana_tickets_abertura ON grafana_tickets(abertura_dt ASC NULLS LAST, id ASC);")
             cur.execute("CREATE INDEX IF NOT EXISTS idx_grafana_tickets_new_seen ON grafana_tickets(is_new, first_seen_at);")
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS wfc_uploads (
+                    id SERIAL PRIMARY KEY,
+                    filename VARCHAR(255) NOT NULL,
+                    headers_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+                    column_map_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+                    row_count INTEGER NOT NULL DEFAULT 0,
+                    uploaded_by INT REFERENCES users(id) ON DELETE SET NULL,
+                    uploaded_by_name VARCHAR(150) DEFAULT '',
+                    uploaded_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                );
+            """)
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS wfc_rows (
+                    id SERIAL PRIMARY KEY,
+                    upload_id INT NOT NULL REFERENCES wfc_uploads(id) ON DELETE CASCADE,
+                    row_index INT NOT NULL DEFAULT 0,
+                    status VARCHAR(150) DEFAULT '',
+                    area VARCHAR(150) DEFAULT '',
+                    construtora VARCHAR(200) DEFAULT '',
+                    classe VARCHAR(100) DEFAULT '',
+                    cidade VARCHAR(150) DEFAULT '',
+                    uf VARCHAR(10) DEFAULT '',
+                    ref_date DATE,
+                    prioridade VARCHAR(10) NOT NULL DEFAULT 'não',
+                    raw_json JSONB NOT NULL DEFAULT '{}'::jsonb
+                );
+            """)
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_wfc_rows_upload ON wfc_rows(upload_id, row_index);")
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_wfc_rows_uf_date ON wfc_rows(upload_id, uf, ref_date);")
         except Exception as e_idx:
             print("Warning creating performance indexes:", e_idx)
             conn.rollback()
@@ -3556,6 +3586,7 @@ ALL_PERMISSIONS = [
     'ral_qualidade.create', 'ral_qualidade.edit', 'ral_qualidade.delete',
     'grafana.create', 'grafana.edit', 'grafana.delete',
     'sgo.create', 'sgo.edit', 'sgo.delete',
+    'relatorio.create', 'relatorio.edit', 'relatorio.delete',
 ]
 
 def is_coordenador_role(username, role):
@@ -3836,6 +3867,14 @@ def _resolve_required_permission(path, method):
         return 'sgo.edit'
     if p.startswith('/api/sgo/notes/') and method == 'DELETE':
         return 'sgo.delete'
+
+    # Relatório (WFC)
+    if p == '/api/relatorio/wfc/upload' and method == 'POST':
+        return 'relatorio.create'
+    if p.startswith('/api/relatorio/wfc/') and method in ('PUT', 'POST'):
+        return 'relatorio.edit'
+    if p.startswith('/api/relatorio/wfc') and method == 'DELETE':
+        return 'relatorio.delete'
 
     return None
 
@@ -22771,6 +22810,426 @@ def api_rotas_analyze_otdr():
         "cable_change_points": cable_change_points,
         "measurements": measurements,
     }), 200
+
+
+# --------------------------------------------------------------------------
+# RELATÓRIO WFC API ENDPOINTS
+# --------------------------------------------------------------------------
+_WFC_TABLES_READY = False
+
+
+def _ensure_wfc_tables(cur):
+    global _WFC_TABLES_READY
+    if _WFC_TABLES_READY:
+        return
+    try:
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS wfc_uploads (
+                id SERIAL PRIMARY KEY,
+                filename VARCHAR(255) NOT NULL,
+                headers_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+                column_map_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+                row_count INTEGER NOT NULL DEFAULT 0,
+                uploaded_by INT REFERENCES users(id) ON DELETE SET NULL,
+                uploaded_by_name VARCHAR(150) DEFAULT '',
+                uploaded_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            );
+        """)
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS wfc_rows (
+                id SERIAL PRIMARY KEY,
+                upload_id INT NOT NULL REFERENCES wfc_uploads(id) ON DELETE CASCADE,
+                row_index INT NOT NULL DEFAULT 0,
+                status VARCHAR(150) DEFAULT '',
+                area VARCHAR(150) DEFAULT '',
+                construtora VARCHAR(200) DEFAULT '',
+                classe VARCHAR(100) DEFAULT '',
+                cidade VARCHAR(150) DEFAULT '',
+                uf VARCHAR(10) DEFAULT '',
+                ref_date DATE,
+                prioridade VARCHAR(10) NOT NULL DEFAULT 'não',
+                raw_json JSONB NOT NULL DEFAULT '{}'::jsonb
+            );
+        """)
+        cur.execute("CREATE INDEX IF NOT EXISTS idx_wfc_rows_upload ON wfc_rows(upload_id, row_index);")
+        cur.execute("CREATE INDEX IF NOT EXISTS idx_wfc_rows_uf_date ON wfc_rows(upload_id, uf, ref_date);")
+        _WFC_TABLES_READY = True
+    except Exception as e:
+        print("Warning ensuring WFC tables:", e)
+
+
+def _norm_wfc_text(val):
+    import unicodedata
+    s = str(val or '').strip().lower()
+    s = unicodedata.normalize('NFKD', s).encode('ascii', 'ignore').decode('ascii')
+    return re.sub(r'\s+', ' ', s)
+
+
+def _parse_wfc_date(val):
+    s = str(val or '').strip()
+    if not s:
+        return None
+    s_clean = s.split(' ')[0].split('T')[0].strip()
+    for fmt in ('%d/%m/%Y', '%Y-%m-%d', '%d-%m-%Y', '%d/%m/%y', '%Y/%m/%d'):
+        try:
+            dt = datetime.datetime.strptime(s_clean, fmt).date()
+            if 2000 <= dt.year <= 2100:
+                return dt
+        except Exception:
+            pass
+    return None
+
+
+def _infer_wfc_uf(uf_raw, area_val, cidade_val):
+    for cand in (uf_raw, area_val, cidade_val):
+        n = _norm_wfc_text(cand)
+        if not n:
+            continue
+        if re.search(r'\brj\b', n) or 'rio de janeiro' in n or 'niteroi' in n or 'duque de caxias' in n or 'nova iguacu' in n or 'sao goncalo' in n or 'campos dos goytacazes' in n or 'macae' in n or 'cabo frio' in n or 'volta redonda' in n or 'petropolis' in n:
+            return 'RJ'
+        if re.search(r'\bes\b', n) or 'espirito santo' in n or 'vitoria' in n or 'vila velha' in n or 'serra' in n or 'cariacica' in n or 'cachoeiro' in n or 'linhares' in n or 'colatina' in n or 'guarapari' in n:
+            return 'ES'
+    return ''
+
+
+def _decode_wfc_csv_bytes(raw_bytes):
+    for enc in ('utf-8-sig', 'utf-8', 'cp1252', 'latin-1'):
+        try:
+            return raw_bytes.decode(enc)
+        except Exception:
+            pass
+    return raw_bytes.decode('latin-1', errors='replace')
+
+
+def _detect_wfc_columns(headers):
+    norm_headers = [_norm_wfc_text(h) for h in headers]
+
+    def _find_by_keywords(keywords):
+        for idx, nh in enumerate(norm_headers):
+            for kw in keywords:
+                if kw == nh or kw in nh:
+                    return idx
+        return None
+
+    # Colunas fixas conforme especificação do usuário (0-based):
+    # G=6 (Construtora), K=10 (Área), N=13 (Classe), Y=24 (Status)
+    idx_construtora = 6 if len(headers) > 6 else _find_by_keywords(('construtora', 'empresa', 'empreiteira', 'parceira'))
+    idx_area = 10 if len(headers) > 10 else _find_by_keywords(('area', 'regiao', 'setor'))
+    idx_classe = 13 if len(headers) > 13 else _find_by_keywords(('classe', 'tecnologia', 'rede'))
+    idx_status = 24 if len(headers) > 24 else _find_by_keywords(('status', 'situacao'))
+
+    # Se houver menos de 25 colunas ou se a coluna padrão estiver vazia e existir header explícito, faz fallback por nome
+    if idx_construtora is not None and len(headers) <= 6:
+        idx_construtora = _find_by_keywords(('construtora', 'empresa', 'empreiteira', 'parceira'))
+    if idx_status is None:
+        idx_status = _find_by_keywords(('status', 'situacao'))
+    if idx_area is None:
+        idx_area = _find_by_keywords(('area', 'regiao', 'setor'))
+    if idx_classe is None:
+        idx_classe = _find_by_keywords(('classe', 'tecnologia', 'rede'))
+    if idx_construtora is None:
+        idx_construtora = _find_by_keywords(('construtora', 'empresa', 'empreiteira', 'parceira'))
+
+    idx_cidade = _find_by_keywords(('cidade', 'municipio', 'localidade', 'city'))
+    idx_uf = _find_by_keywords(('uf', 'estado', 'regional', 'filial'))
+    idx_prioridade = _find_by_keywords(('prioridade',))
+
+    date_candidates = []
+    for idx, nh in enumerate(norm_headers):
+        if any(kw in nh for kw in ('data', 'dt_', 'dt ', 'criacao', 'abertura', 'entrada', 'agendamento', 'previsao', 'vencimento')):
+            date_candidates.append(idx)
+
+    return {
+        'construtora': idx_construtora,
+        'area': idx_area,
+        'classe': idx_classe,
+        'status': idx_status,
+        'cidade': idx_cidade,
+        'uf': idx_uf,
+        'prioridade': idx_prioridade,
+        'date_candidates': date_candidates,
+    }
+
+
+@app.route('/api/relatorio/wfc', methods=['GET'], strict_slashes=False)
+@login_required
+def api_get_wfc_report():
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        _ensure_wfc_tables(cur)
+        conn.commit()
+
+        cur.execute("""
+            SELECT id, filename, headers_json, column_map_json, row_count, uploaded_by_name, uploaded_at
+            FROM wfc_uploads
+            ORDER BY id DESC
+            LIMIT 1;
+        """)
+        upload = cur.fetchone()
+        if not upload:
+            cur.close()
+            conn.close()
+            return jsonify({"upload": None, "rows": []}), 200
+
+        cur.execute("""
+            SELECT id, row_index, status, area, construtora, classe, cidade, uf, ref_date, prioridade, raw_json
+            FROM wfc_rows
+            WHERE upload_id = %s
+            ORDER BY row_index ASC, id ASC;
+        """, (upload['id'],))
+        rows = cur.fetchall()
+        cur.close()
+        conn.close()
+
+        upload_out = {
+            "id": upload["id"],
+            "filename": upload["filename"],
+            "headers": upload.get("headers_json") if isinstance(upload.get("headers_json"), list) else [],
+            "column_map": upload.get("column_map_json") if isinstance(upload.get("column_map_json"), dict) else {},
+            "row_count": int(upload.get("row_count") or 0),
+            "uploaded_by_name": upload.get("uploaded_by_name") or "",
+            "uploaded_at": upload["uploaded_at"].strftime('%d/%m/%Y às %H:%M') if upload.get("uploaded_at") else "",
+        }
+        rows_out = []
+        for r in rows:
+            rows_out.append({
+                "id": r["id"],
+                "row_index": r["row_index"],
+                "status": r.get("status") or "",
+                "area": r.get("area") or "",
+                "construtora": r.get("construtora") or "",
+                "classe": r.get("classe") or "",
+                "cidade": r.get("cidade") or "",
+                "uf": r.get("uf") or "",
+                "ref_date": r["ref_date"].isoformat() if r.get("ref_date") else "",
+                "prioridade": r.get("prioridade") or "não",
+                "raw": r.get("raw_json") if isinstance(r.get("raw_json"), dict) else {},
+            })
+        return jsonify({"upload": upload_out, "rows": rows_out}), 200
+    except Exception as e:
+        print("Error fetching WFC report:", e)
+        return jsonify({"error": "Erro ao carregar base WFC."}), 500
+
+
+@app.route('/api/relatorio/wfc/upload', methods=['POST'], strict_slashes=False)
+@login_required
+def api_upload_wfc_csv():
+    f = request.files.get('file')
+    if not f or not (f.filename or '').strip():
+        return jsonify({"error": "Selecione um arquivo .csv válido."}), 400
+    fname = secure_filename(f.filename.strip()) or 'base_wfc.csv'
+    if not fname.lower().endswith('.csv'):
+        return jsonify({"error": "Formato inválido. Envie um arquivo .csv."}), 400
+
+    raw_bytes = f.read()
+    if not raw_bytes:
+        return jsonify({"error": "O arquivo .csv enviado está vazio."}), 400
+    if len(raw_bytes) > 25 * 1024 * 1024:
+        return jsonify({"error": "Arquivo excede o limite de 25 MB."}), 400
+
+    try:
+        text = _decode_wfc_csv_bytes(raw_bytes)
+        lines = [ln for ln in text.splitlines() if ln.strip()]
+        if len(lines) < 2:
+            return jsonify({"error": "O arquivo .csv precisa conter cabeçalho e ao menos uma linha de dados."}), 400
+
+        sample = "\n".join(lines[:5])
+        delimiter = ';' if sample.count(';') >= sample.count(',') else ','
+        reader = csv.reader(io.StringIO(text), delimiter=delimiter)
+        all_rows = [row for row in reader if any(str(c or '').strip() for c in row)]
+        if len(all_rows) < 2:
+            return jsonify({"error": "Nenhuma linha de dados válida encontrada no .csv."}), 400
+
+        raw_headers = [str(h or '').strip() for h in all_rows[0]]
+        headers = []
+        seen_h = {}
+        for idx, h in enumerate(raw_headers):
+            base_h = h if h else f"Coluna_{idx + 1}"
+            if base_h in seen_h:
+                seen_h[base_h] += 1
+                headers.append(f"{base_h} ({seen_h[base_h]})")
+            else:
+                seen_h[base_h] = 1
+                headers.append(base_h)
+
+        col_map = _detect_wfc_columns(headers)
+        data_rows = all_rows[1:]
+
+        def _cell(row_vals, idx):
+            if idx is None or idx < 0 or idx >= len(row_vals):
+                return ""
+            return str(row_vals[idx] or "").strip()
+
+        parsed_rows = []
+        for r_idx, row_vals in enumerate(data_rows, start=1):
+            row_dict = {}
+            for c_idx, h_name in enumerate(headers):
+                if h_name.lower() == 'prioridade':
+                    continue
+                row_dict[h_name] = str(row_vals[c_idx] or '').strip() if c_idx < len(row_vals) else ''
+
+            status_v = _cell(row_vals, col_map['status'])[:150]
+            area_v = _cell(row_vals, col_map['area'])[:150]
+            construtora_v = _cell(row_vals, col_map['construtora'])[:200]
+            classe_v = _cell(row_vals, col_map['classe'])[:100]
+            cidade_v = _cell(row_vals, col_map['cidade'])[:150]
+            uf_raw = _cell(row_vals, col_map['uf'])
+            uf_v = _infer_wfc_uf(uf_raw, area_v, cidade_v)[:10]
+
+            ref_date_v = None
+            for dc_idx in col_map['date_candidates']:
+                ref_date_v = _parse_wfc_date(_cell(row_vals, dc_idx))
+                if ref_date_v:
+                    break
+            if ref_date_v is None:
+                for val in row_vals:
+                    if '/' in str(val) or '-' in str(val):
+                        ref_date_v = _parse_wfc_date(val)
+                        if ref_date_v:
+                            break
+
+            prio_raw = _norm_wfc_text(_cell(row_vals, col_map['prioridade'])) if col_map['prioridade'] is not None else ''
+            prioridade_v = 'sim' if prio_raw in ('sim', 's', 'yes', 'true', '1') else 'não'
+
+            parsed_rows.append((
+                r_idx,
+                status_v,
+                area_v,
+                construtora_v,
+                classe_v,
+                cidade_v,
+                uf_v,
+                ref_date_v,
+                prioridade_v,
+                json.dumps(row_dict, ensure_ascii=False),
+            ))
+
+        conn = get_db()
+        cur = conn.cursor()
+        _ensure_wfc_tables(cur)
+        cur.execute("DELETE FROM wfc_uploads;")
+        cur.execute("""
+            INSERT INTO wfc_uploads (filename, headers_json, column_map_json, row_count, uploaded_by, uploaded_by_name)
+            VALUES (%s, %s::jsonb, %s::jsonb, %s, %s, %s)
+            RETURNING id;
+        """, (
+            fname[:255],
+            json.dumps([h for h in headers if h.lower() != 'prioridade'], ensure_ascii=False),
+            json.dumps(col_map, ensure_ascii=False),
+            len(parsed_rows),
+            session['user_id'],
+            session.get('username', ''),
+        ))
+        upload_id = cur.fetchone()['id']
+
+        from psycopg2.extras import execute_values
+        insert_tuples = [
+            (upload_id, *item) for item in parsed_rows
+        ]
+        execute_values(
+            cur,
+            """
+            INSERT INTO wfc_rows (
+                upload_id, row_index, status, area, construtora, classe, cidade, uf, ref_date, prioridade, raw_json
+            ) VALUES %s
+            """,
+            insert_tuples,
+            template="(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb)",
+            page_size=500,
+        )
+        conn.commit()
+        cur.close()
+        conn.close()
+
+        log_action(session['user_id'], session['username'], f"Importou base WFC (.csv): {fname} ({len(parsed_rows)} linhas)")
+        return jsonify({"success": True, "upload_id": upload_id, "row_count": len(parsed_rows)}), 201
+    except Exception as e:
+        print("Error uploading WFC CSV:", e)
+        traceback.print_exc()
+        return jsonify({"error": f"Erro ao processar arquivo CSV ({type(e).__name__})."}), 500
+
+
+@app.route('/api/relatorio/wfc/rows/<int:row_id>/prioridade', methods=['PUT'], strict_slashes=False)
+@login_required
+def api_update_wfc_row_prioridade(row_id):
+    data = request.get_json(silent=True) or {}
+    val = _norm_wfc_text(data.get('prioridade'))
+    if val not in ('sim', 'nao', 'não'):
+        return jsonify({"error": "Prioridade deve ser 'sim' ou 'não'."}), 400
+    final_val = 'sim' if val == 'sim' else 'não'
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        _ensure_wfc_tables(cur)
+        cur.execute("UPDATE wfc_rows SET prioridade = %s WHERE id = %s RETURNING id;", (final_val, row_id))
+        updated = cur.fetchone()
+        conn.commit()
+        cur.close()
+        conn.close()
+        if not updated:
+            return jsonify({"error": "Linha não encontrada."}), 404
+        return jsonify({"success": True, "id": row_id, "prioridade": final_val}), 200
+    except Exception as e:
+        print("Error updating WFC prioridade:", e)
+        return jsonify({"error": "Erro ao atualizar prioridade."}), 500
+
+
+@app.route('/api/relatorio/wfc/export', methods=['GET'], strict_slashes=False)
+@login_required
+def api_export_wfc_csv():
+    try:
+        f_construtora = _norm_wfc_text(request.args.get('construtora'))
+        f_cidade = _norm_wfc_text(request.args.get('cidade'))
+        f_area = _norm_wfc_text(request.args.get('area'))
+
+        conn = get_db()
+        cur = conn.cursor()
+        _ensure_wfc_tables(cur)
+        cur.execute("SELECT id, filename, headers_json FROM wfc_uploads ORDER BY id DESC LIMIT 1;")
+        upload = cur.fetchone()
+        if not upload:
+            cur.close()
+            conn.close()
+            return jsonify({"error": "Nenhuma base WFC carregada para exportar."}), 404
+
+        cur.execute("""
+            SELECT construtora, cidade, area, prioridade, raw_json
+            FROM wfc_rows
+            WHERE upload_id = %s
+            ORDER BY row_index ASC, id ASC;
+        """, (upload['id'],))
+        rows = cur.fetchall()
+        cur.close()
+        conn.close()
+
+        headers = upload.get('headers_json') if isinstance(upload.get('headers_json'), list) else []
+        output = io.StringIO()
+        output.write('\ufeff')
+        writer = safe_csv_writer(output, delimiter=';')
+        writer.writerow([*headers, "Prioridade"])
+
+        for r in rows:
+            if f_construtora and _norm_wfc_text(r.get('construtora')) != f_construtora:
+                continue
+            if f_cidade and _norm_wfc_text(r.get('cidade')) != f_cidade:
+                continue
+            if f_area and _norm_wfc_text(r.get('area')) != f_area:
+                continue
+            raw = r.get('raw_json') if isinstance(r.get('raw_json'), dict) else {}
+            row_vals = [str(raw.get(h, '') or '').replace('\n', ' ').replace('\r', '') for h in headers]
+            row_vals.append("Sim" if (r.get('prioridade') or '').lower() == 'sim' else "Não")
+            writer.writerow(row_vals)
+
+        filename = f"relatorio_wfc_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}.csv"
+        return Response(
+            output.getvalue().encode('utf-8-sig'),
+            mimetype="text/csv",
+            headers={"Content-Disposition": f"attachment; filename={filename}"},
+        )
+    except Exception as e:
+        print("Error exporting WFC CSV:", e)
+        return jsonify({"error": "Erro ao exportar base WFC."}), 500
 
 
 if __name__ == '__main__':

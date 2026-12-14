@@ -1,0 +1,1244 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Activity,
+  BarChart3,
+  CheckCircle2,
+  Database,
+  Download,
+  FileSpreadsheet,
+  FileText,
+  Filter,
+  Flame,
+  Layers,
+  Loader2,
+  RefreshCw,
+  Search,
+  TrendingUp,
+  Upload,
+  X,
+} from 'lucide-react';
+import { api, ApiError } from '../api/client';
+import { Button, Card, Input, PageHeader, Select } from '../components/ui';
+import { hasPermission, useAuth } from '../state/AuthContext';
+
+interface WfcUploadMeta {
+  id: number;
+  filename: string;
+  headers: string[];
+  column_map: Record<string, unknown>;
+  row_count: number;
+  uploaded_by_name: string;
+  uploaded_at: string;
+}
+
+interface WfcRow {
+  id: number;
+  row_index: number;
+  status: string;
+  area: string;
+  construtora: string;
+  classe: string;
+  cidade: string;
+  uf: string;
+  ref_date: string;
+  prioridade: 'sim' | 'não';
+  raw: Record<string, string>;
+}
+
+function normText(val: unknown): string {
+  return String(val ?? '')
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\s+/g, ' ');
+}
+
+function escapeHtml(val: unknown): string {
+  return String(val ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function isStatusPendenteTecnico(status: string): boolean {
+  const n = normText(status);
+  return n.includes('pendente') && n.includes('tecnico');
+}
+
+function isStatusPendente(status: string): boolean {
+  const n = normText(status);
+  return n.includes('pendente');
+}
+
+function normalizeClasseFoCoaxial(classe: string): 'FO' | 'Coaxial' | null {
+  const n = normText(classe);
+  if (!n) return null;
+  if (n.includes('coaxial') || n === 'hfc') return 'Coaxial';
+  if (n === 'fo' || n.startsWith('fo ') || n.includes('fibra') || n.includes('optica')) return 'FO';
+  return null;
+}
+
+interface DayPoint {
+  iso: string;
+  label: string;
+  count: number;
+}
+
+function buildLast15DaysSeries(rows: WfcRow[], ufTarget: 'RJ' | 'ES'): DayPoint[] {
+  const countsByDate = new Map<string, number>();
+  let maxDateStr = '';
+
+  for (const r of rows) {
+    if (r.uf.toUpperCase() !== ufTarget) continue;
+    if (!isStatusPendente(r.status)) continue;
+    if (!r.ref_date) continue;
+    countsByDate.set(r.ref_date, (countsByDate.get(r.ref_date) || 0) + 1);
+    if (!maxDateStr || r.ref_date > maxDateStr) {
+      maxDateStr = r.ref_date;
+    }
+  }
+
+  const endDate = maxDateStr ? new Date(`${maxDateStr}T12:00:00`) : new Date();
+  const series: DayPoint[] = [];
+  for (let offset = 14; offset >= 0; offset--) {
+    const d = new Date(endDate);
+    d.setDate(endDate.getDate() - offset);
+    const yyyy = d.getFullYear();
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    const dd = String(d.getDate()).padStart(2, '0');
+    const iso = `${yyyy}-${mm}-${dd}`;
+    series.push({
+      iso,
+      label: `${dd}/${mm}`,
+      count: countsByDate.get(iso) || 0,
+    });
+  }
+  return series;
+}
+
+function LineChart15Days({
+  title,
+  uf,
+  accentColor,
+  points,
+}: {
+  title: string;
+  uf: 'RJ' | 'ES';
+  accentColor: string;
+  points: DayPoint[];
+}) {
+  const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
+  const total = points.reduce((acc, p) => acc + p.count, 0);
+  const peak = points.reduce((acc, p) => Math.max(acc, p.count), 0);
+  const maxVal = Math.max(peak, 4);
+
+  const width = 620;
+  const height = 220;
+  const padL = 36;
+  const padR = 16;
+  const padT = 22;
+  const padB = 32;
+  const plotW = width - padL - padR;
+  const plotH = height - padT - padB;
+
+  const coords = points.map((p, idx) => {
+    const x = padL + (points.length > 1 ? (idx / (points.length - 1)) * plotW : plotW / 2);
+    const y = padT + plotH - (p.count / maxVal) * plotH;
+    return { ...p, x, y };
+  });
+
+  const linePath = coords.map((c, i) => `${i === 0 ? 'M' : 'L'} ${c.x.toFixed(1)} ${c.y.toFixed(1)}`).join(' ');
+  const areaPath =
+    coords.length > 0
+      ? `${linePath} L ${coords[coords.length - 1].x.toFixed(1)} ${(padT + plotH).toFixed(1)} L ${coords[0].x.toFixed(1)} ${(padT + plotH).toFixed(1)} Z`
+      : '';
+
+  const gradId = `wfc-grad-${uf}`;
+
+  return (
+    <Card className="p-5 bg-[#0F1422] border-white/10 space-y-4">
+      <div className="flex items-start justify-between gap-3 flex-wrap">
+        <div>
+          <div className="flex items-center gap-2">
+            <span
+              className="px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider border"
+              style={{
+                color: accentColor,
+                borderColor: `${accentColor}55`,
+                backgroundColor: `${accentColor}1A`,
+              }}
+            >
+              {uf}
+            </span>
+            <h3 className="text-sm font-bold text-white">{title}</h3>
+          </div>
+          <p className="text-[11px] text-slate-400 mt-1">
+            Quantidade diária de WFCs pendentes nos últimos 15 dias
+          </p>
+        </div>
+        <div className="flex items-center gap-3 text-right">
+          <div>
+            <div className="text-[10px] uppercase tracking-wider text-slate-400">Acumulado</div>
+            <div className="text-base font-extrabold text-white font-mono">{total}</div>
+          </div>
+          <div className="h-7 w-px bg-white/10" />
+          <div>
+            <div className="text-[10px] uppercase tracking-wider text-slate-400">Pico diário</div>
+            <div className="text-base font-extrabold font-mono" style={{ color: accentColor }}>
+              {peak}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div className="w-full overflow-x-auto">
+        <svg viewBox={`0 0 ${width} ${height}`} className="w-full h-52 min-w-[440px] select-none">
+          <defs>
+            <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor={accentColor} stopOpacity="0.35" />
+              <stop offset="100%" stopColor={accentColor} stopOpacity="0.02" />
+            </linearGradient>
+          </defs>
+
+          {[0, 0.25, 0.5, 0.75, 1].map((frac, idx) => {
+            const y = padT + plotH * (1 - frac);
+            const labelVal = Math.round(maxVal * frac);
+            return (
+              <g key={idx}>
+                <line
+                  x1={padL}
+                  y1={y}
+                  x2={width - padR}
+                  y2={y}
+                  stroke="rgba(255,255,255,0.08)"
+                  strokeDasharray="3 3"
+                />
+                <text
+                  x={padL - 8}
+                  y={y + 3}
+                  textAnchor="end"
+                  fill="#94a3b8"
+                  fontSize="10"
+                  fontFamily="monospace"
+                >
+                  {labelVal}
+                </text>
+              </g>
+            );
+          })}
+
+          {areaPath && <path d={areaPath} fill={`url(#${gradId})`} />}
+          {linePath && (
+            <path
+              d={linePath}
+              fill="none"
+              stroke={accentColor}
+              strokeWidth="2.5"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          )}
+
+          {coords.map((c, idx) => {
+            const isHot = hoveredIdx === idx;
+            return (
+              <g
+                key={c.iso}
+                onMouseEnter={() => setHoveredIdx(idx)}
+                onMouseLeave={() => setHoveredIdx(null)}
+                className="cursor-pointer"
+              >
+                <circle
+                  cx={c.x}
+                  cy={c.y}
+                  r={isHot ? 5.5 : 3.5}
+                  fill={isHot ? '#ffffff' : accentColor}
+                  stroke={accentColor}
+                  strokeWidth="2"
+                />
+                {(c.count > 0 || isHot) && (
+                  <text
+                    x={c.x}
+                    y={c.y - 9}
+                    textAnchor="middle"
+                    fill={isHot ? '#ffffff' : '#cbd5e1'}
+                    fontSize="10"
+                    fontWeight="bold"
+                    fontFamily="monospace"
+                  >
+                    {c.count}
+                  </text>
+                )}
+                {(idx % 2 === 0 || idx === coords.length - 1 || isHot) && (
+                  <text
+                    x={c.x}
+                    y={height - 10}
+                    textAnchor="middle"
+                    fill={isHot ? '#ffffff' : '#94a3b8'}
+                    fontSize="9.5"
+                    fontFamily="monospace"
+                  >
+                    {c.label}
+                  </text>
+                )}
+              </g>
+            );
+          })}
+        </svg>
+      </div>
+    </Card>
+  );
+}
+
+export default function RelatorioPage() {
+  const { user } = useAuth();
+  const canUpload = hasPermission(user, 'relatorio.create') || hasPermission(user, 'relatorio.edit');
+  const canEdit = hasPermission(user, 'relatorio.edit') || hasPermission(user, 'relatorio.create');
+
+  const [reportTab] = useState<'wfc'>('wfc');
+  const [wfcView, setWfcView] = useState<'graficos' | 'base'>('graficos');
+  const [loading, setLoading] = useState(true);
+  const [uploading, setUploading] = useState(false);
+  const [savingRowId, setSavingRowId] = useState<number | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const [uploadMeta, setUploadMeta] = useState<WfcUploadMeta | null>(null);
+  const [rows, setRows] = useState<WfcRow[]>([]);
+
+  const [construtoraFilter, setConstrutoraFilter] = useState('');
+  const [cidadeFilter, setCidadeFilter] = useState('');
+  const [areaFilter, setAreaFilter] = useState('');
+  const [prioridadeFilter, setPrioridadeFilter] = useState<'todos' | 'sim' | 'não'>('todos');
+  const [baseSearch, setBaseSearch] = useState('');
+  const [page, setPage] = useState(1);
+  const PAGE_SIZE = 50;
+
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  function loadWfcData(preserveFilters = false) {
+    setLoading(true);
+    setErrorMsg(null);
+    api
+      .get<{ upload: WfcUploadMeta | null; rows: WfcRow[] }>('/api/relatorio/wfc')
+      .then((res) => {
+        const fetchedRows = Array.isArray(res?.rows) ? res.rows : [];
+        setUploadMeta(res?.upload || null);
+        setRows(fetchedRows);
+
+        if (!preserveFilters) {
+          const hasFfa = fetchedRows.some(
+            (r) => normText(r.construtora) === 'ffa infra estrutura'
+          );
+          if (hasFfa) {
+            const exactFfa = fetchedRows.find(
+              (r) => normText(r.construtora) === 'ffa infra estrutura'
+            )?.construtora;
+            setConstrutoraFilter(exactFfa || 'FFA INFRA ESTRUTURA');
+          } else {
+            setConstrutoraFilter('');
+          }
+        }
+      })
+      .catch((err) => {
+        setErrorMsg(err instanceof ApiError ? err.message : 'Erro ao carregar dados de WFC.');
+      })
+      .finally(() => setLoading(false));
+  }
+
+  useEffect(() => {
+    loadWfcData(false);
+  }, []);
+
+  async function handleCsvUpload(file: File | null) {
+    if (!file) return;
+    setUploading(true);
+    setErrorMsg(null);
+    try {
+      const fd = new FormData();
+      fd.append('file', file);
+      await api.postFormData('/api/relatorio/wfc/upload', fd, { timeoutMs: 300000 });
+      setPage(1);
+      loadWfcData(false);
+    } catch (err) {
+      alert(err instanceof ApiError ? err.message : 'Erro ao enviar arquivo .csv.');
+    } finally {
+      setUploading(false);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  }
+
+  async function handlePrioridadeChange(rowId: number, nextValue: 'sim' | 'não') {
+    setSavingRowId(rowId);
+    const previous = rows;
+    setRows((prev) => prev.map((r) => (r.id === rowId ? { ...r, prioridade: nextValue } : r)));
+    try {
+      await api.put(`/api/relatorio/wfc/rows/${rowId}/prioridade`, { prioridade: nextValue });
+    } catch (err) {
+      setRows(previous);
+      alert(err instanceof ApiError ? err.message : 'Erro ao atualizar prioridade.');
+    } finally {
+      setSavingRowId(null);
+    }
+  }
+
+  const construtorasList = useMemo(() => {
+    const set = new Set<string>();
+    for (const r of rows) {
+      if (r.construtora.trim()) set.add(r.construtora.trim());
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'pt-BR'));
+  }, [rows]);
+
+  const cidadesList = useMemo(() => {
+    const set = new Set<string>();
+    for (const r of rows) {
+      if (r.cidade.trim()) set.add(r.cidade.trim());
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'pt-BR'));
+  }, [rows]);
+
+  const areasList = useMemo(() => {
+    const set = new Set<string>();
+    for (const r of rows) {
+      if (r.area.trim()) set.add(r.area.trim());
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'pt-BR'));
+  }, [rows]);
+
+  const filteredRows = useMemo(() => {
+    const cNorm = normText(construtoraFilter);
+    const cidNorm = normText(cidadeFilter);
+    const aNorm = normText(areaFilter);
+    return rows.filter((r) => {
+      if (cNorm && normText(r.construtora) !== cNorm) return false;
+      if (cidNorm && normText(r.cidade) !== cidNorm) return false;
+      if (aNorm && normText(r.area) !== aNorm) return false;
+      return true;
+    });
+  }, [rows, construtoraFilter, cidadeFilter, areaFilter]);
+
+  // Gráfico 1: Total de WFC (Status: Pendente / Técnico, Construtora selecionada ou FFA INFRA ESTRUTURA, Classe: FO ou Coaxial, agrupado por Área)
+  const chart1Data = useMemo(() => {
+    const matching: { row: WfcRow; classeNorm: 'FO' | 'Coaxial' }[] = [];
+    let foCount = 0;
+    let coaxialCount = 0;
+    const byAreaMap = new Map<string, { area: string; fo: number; coaxial: number; total: number }>();
+
+    for (const r of filteredRows) {
+      if (!isStatusPendenteTecnico(r.status)) continue;
+      const cls = normalizeClasseFoCoaxial(r.classe);
+      if (!cls) continue;
+      matching.push({ row: r, classeNorm: cls });
+      if (cls === 'FO') foCount += 1;
+      else coaxialCount += 1;
+
+      const areaName = r.area.trim() || 'Sem Área';
+      const entry = byAreaMap.get(areaName) || { area: areaName, fo: 0, coaxial: 0, total: 0 };
+      if (cls === 'FO') entry.fo += 1;
+      else entry.coaxial += 1;
+      entry.total += 1;
+      byAreaMap.set(areaName, entry);
+    }
+
+    const byArea = Array.from(byAreaMap.values()).sort((a, b) => b.total - a.total);
+    const maxAreaTotal = byArea.reduce((m, x) => Math.max(m, x.total), 1);
+
+    return {
+      total: matching.length,
+      foCount,
+      coaxialCount,
+      byArea,
+      maxAreaTotal,
+    };
+  }, [filteredRows]);
+
+  // Gráfico 2: Visão dos últimos 15 dias (RJ e ES) - WFCs pendentes
+  const seriesRJ = useMemo(() => buildLast15DaysSeries(filteredRows, 'RJ'), [filteredRows]);
+  const seriesES = useMemo(() => buildLast15DaysSeries(filteredRows, 'ES'), [filteredRows]);
+
+  // Resumo de Prioridade (visível na aba Gráfico)
+  const prioritySummary = useMemo(() => {
+    let sim = 0;
+    let nao = 0;
+    let simFo = 0;
+    let simCoaxial = 0;
+    let simRj = 0;
+    let simEs = 0;
+
+    for (const r of filteredRows) {
+      if (r.prioridade === 'sim') {
+        sim += 1;
+        const cls = normalizeClasseFoCoaxial(r.classe);
+        if (cls === 'FO') simFo += 1;
+        if (cls === 'Coaxial') simCoaxial += 1;
+        if (r.uf.toUpperCase() === 'RJ') simRj += 1;
+        if (r.uf.toUpperCase() === 'ES') simEs += 1;
+      } else {
+        nao += 1;
+      }
+    }
+    const total = sim + nao;
+    const pct = total > 0 ? Math.round((sim / total) * 100) : 0;
+    return { sim, nao, total, pct, simFo, simCoaxial, simRj, simEs };
+  }, [filteredRows]);
+
+  const baseDisplayRows = useMemo(() => {
+    const q = normText(baseSearch);
+    return filteredRows.filter((r) => {
+      if (prioridadeFilter !== 'todos' && r.prioridade !== prioridadeFilter) return false;
+      if (!q) return true;
+      const joined = normText(
+        `${r.status} ${r.area} ${r.construtora} ${r.classe} ${r.cidade} ${r.uf} ${Object.values(r.raw).join(' ')}`
+      );
+      return joined.includes(q);
+    });
+  }, [filteredRows, prioridadeFilter, baseSearch]);
+
+  const totalPages = Math.max(1, Math.ceil(baseDisplayRows.length / PAGE_SIZE));
+  const safePage = Math.min(page, totalPages);
+  const pagedRows = baseDisplayRows.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
+
+  function handleExportCsv() {
+    const params = new URLSearchParams();
+    if (construtoraFilter) params.set('construtora', construtoraFilter);
+    if (cidadeFilter) params.set('cidade', cidadeFilter);
+    if (areaFilter) params.set('area', areaFilter);
+    const qs = params.toString();
+    window.location.href = `/api/relatorio/wfc/export${qs ? `?${qs}` : ''}`;
+  }
+
+  function buildLineSvgForPrint(points: DayPoint[], color: string): string {
+    const width = 520;
+    const height = 170;
+    const padL = 32;
+    const padR = 14;
+    const padT = 18;
+    const padB = 28;
+    const plotW = width - padL - padR;
+    const plotH = height - padT - padB;
+    const maxVal = Math.max(
+      points.reduce((m, p) => Math.max(m, p.count), 0),
+      4
+    );
+    const coords = points.map((p, idx) => ({
+      ...p,
+      x: padL + (points.length > 1 ? (idx / (points.length - 1)) * plotW : plotW / 2),
+      y: padT + plotH - (p.count / maxVal) * plotH,
+    }));
+    const dLine = coords.map((c, i) => `${i === 0 ? 'M' : 'L'} ${c.x.toFixed(1)} ${c.y.toFixed(1)}`).join(' ');
+    const gridLines = [0, 0.5, 1]
+      .map((f) => {
+        const y = padT + plotH * (1 - f);
+        const v = Math.round(maxVal * f);
+        return `<line x1="${padL}" y1="${y}" x2="${width - padR}" y2="${y}" stroke="#e2e8f0" stroke-dasharray="3 3"/><text x="${padL - 6}" y="${y + 3}" text-anchor="end" font-size="9" fill="#64748b">${v}</text>`;
+      })
+      .join('');
+    const dots = coords
+      .map(
+        (c, idx) =>
+          `<circle cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="3" fill="${color}" />${
+            c.count > 0
+              ? `<text x="${c.x.toFixed(1)}" y="${(c.y - 6).toFixed(1)}" text-anchor="middle" font-size="8.5" font-weight="bold" fill="#0f172a">${c.count}</text>`
+              : ''
+          }${
+            idx % 2 === 0 || idx === coords.length - 1
+              ? `<text x="${c.x.toFixed(1)}" y="${height - 8}" text-anchor="middle" font-size="8.5" fill="#475569">${escapeHtml(c.label)}</text>`
+              : ''
+          }`
+      )
+      .join('');
+    return `<svg viewBox="0 0 ${width} ${height}" width="100%" height="170" xmlns="http://www.w3.org/2000/svg">${gridLines}<path d="${dLine}" fill="none" stroke="${color}" stroke-width="2.2"/>${dots}</svg>`;
+  }
+
+  function handleExportPdf() {
+    const win = window.open('', '_blank', 'width=1050,height=800');
+    if (!win) {
+      alert('Permita pop-ups para gerar o relatório em PDF.');
+      return;
+    }
+
+    const areaBarsHtml = chart1Data.byArea
+      .slice(0, 15)
+      .map((a) => {
+        const pct = Math.max(4, Math.round((a.total / chart1Data.maxAreaTotal) * 100));
+        return `
+          <div style="margin-bottom:8px;">
+            <div style="display:flex;justify-content:space-between;font-size:11px;margin-bottom:3px;">
+              <strong>${escapeHtml(a.area)}</strong>
+              <span>Total: <strong>${a.total}</strong> (FO: ${a.fo} | Coaxial: ${a.coaxial})</span>
+            </div>
+            <div style="height:10px;background:#e2e8f0;border-radius:999px;overflow:hidden;">
+              <div style="height:100%;width:${pct}%;background:linear-gradient(90deg,#e20613,#f97316);"></div>
+            </div>
+          </div>`;
+      })
+      .join('');
+
+    const priorityRowsHtml = filteredRows
+      .filter((r) => r.prioridade === 'sim')
+      .slice(0, 40)
+      .map(
+        (r) => `
+        <tr>
+          <td>${escapeHtml(r.construtora || '-')}</td>
+          <td>${escapeHtml(r.area || '-')}</td>
+          <td>${escapeHtml(r.cidade || '-')}</td>
+          <td>${escapeHtml(r.uf || '-')}</td>
+          <td>${escapeHtml(r.classe || '-')}</td>
+          <td>${escapeHtml(r.status || '-')}</td>
+          <td><strong style="color:#b91c1c;">Sim</strong></td>
+        </tr>`
+      )
+      .join('');
+
+    const svgRj = buildLineSvgForPrint(seriesRJ, '#e20613');
+    const svgEs = buildLineSvgForPrint(seriesES, '#0284c7');
+
+    win.document.write(`<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <title>Relatório WFC — Claro Gestão Rede Externa</title>
+  <style>
+    body { font-family: Arial, Helvetica, sans-serif; color: #0f172a; padding: 24px; max-width: 1020px; margin: 0 auto; }
+    .header { display: flex; justify-content: space-between; align-items: center; border-bottom: 3px solid #e20613; padding-bottom: 12px; margin-bottom: 18px; }
+    .kpis { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 18px; }
+    .kpi { border: 1px solid #cbd5e1; background: #f8fafc; border-radius: 10px; padding: 10px 12px; }
+    .kpi-label { font-size: 10px; text-transform: uppercase; color: #64748b; font-weight: bold; }
+    .kpi-val { font-size: 20px; font-weight: 800; margin-top: 4px; }
+    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-bottom: 18px; }
+    .box { border: 1px solid #cbd5e1; border-radius: 10px; padding: 14px; margin-bottom: 16px; background: #ffffff; }
+    h2 { font-size: 14px; margin: 0 0 10px 0; color: #0f172a; }
+    table { width: 100%; border-collapse: collapse; font-size: 11px; }
+    th, td { border: 1px solid #cbd5e1; padding: 6px 8px; text-align: left; }
+    th { background: #f1f5f9; font-weight: bold; }
+    @media print { body { padding: 10px; } }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <div>
+      <h1 style="margin:0;font-size:20px;">Relatório Operacional WFC</h1>
+      <div style="font-size:11px;color:#475569;margin-top:4px;">
+        Base: ${escapeHtml(uploadMeta?.filename || 'Sem arquivo')} · Filtros: Construtora=${escapeHtml(construtoraFilter || 'Todas')} | Cidade=${escapeHtml(cidadeFilter || 'Todas')} | Área=${escapeHtml(areaFilter || 'Todas')}
+      </div>
+    </div>
+    <div style="text-align:right;font-size:11px;color:#475569;">
+      Gerado em ${new Date().toLocaleString('pt-BR')}
+    </div>
+  </div>
+
+  <div class="kpis">
+    <div class="kpi"><div class="kpi-label">Total de WFC (Gráfico 1)</div><div class="kpi-val" style="color:#e20613;">${chart1Data.total}</div></div>
+    <div class="kpi"><div class="kpi-label">Classe FO / Coaxial</div><div class="kpi-val">${chart1Data.foCount} / ${chart1Data.coaxialCount}</div></div>
+    <div class="kpi"><div class="kpi-label">Prioridade: Sim</div><div class="kpi-val" style="color:#b91c1c;">${prioritySummary.sim} (${prioritySummary.pct}%)</div></div>
+    <div class="kpi"><div class="kpi-label">Prioridade: Não</div><div class="kpi-val">${prioritySummary.nao}</div></div>
+  </div>
+
+  <div class="box">
+    <h2>Gráfico 1 — Total de WFC por Área (Pendente / Técnico · FO ou Coaxial)</h2>
+    ${areaBarsHtml || '<div style="font-size:12px;color:#64748b;">Nenhum registro encontrado para os critérios do Gráfico 1.</div>'}
+  </div>
+
+  <div class="grid-2">
+    <div class="box">
+      <h2>Gráfico 2 — Últimos 15 Dias (RJ) · WFCs Pendentes</h2>
+      ${svgRj}
+    </div>
+    <div class="box">
+      <h2>Gráfico 2 — Últimos 15 Dias (ES) · WFCs Pendentes</h2>
+      ${svgEs}
+    </div>
+  </div>
+
+  <div class="box">
+    <h2>Itens Marcados como Prioridade = Sim (${prioritySummary.sim})</h2>
+    ${
+      priorityRowsHtml
+        ? `<table><thead><tr><th>Construtora</th><th>Área</th><th>Cidade</th><th>UF</th><th>Classe</th><th>Status</th><th>Prioridade</th></tr></thead><tbody>${priorityRowsHtml}</tbody></table>`
+        : '<div style="font-size:12px;color:#64748b;">Nenhum item marcado com prioridade "Sim" nos filtros atuais.</div>'
+    }
+  </div>
+  <script>window.onload = function () { setTimeout(function () { window.print(); }, 250); };</script>
+</body>
+</html>`);
+    win.document.close();
+  }
+
+  return (
+    <div className="space-y-6">
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept=".csv,text/csv"
+        className="hidden"
+        onChange={(e) => handleCsvUpload(e.target.files?.[0] || null)}
+      />
+
+      <PageHeader
+        title="Relatório"
+        subtitle="Painel analítico e gerencial de acompanhamento operacional"
+        actions={
+          <div className="flex items-center gap-2 flex-wrap">
+            {canUpload && (
+              <Button
+                onClick={() => fileInputRef.current?.click()}
+                disabled={uploading}
+                className="bg-red-600 hover:bg-red-500 text-white font-semibold shadow-lg shadow-red-600/20"
+              >
+                {uploading ? (
+                  <Loader2 className="w-4 h-4 mr-1.5 animate-spin" />
+                ) : uploadMeta ? (
+                  <RefreshCw className="w-4 h-4 mr-1.5" />
+                ) : (
+                  <Upload className="w-4 h-4 mr-1.5" />
+                )}
+                {uploading ? 'Importando CSV...' : uploadMeta ? 'Atualizar Base .csv' : 'Subir Base .csv'}
+              </Button>
+            )}
+            {uploadMeta && (
+              <>
+                <Button
+                  variant="outline"
+                  onClick={handleExportCsv}
+                  className="border-white/10 hover:border-emerald-500/40 text-slate-200"
+                >
+                  <Download className="w-4 h-4 mr-1.5 text-emerald-400" />
+                  Baixar Base (.csv)
+                </Button>
+                <Button
+                  variant="outline"
+                  onClick={handleExportPdf}
+                  className="border-white/10 hover:border-red-500/40 text-slate-200"
+                >
+                  <FileText className="w-4 h-4 mr-1.5 text-red-400" />
+                  Baixar PDF (Gráficos)
+                </Button>
+              </>
+            )}
+          </div>
+        }
+      />
+
+      {/* Sub-abas do Relatório (1ª sub-aba: WFC) */}
+      <div className="flex items-center justify-between gap-3 flex-wrap border-b border-white/10 pb-3">
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            className={`px-5 py-2 rounded-xl text-sm font-bold transition-all flex items-center gap-2 ${
+              reportTab === 'wfc'
+                ? 'bg-red-500/15 text-red-400 border border-red-500/30'
+                : 'text-slate-400 hover:text-slate-200 hover:bg-white/[0.04]'
+            }`}
+          >
+            <FileSpreadsheet className="w-4 h-4" />
+            WFC
+          </button>
+        </div>
+
+        {uploadMeta && (
+          <div className="flex items-center gap-2 p-1 bg-[#0F1422] border border-white/10 rounded-xl">
+            <button
+              type="button"
+              onClick={() => setWfcView('graficos')}
+              className={`px-4 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
+                wfcView === 'graficos'
+                  ? 'bg-red-500/20 text-red-300 border border-red-500/30 shadow-sm'
+                  : 'text-slate-400 hover:text-slate-200 hover:bg-white/[0.04]'
+              }`}
+            >
+              <BarChart3 className="w-3.5 h-3.5" />
+              Gráficos
+            </button>
+            <button
+              type="button"
+              onClick={() => setWfcView('base')}
+              className={`px-4 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
+                wfcView === 'base'
+                  ? 'bg-red-500/20 text-red-300 border border-red-500/30 shadow-sm'
+                  : 'text-slate-400 hover:text-slate-200 hover:bg-white/[0.04]'
+              }`}
+            >
+              <Database className="w-3.5 h-3.5" />
+              Base ({filteredRows.length})
+            </button>
+          </div>
+        )}
+      </div>
+
+      {errorMsg && (
+        <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-300">
+          {errorMsg}
+        </div>
+      )}
+
+      {loading ? (
+        <div className="p-12 text-center text-sm text-slate-400 flex items-center justify-center gap-2">
+          <div className="w-4 h-4 border-2 border-red-500 border-t-transparent rounded-full animate-spin" />
+          Carregando relatório WFC...
+        </div>
+      ) : !uploadMeta ? (
+        <Card className="p-12 text-center bg-[#0F1422]/70 border-white/10 space-y-4">
+          <FileSpreadsheet className="w-12 h-12 mx-auto text-red-400/80" />
+          <div>
+            <h3 className="text-base font-bold text-white">Nenhuma base WFC importada</h3>
+            <p className="text-xs text-slate-400 mt-1 max-w-md mx-auto">
+              Envie um arquivo <code className="text-slate-200">.csv</code> para gerar os gráficos de Total de WFC, visão dos últimos 15 dias (RJ e ES), resumo de prioridade e tabela editável.
+            </p>
+          </div>
+          {canUpload && (
+            <div>
+              <Button
+                onClick={() => fileInputRef.current?.click()}
+                className="bg-red-600 hover:bg-red-500 text-white font-semibold"
+              >
+                <Upload className="w-4 h-4 mr-1.5" /> Subir Arquivo .csv
+              </Button>
+            </div>
+          )}
+        </Card>
+      ) : (
+        <>
+          {/* Barra de Filtros: Construtora, Cidade e Área */}
+          <Card className="p-4 bg-[#0F1422] border-white/10">
+            <div className="flex items-center justify-between gap-2 mb-3 flex-wrap">
+              <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-300">
+                <Filter className="w-3.5 h-3.5 text-red-400" />
+                Filtros do Relatório WFC
+              </div>
+              <div className="text-[11px] text-slate-400">
+                Base ativa: <span className="text-slate-200 font-semibold">{uploadMeta.filename}</span> ·{' '}
+                {uploadMeta.row_count} linha(s) · Atualizado em {uploadMeta.uploaded_at}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end">
+              <div>
+                <label className="text-[11px] font-semibold text-slate-400 block mb-1">
+                  Construtora (Col. G)
+                </label>
+                <Select
+                  value={construtoraFilter}
+                  onChange={(e) => {
+                    setConstrutoraFilter(e.target.value);
+                    setPage(1);
+                  }}
+                  className="bg-[#090D16] border-white/10 text-slate-100 text-xs"
+                >
+                  <option value="">Todas as Construtoras</option>
+                  {construtorasList.map((c) => (
+                    <option key={c} value={c}>
+                      {c}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+
+              <div>
+                <label className="text-[11px] font-semibold text-slate-400 block mb-1">
+                  Cidade
+                </label>
+                <Select
+                  value={cidadeFilter}
+                  onChange={(e) => {
+                    setCidadeFilter(e.target.value);
+                    setPage(1);
+                  }}
+                  className="bg-[#090D16] border-white/10 text-slate-100 text-xs"
+                >
+                  <option value="">Todas as Cidades</option>
+                  {cidadesList.map((c) => (
+                    <option key={c} value={c}>
+                      {c}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+
+              <div>
+                <label className="text-[11px] font-semibold text-slate-400 block mb-1">
+                  Área (Col. K)
+                </label>
+                <Select
+                  value={areaFilter}
+                  onChange={(e) => {
+                    setAreaFilter(e.target.value);
+                    setPage(1);
+                  }}
+                  className="bg-[#090D16] border-white/10 text-slate-100 text-xs"
+                >
+                  <option value="">Todas as Áreas</option>
+                  {areasList.map((a) => (
+                    <option key={a} value={a}>
+                      {a}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+
+              <div className="flex items-center gap-2">
+                {(construtoraFilter || cidadeFilter || areaFilter) && (
+                  <Button
+                    variant="outline"
+                    onClick={() => {
+                      setConstrutoraFilter('');
+                      setCidadeFilter('');
+                      setAreaFilter('');
+                      setPage(1);
+                    }}
+                    className="border-white/10 text-slate-300 hover:text-white text-xs w-full"
+                  >
+                    <X className="w-3.5 h-3.5 mr-1" /> Limpar Filtros
+                  </Button>
+                )}
+              </div>
+            </div>
+          </Card>
+
+          {wfcView === 'graficos' ? (
+            <div className="space-y-6">
+              {/* Resumo de Prioridade (visível na aba Gráfico) */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                <Card className="p-4 bg-[#0F1422] border-red-500/30">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-red-300">
+                      Prioridade: Sim
+                    </span>
+                    <Flame className="w-4 h-4 text-red-400" />
+                  </div>
+                  <div className="text-2xl font-extrabold text-white mt-2 font-mono">
+                    {prioritySummary.sim}
+                  </div>
+                  <div className="text-[11px] text-slate-400 mt-1">
+                    {prioritySummary.pct}% dos {prioritySummary.total} registros filtrados
+                  </div>
+                </Card>
+
+                <Card className="p-4 bg-[#0F1422] border-white/10">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                      Prioridade: Não
+                    </span>
+                    <CheckCircle2 className="w-4 h-4 text-slate-400" />
+                  </div>
+                  <div className="text-2xl font-extrabold text-white mt-2 font-mono">
+                    {prioritySummary.nao}
+                  </div>
+                  <div className="text-[11px] text-slate-400 mt-1">
+                    Editável na aba Base
+                  </div>
+                </Card>
+
+                <Card className="p-4 bg-[#0F1422] border-white/10">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-sky-300">
+                      Prioridade por Classe
+                    </span>
+                    <Layers className="w-4 h-4 text-sky-400" />
+                  </div>
+                  <div className="flex items-baseline gap-3 mt-2 font-mono">
+                    <span className="text-lg font-extrabold text-white">FO: {prioritySummary.simFo}</span>
+                    <span className="text-sm text-slate-400">|</span>
+                    <span className="text-lg font-extrabold text-amber-300">Coaxial: {prioritySummary.simCoaxial}</span>
+                  </div>
+                  <div className="text-[11px] text-slate-400 mt-1">
+                    Itens marcados com prioridade "Sim"
+                  </div>
+                </Card>
+
+                <Card className="p-4 bg-[#0F1422] border-white/10">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-300">
+                      Prioridade por Estado
+                    </span>
+                    <Activity className="w-4 h-4 text-emerald-400" />
+                  </div>
+                  <div className="flex items-baseline gap-3 mt-2 font-mono">
+                    <span className="text-lg font-extrabold text-white">RJ: {prioritySummary.simRj}</span>
+                    <span className="text-sm text-slate-400">|</span>
+                    <span className="text-lg font-extrabold text-sky-300">ES: {prioritySummary.simEs}</span>
+                  </div>
+                  <div className="text-[11px] text-slate-400 mt-1">
+                    Distribuição RJ e ES prioritários
+                  </div>
+                </Card>
+              </div>
+
+              {/* Gráfico 1: Total de WFC */}
+              <Card className="p-5 bg-[#0F1422] border-white/10 space-y-5">
+                <div className="flex items-start justify-between gap-4 flex-wrap">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <BarChart3 className="w-5 h-5 text-red-400" />
+                      <h3 className="text-base font-bold text-white">Gráfico 1 — Total de WFC</h3>
+                    </div>
+                    <div className="flex flex-wrap gap-2 mt-2 text-[11px]">
+                      <span className="px-2.5 py-0.5 rounded-full bg-white/[0.05] border border-white/10 text-slate-300">
+                        Status (Col. Y): <strong className="text-white">Pendente / Técnico</strong>
+                      </span>
+                      <span className="px-2.5 py-0.5 rounded-full bg-white/[0.05] border border-white/10 text-slate-300">
+                        Construtora (Col. G): <strong className="text-white">{construtoraFilter || 'Todas'}</strong>
+                      </span>
+                      <span className="px-2.5 py-0.5 rounded-full bg-white/[0.05] border border-white/10 text-slate-300">
+                        Classe (Col. N): <strong className="text-white">FO ou Coaxial</strong>
+                      </span>
+                      <span className="px-2.5 py-0.5 rounded-full bg-white/[0.05] border border-white/10 text-slate-300">
+                        Área (Col. K): <strong className="text-white">{areaFilter || 'Todas'}</strong>
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-4 bg-[#090D16] border border-white/10 rounded-xl px-4 py-2.5">
+                    <div>
+                      <div className="text-[10px] uppercase tracking-wider text-slate-400">Total de WFC</div>
+                      <div className="text-2xl font-extrabold text-red-400 font-mono">{chart1Data.total}</div>
+                    </div>
+                    <div className="h-8 w-px bg-white/10" />
+                    <div>
+                      <div className="text-[10px] uppercase tracking-wider text-slate-400">FO</div>
+                      <div className="text-lg font-bold text-sky-300 font-mono">{chart1Data.foCount}</div>
+                    </div>
+                    <div className="h-8 w-px bg-white/10" />
+                    <div>
+                      <div className="text-[10px] uppercase tracking-wider text-slate-400">Coaxial</div>
+                      <div className="text-lg font-bold text-amber-300 font-mono">{chart1Data.coaxialCount}</div>
+                    </div>
+                  </div>
+                </div>
+
+                {chart1Data.byArea.length === 0 ? (
+                  <div className="p-8 text-center text-xs text-slate-400 border border-dashed border-white/10 rounded-xl">
+                    Nenhum registro encontrado para os critérios do Gráfico 1 nos filtros atuais.
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    {chart1Data.byArea.map((item) => {
+                      const foPct = (item.fo / chart1Data.maxAreaTotal) * 100;
+                      const coxPct = (item.coaxial / chart1Data.maxAreaTotal) * 100;
+                      return (
+                        <div key={item.area} className="space-y-1.5">
+                          <div className="flex items-center justify-between text-xs">
+                            <span className="font-semibold text-slate-200">{item.area}</span>
+                            <div className="flex items-center gap-3 font-mono text-[11px]">
+                              <span className="text-sky-300">FO: {item.fo}</span>
+                              <span className="text-amber-300">Coaxial: {item.coaxial}</span>
+                              <span className="font-bold text-white">Total: {item.total}</span>
+                            </div>
+                          </div>
+                          <div className="h-3.5 w-full rounded-full bg-white/[0.05] overflow-hidden flex">
+                            {item.fo > 0 && (
+                              <div
+                                style={{ width: `${foPct}%` }}
+                                className="h-full bg-gradient-to-r from-sky-500 to-cyan-400 transition-all"
+                                title={`FO: ${item.fo}`}
+                              />
+                            )}
+                            {item.coaxial > 0 && (
+                              <div
+                                style={{ width: `${coxPct}%` }}
+                                className="h-full bg-gradient-to-r from-amber-500 to-orange-400 transition-all"
+                                title={`Coaxial: ${item.coaxial}`}
+                              />
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                    <div className="flex items-center gap-4 pt-2 text-[11px] text-slate-400">
+                      <span className="inline-flex items-center gap-1.5">
+                        <span className="w-2.5 h-2.5 rounded-full bg-sky-400" /> FO
+                      </span>
+                      <span className="inline-flex items-center gap-1.5">
+                        <span className="w-2.5 h-2.5 rounded-full bg-amber-400" /> Coaxial
+                      </span>
+                    </div>
+                  </div>
+                )}
+              </Card>
+
+              {/* Gráfico 2: Visão dos últimos 15 dias (RJ e ES) */}
+              <div className="space-y-2">
+                <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-300 px-1">
+                  <TrendingUp className="w-4 h-4 text-red-400" />
+                  Gráfico 2 — Visão dos Últimos 15 Dias (WFCs Pendentes — RJ e ES)
+                </div>
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                  <LineChart15Days
+                    title="WFCs Pendentes — Últimos 15 Dias"
+                    uf="RJ"
+                    accentColor="#ef4444"
+                    points={seriesRJ}
+                  />
+                  <LineChart15Days
+                    title="WFCs Pendentes — Últimos 15 Dias"
+                    uf="ES"
+                    accentColor="#38bdf8"
+                    points={seriesES}
+                  />
+                </div>
+              </div>
+            </div>
+          ) : (
+            /* Aba Base: tabela com coluna editável Prioridade ("sim" / "não") */
+            <Card className="p-4 bg-[#0F1422] border-white/10 space-y-4">
+              <div className="flex flex-col sm:flex-row gap-3 items-stretch sm:items-center justify-between">
+                <div className="relative flex-1 max-w-md">
+                  <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
+                  <Input
+                    value={baseSearch}
+                    onChange={(e) => {
+                      setBaseSearch(e.target.value);
+                      setPage(1);
+                    }}
+                    placeholder="Buscar na base WFC..."
+                    className="pl-10 bg-[#090D16] border-white/10 text-slate-100 text-xs"
+                  />
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className="text-xs text-slate-400">Prioridade:</span>
+                  <div className="flex gap-1 p-1 bg-[#090D16] border border-white/10 rounded-xl">
+                    {(['todos', 'sim', 'não'] as const).map((opt) => (
+                      <button
+                        key={opt}
+                        type="button"
+                        onClick={() => {
+                          setPrioridadeFilter(opt);
+                          setPage(1);
+                        }}
+                        className={`px-3 py-1 rounded-lg text-xs font-bold capitalize transition-all ${
+                          prioridadeFilter === opt
+                            ? 'bg-red-500/20 text-red-300 border border-red-500/30'
+                            : 'text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        {opt}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              <div className="overflow-x-auto border border-white/10 rounded-xl">
+                <table className="w-full text-xs text-left border-collapse">
+                  <thead>
+                    <tr className="bg-white/[0.04] text-slate-300 border-b border-white/10">
+                      <th className="py-2.5 px-3 font-bold whitespace-nowrap sticky left-0 bg-[#141A2C] z-10">
+                        Prioridade
+                      </th>
+                      <th className="py-2.5 px-3 font-bold whitespace-nowrap">UF</th>
+                      <th className="py-2.5 px-3 font-bold whitespace-nowrap">Cidade</th>
+                      <th className="py-2.5 px-3 font-bold whitespace-nowrap">Área (K)</th>
+                      <th className="py-2.5 px-3 font-bold whitespace-nowrap">Construtora (G)</th>
+                      <th className="py-2.5 px-3 font-bold whitespace-nowrap">Classe (N)</th>
+                      <th className="py-2.5 px-3 font-bold whitespace-nowrap">Status (Y)</th>
+                      {(uploadMeta.headers || []).map((h) => (
+                        <th key={h} className="py-2.5 px-3 font-bold whitespace-nowrap">
+                          {h}
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-white/5">
+                    {pagedRows.length === 0 ? (
+                      <tr>
+                        <td
+                          colSpan={7 + (uploadMeta.headers?.length || 0)}
+                          className="py-8 text-center text-slate-400"
+                        >
+                          Nenhum registro encontrado para os filtros aplicados.
+                        </td>
+                      </tr>
+                    ) : (
+                      pagedRows.map((r) => (
+                        <tr key={r.id} className="hover:bg-white/[0.03] transition-colors">
+                          <td className="py-2 px-3 whitespace-nowrap sticky left-0 bg-[#0F1422] z-10">
+                            <select
+                              value={r.prioridade}
+                              disabled={!canEdit || savingRowId === r.id}
+                              onChange={(e) =>
+                                handlePrioridadeChange(
+                                  r.id,
+                                  e.target.value === 'sim' ? 'sim' : 'não'
+                                )
+                              }
+                              className={`px-2.5 py-1 rounded-lg text-xs font-bold border cursor-pointer focus:outline-none ${
+                                r.prioridade === 'sim'
+                                  ? 'bg-red-500/20 text-red-300 border-red-500/40'
+                                  : 'bg-slate-800 text-slate-300 border-white/10'
+                              }`}
+                            >
+                              <option value="não">não</option>
+                              <option value="sim">sim</option>
+                            </select>
+                          </td>
+                          <td className="py-2 px-3 font-mono text-slate-300 whitespace-nowrap">
+                            {r.uf || '-'}
+                          </td>
+                          <td className="py-2 px-3 text-slate-300 whitespace-nowrap">
+                            {r.cidade || '-'}
+                          </td>
+                          <td className="py-2 px-3 text-slate-200 whitespace-nowrap">
+                            {r.area || '-'}
+                          </td>
+                          <td className="py-2 px-3 text-slate-200 whitespace-nowrap">
+                            {r.construtora || '-'}
+                          </td>
+                          <td className="py-2 px-3 text-slate-300 whitespace-nowrap">
+                            {r.classe || '-'}
+                          </td>
+                          <td className="py-2 px-3 text-slate-300 whitespace-nowrap">
+                            {r.status || '-'}
+                          </td>
+                          {(uploadMeta.headers || []).map((h) => (
+                            <td
+                              key={h}
+                              className="py-2 px-3 text-slate-400 whitespace-nowrap max-w-[220px] truncate"
+                              title={r.raw?.[h] || ''}
+                            >
+                              {r.raw?.[h] || '-'}
+                            </td>
+                          ))}
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+
+              {totalPages > 1 && (
+                <div className="flex items-center justify-between text-xs text-slate-400 pt-1">
+                  <span>
+                    Página <strong className="text-slate-200">{safePage}</strong> de{' '}
+                    <strong className="text-slate-200">{totalPages}</strong> ({baseDisplayRows.length}{' '}
+                    registros)
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <Button
+                      variant="outline"
+                      disabled={safePage <= 1}
+                      onClick={() => setPage((p) => Math.max(1, p - 1))}
+                      className="border-white/10 text-xs py-1 px-3"
+                    >
+                      Anterior
+                    </Button>
+                    <Button
+                      variant="outline"
+                      disabled={safePage >= totalPages}
+                      onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                      className="border-white/10 text-xs py-1 px-3"
+                    >
+                      Próxima
+                    </Button>
+                  </div>
+                </div>
+              )}
+            </Card>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
