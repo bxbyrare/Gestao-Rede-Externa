@@ -208,6 +208,15 @@ export const PERMISSION_MODULES: PermissionModuleDef[] = [
     ],
   },
   {
+    id: 'relatorio',
+    name: 'Relatório (WFC)',
+    actions: [
+      { key: 'relatorio.create', label: 'Adicionar' },
+      { key: 'relatorio.edit', label: 'Editar' },
+      { key: 'relatorio.delete', label: 'Remover' },
+    ],
+  },
+  {
     id: 'escala',
     name: 'Escala e Sobreaviso',
     actions: [

@@ -712,6 +712,13 @@ export default function RotasPage() {
                 )}
               </div>
 
+              <div className="flex items-center gap-1.5 text-[11px] font-medium text-sky-300">
+                <FolderOpen className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                <span>
+                  {r.folders_count ?? 0} {(r.folders_count ?? 0) === 1 ? 'pasta' : 'pastas'}
+                </span>
+              </div>
+
               <div className="text-[11px] text-slate-400 pt-3 border-t border-white/5 flex items-center justify-between gap-2">
                 <span className="font-medium text-slate-300">{r.lines_count} medição(ões) técnica(s)</span>
                 <div className="flex items-center gap-2.5">
@@ -889,11 +896,15 @@ export default function RotasPage() {
       >
         {viewingRoute && (
           <div className="space-y-4">
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
               <span className="text-xs font-bold uppercase tracking-wider px-3 py-1 rounded-full bg-slate-800 text-slate-300 border border-white/10">
                 {viewingRoute.type}
               </span>
               <span className="text-xs text-slate-400">{viewingRoute.lines_count} medição(ões) cadastradas</span>
+              <span className="text-xs text-sky-300 inline-flex items-center gap-1">
+                <FolderOpen className="w-3.5 h-3.5 text-sky-400" />
+                {viewingRoute.folders_count ?? 0} {(viewingRoute.folders_count ?? 0) === 1 ? 'pasta' : 'pastas'}
+              </span>
             </div>
             <div>
               <label className="text-xs font-bold uppercase tracking-wider text-slate-400 block mb-2">
