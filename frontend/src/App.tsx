@@ -20,6 +20,7 @@ const EvaluationsPage = lazy(() => import('./pages/EvaluationsPage'));
 const WorkspacePage = lazy(() => import('./pages/WorkspacePage'));
 const FinancePage = lazy(() => import('./pages/FinancePage'));
 const IndicatorsPage = lazy(() => import('./pages/IndicatorsPage'));
+const RelatorioWfcPage = lazy(() => import('./pages/RelatorioWfcPage'));
 const ProjectsPage = lazy(() => import('./pages/ProjectsPage'));
 const BuscadorPage = lazy(() => import('./pages/BuscadorPage'));
 const AuditoriaPage = lazy(() => import('./pages/AuditoriaPage'));
@@ -135,6 +136,7 @@ export default function App() {
               <Route path="formularios" element={<FormulariosPage />} />
               <Route path="rotas" element={<RotasPage />} />
               <Route path="indicadores" element={<IndicatorsPage />} />
+              <Route path="relatorio/wfc" element={<RelatorioWfcPage />} />
               <Route path="gerenciamento" element={<UsersPage />} />
               <Route path="notificacoes" element={<NotificacoesPage />} />
               <Route path="perfil" element={<ProfilePage />} />
