@@ -19832,6 +19832,41 @@ def api_grafana_sync():
 GRAFANA_COLLECTOR_BUFFERS = {}
 
 
+def _sir_table_rows_to_dicts(raw_rows):
+    """Converte linhas de tabela HTML (list[list[str]]) do SIR em dicts compatíveis com _parse_grafana_rows_to_tickets."""
+    ral_rows = []
+    rec_rows = []
+    headers = None
+    for row in raw_rows:
+        if isinstance(row, dict):
+            if row.get("Cliente") and not row.get("Tipo Ral"):
+                rec_rows.append(row)
+            else:
+                ral_rows.append(row)
+            continue
+        if not isinstance(row, (list, tuple)) or len(row) < 3:
+            continue
+        cells = [str(c or "").strip() for c in row]
+        joined_low = " ".join(cells).lower()
+        # Detecta linha de cabeçalho do SIR
+        if ("num.recup" in joined_low or "cf exec" in joined_low) and ("abertura" in joined_low or "designa" in joined_low or "resp" in joined_low):
+            headers = cells
+            continue
+        if not headers:
+            continue
+        row_dict = {}
+        for idx, h in enumerate(headers):
+            if h and idx < len(cells):
+                row_dict[h] = cells[idx]
+        if not row_dict.get("Num.Recup."):
+            continue
+        if "Cliente" in row_dict and "Tipo Ral" not in row_dict:
+            rec_rows.append(row_dict)
+        else:
+            ral_rows.append(row_dict)
+    return ral_rows, rec_rows
+
+
 @app.route('/api/grafana/sir-ingest', methods=['POST', 'OPTIONS'], strict_slashes=False)
 def api_grafana_sir_ingest():
     """
@@ -19861,19 +19896,32 @@ def api_grafana_sir_ingest():
 
     body = request.get_json(silent=True) or {}
     collector_id = str(body.get('collector_id') or 'default')[:80]
-    html = body.get('html') or ''
+    html = ''
+    html_b64 = body.get('html_b64') or ''
+    if isinstance(html_b64, str) and html_b64.strip():
+        import base64 as _b64
+        try:
+            html = _b64.b64decode(html_b64.strip()).decode('utf-8', errors='replace')
+        except Exception:
+            return jsonify({"error": "Payload html_b64 inválido."}), 400
+    else:
+        html = body.get('html') or ''
     if not isinstance(html, str) or not html.strip():
         return jsonify({"error": "HTML do SIR vazio."}), 400
 
     now_brt = _grafana_now_brt()
-    rows = _sgo_extract_html_table_rows(html.encode('utf-8', errors='ignore'))
-    if not rows:
+    raw_rows = _sgo_extract_html_table_rows(html.encode('utf-8', errors='ignore'))
+    if not raw_rows:
         return jsonify({"error": "Nenhuma tabela encontrada no HTML do SIR."}), 400
+
+    ral_rows, rec_rows = _sir_table_rows_to_dicts(raw_rows)
 
     # Separa linhas RAL (inclui QUALIDADE) e REC
     parsed_local = {}
-    _parse_grafana_rows_to_tickets(rows, "RAL", parsed_local)
-    _parse_grafana_rows_to_tickets(rows, "REC", parsed_local)
+    if ral_rows:
+        _parse_grafana_rows_to_tickets(ral_rows, "RAL", parsed_local)
+    if rec_rows:
+        _parse_grafana_rows_to_tickets(rec_rows, "REC", parsed_local)
 
     cfs_local = sorted({v.get("cf") for v in parsed_local.values() if v.get("cf")})
 

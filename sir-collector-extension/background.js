@@ -88,6 +88,20 @@ function extractFormStats(html) {
   return { formCount, tableCount };
 }
 
+function encodeHtmlForIngest(rawHtml) {
+  // Extrai apenas as tabelas e remove scripts/eventos para evitar bloqueio WAF/Cloudflare (403)
+  const tables = rawHtml.match(/<table[\s\S]*?<\/table>/gi);
+  const cleanHtml = (tables && tables.length ? tables.join('\n') : rawHtml)
+    .replace(/<script[\s\S]*?<\/script>/gi, '')
+    .replace(/<style[\s\S]*?<\/style>/gi, '');
+  const bytes = new TextEncoder().encode(cleanHtml);
+  let bin = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(bin);
+}
 function countTasksFromHtml(html) {
   const rowMatches = html.match(/<tr[\s\S]*?<\/tr>/gi) || [];
   let ral = 0;
@@ -489,6 +503,7 @@ async function runCollection(manual = false, transientCreds = null) {
     let resp = null;
     let lastPortalErr = null;
     let usedIngestUrl = '';
+    const htmlB64 = encodeHtmlForIngest(tasksRes.html);
     for (const basePortal of portalCandidates) {
       const ingestUrl = `${basePortal}/api/grafana/sir-ingest`;
       try {
@@ -502,7 +517,7 @@ async function runCollection(manual = false, transientCreds = null) {
             collector_id: cfg.collectorId,
             collector_name: cfg.collectorName || undefined,
             sir_network: active.label,
-            html: tasksRes.html,
+            html_b64: htmlB64,
             counts,
             manual,
           }),
