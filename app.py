@@ -19904,6 +19904,12 @@ def api_grafana_sir_ingest():
             return jsonify({"error": "Sincronização em andamento."}), 409
 
         batch_res = _apply_grafana_ticket_batch(cur, merged_tickets, {"RAL", "REC"}, now_brt)
+        collector_name = str(body.get("collector_name") or "").strip()[:40]
+        who_label = (
+            f"Gestão Externa · {collector_name} ({len(GRAFANA_COLLECTOR_BUFFERS)} ativos)"
+            if collector_name
+            else f"Gestão Externa ({len(GRAFANA_COLLECTOR_BUFFERS)} ativos)"
+        )
         cur.execute("""
             INSERT INTO grafana_sync_meta (
                 id, last_sync_at, last_sync_status, last_sync_error,
@@ -19927,7 +19933,7 @@ def api_grafana_sir_ingest():
             now_brt,
             batch_res["ral_count"], batch_res["rec_count"], batch_res["qualidade_count"],
             batch_res["new_active"], batch_res["cleared_now"],
-            now_brt, f"Coletor SIR ({len(GRAFANA_COLLECTOR_BUFFERS)} ativos)",
+            now_brt, who_label,
         ))
         conn.commit()
         return jsonify({

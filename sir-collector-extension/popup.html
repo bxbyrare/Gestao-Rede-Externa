@@ -2,83 +2,372 @@
 <html lang="pt-BR">
 <head>
   <meta charset="UTF-8" />
-  <title>SIR Coletor</title>
+  <title>Gestão Rede Externa — Coletor</title>
   <style>
+    :root {
+      --bg: #0b0f17;
+      --surface: #111824;
+      --surface-2: #0d131d;
+      --border: rgba(255, 255, 255, 0.09);
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --accent: #e20613;
+      --amber: #f59e0b;
+      --green: #10b981;
+      --red: #ef4444;
+    }
+    * { box-sizing: border-box; }
     body {
-      width: 340px;
+      width: 390px;
       margin: 0;
       padding: 14px;
-      font-family: system-ui, -apple-system, sans-serif;
-      background: #090c13;
-      color: #f8fafc;
+      font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      font-size: 12px;
     }
     .hdr {
       display: flex;
       justify-content: space-between;
       align-items: center;
-      margin-bottom: 10px;
+      gap: 10px;
+      margin-bottom: 12px;
     }
-    .title { font-size: 14px; font-weight: 800; }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .brand-icon {
+      width: 34px;
+      height: 34px;
+      border-radius: 10px;
+      background: linear-gradient(145deg, #1d2638 0%, #111827 100%);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1);
+    }
+    .brand-title {
+      font-size: 14px;
+      font-weight: 800;
+      letter-spacing: -0.01em;
+      line-height: 1.2;
+    }
+    .brand-sub {
+      font-size: 11px;
+      color: var(--muted);
+      margin-top: 1px;
+    }
     .badge {
       font-size: 10px;
-      padding: 3px 8px;
+      padding: 4px 10px;
       border-radius: 999px;
-      background: rgba(16, 185, 129, 0.18);
-      color: #6ee7b7;
-      font-weight: 700;
+      font-weight: 800;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      white-space: nowrap;
+      border: 1px solid transparent;
     }
+    .badge-ok { background: rgba(16, 185, 129, 0.15); color: #6ee7b7; border-color: rgba(16, 185, 129, 0.35); }
+    .badge-collecting { background: rgba(245, 158, 11, 0.15); color: #fcd34d; border-color: rgba(245, 158, 11, 0.4); }
+    .badge-error, .badge-expired { background: rgba(239, 68, 68, 0.16); color: #fca5a5; border-color: rgba(239, 68, 68, 0.4); }
+    .badge-warning { background: rgba(245, 158, 11, 0.16); color: #fde68a; border-color: rgba(245, 158, 11, 0.4); }
+    .badge-off, .badge-idle { background: rgba(148, 163, 184, 0.14); color: #cbd5e1; border-color: rgba(148, 163, 184, 0.3); }
+
+    .status-banner {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      padding: 11px 12px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      margin-bottom: 10px;
+    }
+    .status-banner.st-collecting { background: rgba(245, 158, 11, 0.09); border-color: rgba(245, 158, 11, 0.35); }
+    .status-banner.st-ok { background: rgba(16, 185, 129, 0.09); border-color: rgba(16, 185, 129, 0.32); }
+    .status-banner.st-error, .status-banner.st-expired { background: rgba(239, 68, 68, 0.09); border-color: rgba(239, 68, 68, 0.35); }
+    .status-banner.st-warning { background: rgba(245, 158, 11, 0.09); border-color: rgba(245, 158, 11, 0.35); }
+    .status-dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      margin-top: 4px;
+      flex-shrink: 0;
+      background: var(--muted);
+    }
+    .st-collecting .status-dot { background: var(--amber); box-shadow: 0 0 8px var(--amber); }
+    .st-ok .status-dot { background: var(--green); box-shadow: 0 0 8px var(--green); }
+    .st-error .status-dot, .st-expired .status-dot { background: var(--red); }
+    .st-warning .status-dot { background: var(--amber); }
+    .status-title { font-size: 12.5px; font-weight: 700; color: var(--text); }
+    .st-collecting .status-title { color: #fcd34d; }
+    .st-ok .status-title { color: #6ee7b7; }
+    .st-error .status-title, .st-expired .status-title { color: #fca5a5; }
+    .status-desc { font-size: 11px; color: var(--muted); margin-top: 2px; line-height: 1.35; }
+
+    .warn-box {
+      display: none;
+      padding: 10px 12px;
+      border-radius: 11px;
+      background: rgba(239, 68, 68, 0.1);
+      border: 1px solid rgba(239, 68, 68, 0.34);
+      color: #fecaca;
+      font-size: 11px;
+      line-height: 1.4;
+      margin-bottom: 10px;
+    }
+    .warn-box.visible { display: block; }
+
     .grid {
       display: grid;
       grid-template-columns: repeat(4, 1fr);
-      gap: 6px;
-      margin: 12px 0;
+      gap: 7px;
+      margin-bottom: 8px;
     }
     .card {
-      background: #111827;
-      border: 1px solid rgba(255,255,255,0.1);
-      border-radius: 10px;
-      padding: 8px 6px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 11px;
+      padding: 9px 6px;
       text-align: center;
     }
-    .card .lbl { font-size: 10px; color: #94a3b8; font-weight: 700; }
-    .card .val { font-size: 18px; font-weight: 800; margin-top: 2px; }
-    .meta { font-size: 11px; color: #94a3b8; margin-bottom: 10px; line-height: 1.4; }
-    .err { font-size: 11px; color: #fca5a5; margin-bottom: 8px; }
-    button {
-      width: 100%;
-      padding: 9px;
-      border: none;
-      border-radius: 10px;
-      background: #e20613;
-      color: #fff;
-      font-weight: 700;
-      font-size: 12px;
-      cursor: pointer;
-    }
-    button:disabled { opacity: 0.5; cursor: wait; }
-    .cfg {
-      margin-top: 10px;
-      padding-top: 10px;
-      border-top: 1px solid rgba(255,255,255,0.1);
-      display: flex;
-      flex-direction: column;
-      gap: 6px;
-    }
-    input {
-      background: #111827;
-      border: 1px solid rgba(255,255,255,0.12);
-      border-radius: 8px;
-      padding: 6px 8px;
-      color: #e2e8f0;
+    .card .lbl { font-size: 10px; color: var(--muted); font-weight: 700; letter-spacing: 0.04em; }
+    .card .val { font-size: 19px; font-weight: 800; margin-top: 3px; color: #fff; }
+
+    .meta {
+      text-align: center;
       font-size: 11px;
+      color: var(--muted);
+      margin-bottom: 12px;
+      line-height: 1.35;
+    }
+
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 13px;
+      padding: 12px;
+      margin-bottom: 10px;
+    }
+    .tabs {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 4px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 3px;
+      margin-bottom: 12px;
+    }
+    .tab-btn {
+      border: none;
+      background: transparent;
+      color: var(--muted);
+      font-size: 11.5px;
+      font-weight: 700;
+      padding: 7px 8px;
+      border-radius: 7px;
+      cursor: pointer;
+      transition: background 0.2s, color 0.2s;
+    }
+    .tab-btn.active {
+      background: #1c2536;
+      color: #fff;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    }
+
+    .field { margin-bottom: 10px; }
+    .field label {
+      display: block;
+      font-size: 11px;
+      font-weight: 700;
+      color: #cbd5e1;
+      margin-bottom: 4px;
+    }
+    .input-wrap {
+      position: relative;
+      display: flex;
+      align-items: center;
+    }
+    input[type="text"], input[type="password"], select {
+      width: 100%;
+      background: var(--surface-2);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      border-radius: 9px;
+      padding: 8px 10px;
+      color: #f1f5f9;
+      font-size: 12px;
+      outline: none;
+      transition: border-color 0.2s;
+    }
+    input:focus, select:focus { border-color: rgba(226, 6, 19, 0.7); }
+    .eye-btn {
+      position: absolute;
+      right: 8px;
+      background: transparent;
+      border: none;
+      color: var(--muted);
+      cursor: pointer;
+      padding: 4px;
+      display: flex;
+      align-items: center;
+    }
+    .eye-btn:hover { color: #fff; }
+    .saved-hint {
+      display: none;
+      font-size: 10.5px;
+      color: #4ade80;
+      margin-top: 4px;
+    }
+    .saved-hint.visible { display: block; }
+
+    .check-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin: 8px 0 10px;
+      cursor: pointer;
+      user-select: none;
+      font-size: 11.5px;
+      color: #e2e8f0;
+    }
+    .check-row input { width: 14px; height: 14px; accent-color: #3b82f6; cursor: pointer; }
+
+    .session-note {
+      display: none;
+      padding: 10px;
+      border-radius: 9px;
+      background: rgba(59, 130, 246, 0.09);
+      border: 1px solid rgba(59, 130, 246, 0.28);
+      color: #bfdbfe;
+      font-size: 11px;
+      line-height: 1.45;
+      margin-bottom: 10px;
+    }
+    .session-note.visible { display: block; }
+
+    details.adv {
+      margin-top: 6px;
+      border-top: 1px solid var(--border);
+      padding-top: 8px;
+    }
+    details.adv summary {
+      cursor: pointer;
+      font-size: 11px;
+      color: var(--muted);
+      font-weight: 600;
+      list-style: none;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    details.adv[open] summary { margin-bottom: 8px; color: #e2e8f0; }
+
+    .actions {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+    .btn {
+      padding: 9px 10px;
+      border-radius: 10px;
+      font-size: 12px;
+      font-weight: 700;
+      cursor: pointer;
+      border: 1px solid var(--border);
+      transition: opacity 0.2s, transform 0.1s, background 0.2s;
+    }
+    .btn:active { transform: scale(0.98); }
+    .btn:disabled { opacity: 0.55; cursor: wait; }
+    .btn-secondary {
+      background: #171f2e;
+      color: #f1f5f9;
+      border-color: rgba(255, 255, 255, 0.14);
+    }
+    .btn-secondary:hover { background: #1e293b; }
+    .btn-primary {
+      background: var(--accent);
+      color: #fff;
+      border-color: rgba(255, 255, 255, 0.12);
+    }
+    .btn-primary:hover { background: #c80510; }
+
+    .footer-links {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 8px;
+      padding: 0 2px;
+    }
+    .link-btn {
+      background: none;
+      border: none;
+      color: var(--muted);
+      font-size: 11px;
+      font-weight: 600;
+      text-decoration: underline;
+      cursor: pointer;
+      padding: 2px 0;
+    }
+    .link-btn:hover { color: #fff; }
+
+    .diag-box {
+      display: none;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 11px;
+      padding: 10px;
+    }
+    .diag-box.visible { display: block; }
+    .diag-hdr {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 6px;
+      font-size: 10.5px;
+      color: var(--muted);
+    }
+    .diag-pre {
+      margin: 0;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 10.5px;
+      line-height: 1.45;
+      color: #cbd5e1;
+      max-height: 135px;
+      overflow-y: auto;
+      white-space: pre-wrap;
+      word-break: break-word;
     }
   </style>
 </head>
 <body>
   <div class="hdr">
-    <div class="title">Claro · SIR Coletor</div>
-    <div class="badge" id="statusBadge">Carregando...</div>
+    <div class="brand">
+      <div class="brand-icon" style="background:none;border:none;box-shadow:none;">
+        <img src="icon-48.png" alt="Gestão Rede Externa" width="34" height="34" style="display:block;border-radius:8px;" />
+      </div>
+      <div>
+        <div class="brand-title">Gestão Rede Externa</div>
+        <div class="brand-sub">Feed RAL, REC &amp; QUAL. em tempo real</div>
+      </div>
+    </div>
+    <div class="badge badge-idle" id="statusBadge">AGUARDANDO</div>
   </div>
+
+  <div class="status-banner" id="statusBanner">
+    <span class="status-dot"></span>
+    <div>
+      <div class="status-title" id="statusTitle">Pronto para coletar</div>
+      <div class="status-desc" id="statusDesc">Configure o login do SIR ou use sua sessão aberta.</div>
+    </div>
+  </div>
+
+  <div class="warn-box" id="warnBox"></div>
 
   <div class="grid">
     <div class="card"><div class="lbl">RAL</div><div class="val" id="valRal">0</div></div>
@@ -87,14 +376,95 @@
     <div class="card"><div class="lbl">ASSOC.</div><div class="val" id="valAssoc">0</div></div>
   </div>
 
-  <div class="meta" id="metaInfo">Última coleta: --:--</div>
-  <div class="err" id="errBox"></div>
+  <div class="meta" id="metaInfo">Último envio: --:-- · Aguardando coleta</div>
 
-  <button id="btnCollect">Coletar e Sincronizar Agora</button>
+  <div class="panel">
+    <div class="tabs">
+      <button type="button" class="tab-btn active" id="tabLogin">Login do SIR</button>
+      <button type="button" class="tab-btn" id="tabSession">Sessão aberta</button>
+    </div>
 
-  <div class="cfg">
-    <input id="portalUrl" placeholder="URL do Portal (ex: https://gestaoredeexterna.com.br)" />
-    <input id="syncToken" placeholder="Token de sincronização" />
+    <div id="loginFields">
+      <div class="field">
+        <label for="sirUser">Usuário SIR</label>
+        <input type="text" id="sirUser" placeholder="Digite seu usuário do SIR" autocomplete="username" />
+      </div>
+
+      <div class="field">
+        <label for="sirPass">Senha SIR</label>
+        <div class="input-wrap">
+          <input type="password" id="sirPass" placeholder="••••••••" autocomplete="current-password" />
+          <button type="button" class="eye-btn" id="btnTogglePass" title="Mostrar ou ocultar senha">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
+              <circle cx="12" cy="12" r="3"/>
+            </svg>
+          </button>
+        </div>
+        <div class="saved-hint" id="savedHint">Senha já salva neste navegador. Deixe em branco para manter.</div>
+      </div>
+
+      <label class="check-row">
+        <input type="checkbox" id="rememberLogin" checked />
+        <span>Lembrar login neste navegador</span>
+      </label>
+    </div>
+
+    <div class="session-note" id="sessionNote">
+      Modo <strong>Sessão aberta</strong>: utiliza o login que você já fez no SIR neste navegador (<code>http://10.13.54.150:20020/index.cfm</code>), sem armazenar senha na extensão.
+    </div>
+
+    <div class="field">
+      <label for="collectorName">Seu nome (opcional)</label>
+      <input type="text" id="collectorName" placeholder="Ex.: João (aparece no status do painel)" />
+    </div>
+
+    <div class="field" style="margin-bottom:4px;">
+      <label for="sirNetwork">Rede SIR</label>
+      <select id="sirNetwork">
+        <option value="auto">Automático (REDE 1 → REDE 2)</option>
+        <option value="rede1">REDE 1 (http://10.13.54.150:20020)</option>
+        <option value="rede2">REDE 2 (URL alternativa)</option>
+      </select>
+    </div>
+
+    <div class="field" id="rede2Wrap" style="display:none;margin-top:8px;">
+      <label for="rede2Url">URL da REDE 2 (opcional)</label>
+      <input type="text" id="rede2Url" placeholder="http://10.13.54.150:20020" />
+    </div>
+
+    <details class="adv">
+      <summary>
+        <span>Configurações do Portal Gestão Rede Externa</span>
+        <span>▾</span>
+      </summary>
+      <div class="field">
+        <label for="portalUrl">URL do Portal</label>
+        <input type="text" id="portalUrl" placeholder="https://gestaoredeexterna.com.br" />
+      </div>
+      <div class="field" style="margin-bottom:0;">
+        <label for="syncToken">Token de sincronização</label>
+        <input type="text" id="syncToken" placeholder="Token do servidor" />
+      </div>
+    </details>
+  </div>
+
+  <div class="actions">
+    <button type="button" class="btn btn-secondary" id="btnToggleCollector">Desligar Coletor</button>
+    <button type="button" class="btn btn-primary" id="btnCollect">Atualizar agora</button>
+  </div>
+
+  <div class="footer-links">
+    <button type="button" class="link-btn" id="btnDiagToggle">Diagnóstico</button>
+    <button type="button" class="link-btn" id="btnForget">Esquecer login</button>
+  </div>
+
+  <div class="diag-box" id="diagBox">
+    <div class="diag-hdr">
+      <span>Registro da última coleta (sem dados sensíveis)</span>
+      <button type="button" class="link-btn" id="btnCopyDiag">Copiar</button>
+    </div>
+    <pre class="diag-pre" id="diagPre">Nenhuma coleta registrada ainda.</pre>
   </div>
 
   <script src="popup.js"></script>

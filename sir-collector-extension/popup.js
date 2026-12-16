@@ -1,16 +1,96 @@
-async function renderState() {
+const DEFAULT_PORTAL_URL = 'https://gestaoredeexterna.com.br';
+const DEFAULT_TOKEN = 'sgo_8f4c19a7e2b64d0391f5c8a2d7e4b609';
+
+let currentAuthMode = 'login';
+let hasSavedPassword = false;
+let collectorEnabled = true;
+
+function applyAuthMode(mode) {
+  currentAuthMode = mode === 'session' ? 'session' : 'login';
+  document.getElementById('tabLogin').classList.toggle('active', currentAuthMode === 'login');
+  document.getElementById('tabSession').classList.toggle('active', currentAuthMode === 'session');
+  document.getElementById('loginFields').style.display = currentAuthMode === 'login' ? 'block' : 'none';
+  document.getElementById('sessionNote').classList.toggle('visible', currentAuthMode === 'session');
+}
+
+function updateNetworkVisibility() {
+  const net = document.getElementById('sirNetwork').value;
+  document.getElementById('rede2Wrap').style.display = net === 'rede2' ? 'block' : 'none';
+}
+
+async function saveFormSettings() {
+  const existing = await chrome.storage.local.get(['sirPass']);
+  const typedPass = document.getElementById('sirPass').value;
+  const remember = document.getElementById('rememberLogin').checked;
+  const userVal = document.getElementById('sirUser').value.trim();
+
+  const payload = {
+    authMode: currentAuthMode,
+    sirUser: remember ? userVal : '',
+    rememberLogin: remember,
+    collectorName: document.getElementById('collectorName').value.trim(),
+    sirNetwork: document.getElementById('sirNetwork').value,
+    rede2Url: document.getElementById('rede2Url').value.trim(),
+    portalUrl: document.getElementById('portalUrl').value.trim() || DEFAULT_PORTAL_URL,
+    syncToken: document.getElementById('syncToken').value.trim() || DEFAULT_TOKEN,
+  };
+
+  if (!remember) {
+    payload.sirPass = '';
+  } else if (typedPass.length > 0) {
+    payload.sirPass = typedPass;
+  } else if (existing.sirPass) {
+    payload.sirPass = existing.sirPass;
+  }
+
+  await chrome.storage.local.set(payload);
+  return { sirUser: userVal, sirPass: typedPass, remember };
+}
+
+async function renderState(populateInputs = false) {
   const data = await chrome.storage.local.get([
-    'status',
+    'statusKey',
+    'statusLabel',
+    'statusTitle',
+    'statusDesc',
+    'warningMsg',
     'lastSyncAt',
-    'lastError',
     'counts',
     'cfsCollected',
     'activeCollectors',
+    'activeNetwork',
     'portalUrl',
     'syncToken',
+    'collectorName',
+    'authMode',
+    'sirUser',
+    'sirPass',
+    'rememberLogin',
+    'sirNetwork',
+    'rede2Url',
+    'collectorEnabled',
+    'diagnosticLog',
   ]);
 
-  document.getElementById('statusBadge').textContent = data.status || 'Aguardando';
+  const statusKey = data.statusKey || 'idle';
+  const badge = document.getElementById('statusBadge');
+  badge.textContent = data.statusLabel || 'AGUARDANDO';
+  badge.className = `badge badge-${statusKey}`;
+
+  const banner = document.getElementById('statusBanner');
+  banner.className = `status-banner st-${statusKey}`;
+  document.getElementById('statusTitle').textContent = data.statusTitle || 'Pronto para coletar';
+  document.getElementById('statusDesc').textContent = data.statusDesc || 'Clique em "Atualizar agora" para sincronizar com o portal.';
+
+  const warnBox = document.getElementById('warnBox');
+  if (data.warningMsg) {
+    warnBox.textContent = data.warningMsg;
+    warnBox.classList.add('visible');
+  } else {
+    warnBox.textContent = '';
+    warnBox.classList.remove('visible');
+  }
+
   const c = data.counts || {};
   document.getElementById('valRal').textContent = String(c.ral ?? 0);
   document.getElementById('valRec').textContent = String(c.rec ?? 0);
@@ -20,28 +100,104 @@ async function renderState() {
   const cfs = Array.isArray(data.cfsCollected) && data.cfsCollected.length > 0
     ? data.cfsCollected.join(', ')
     : '--';
+  const netLabel = data.activeNetwork || 'REDE 1';
   document.getElementById('metaInfo').textContent =
-    `Última coleta: ${data.lastSyncAt || '--:--'} · CFs: ${cfs} · Coletores ativos: ${data.activeCollectors || 1}`;
-  document.getElementById('errBox').textContent = data.lastError || '';
+    `Último envio: ${data.lastSyncAt || '--:--'} · ${netLabel} · CFs: ${cfs} · Ativos: ${data.activeCollectors || 1}`;
 
-  const pInput = document.getElementById('portalUrl');
-  const tInput = document.getElementById('syncToken');
-  if (!pInput.value) pInput.value = data.portalUrl || 'https://gestaoredeexterna.com.br';
-  if (!tInput.value) tInput.value = data.syncToken || 'sgo_8f4c19a7e2b64d0391f5c8a2d7e4b609';
+  collectorEnabled = data.collectorEnabled !== false;
+  document.getElementById('btnToggleCollector').textContent = collectorEnabled ? 'Desligar Coletor' : 'Ligar Coletor';
+
+  hasSavedPassword = Boolean(data.sirPass);
+  document.getElementById('savedHint').classList.toggle('visible', hasSavedPassword);
+  document.getElementById('diagPre').textContent = data.diagnosticLog || 'Nenhuma coleta registrada ainda.';
+
+  if (populateInputs) {
+    applyAuthMode(data.authMode || 'login');
+    document.getElementById('sirUser').value = data.sirUser || '';
+    document.getElementById('sirPass').value = '';
+    document.getElementById('rememberLogin').checked = data.rememberLogin !== false;
+    document.getElementById('collectorName').value = data.collectorName || '';
+    document.getElementById('sirNetwork').value = data.sirNetwork || 'auto';
+    document.getElementById('rede2Url').value = data.rede2Url || '';
+    document.getElementById('portalUrl').value = data.portalUrl || DEFAULT_PORTAL_URL;
+    document.getElementById('syncToken').value = data.syncToken || DEFAULT_TOKEN;
+    updateNetworkVisibility();
+  }
 }
+
+document.getElementById('tabLogin').addEventListener('click', async () => {
+  applyAuthMode('login');
+  await saveFormSettings();
+});
+
+document.getElementById('tabSession').addEventListener('click', async () => {
+  applyAuthMode('session');
+  await saveFormSettings();
+});
+
+document.getElementById('sirNetwork').addEventListener('change', async () => {
+  updateNetworkVisibility();
+  await saveFormSettings();
+});
+
+document.getElementById('btnTogglePass').addEventListener('click', () => {
+  const input = document.getElementById('sirPass');
+  input.type = input.type === 'password' ? 'text' : 'password';
+});
 
 document.getElementById('btnCollect').addEventListener('click', async () => {
   const btn = document.getElementById('btnCollect');
   btn.disabled = true;
-  btn.textContent = 'Coletando...';
-  await chrome.storage.local.set({
-    portalUrl: document.getElementById('portalUrl').value.trim(),
-    syncToken: document.getElementById('syncToken').value.trim(),
+  btn.textContent = 'Atualizando...';
+  const creds = await saveFormSettings();
+  const r2 = document.getElementById('rede2Url').value.trim();
+  if (document.getElementById('sirNetwork').value === 'rede2' && r2) {
+    try {
+      const origin = new URL(r2).origin + '/*';
+      await chrome.permissions.request({ origins: [origin] });
+    } catch { /* ignora URL inválida */ }
+  }
+  await chrome.runtime.sendMessage({
+    action: 'collectNow',
+    transientCreds: creds.remember ? null : { sirUser: creds.sirUser, sirPass: creds.sirPass },
   });
-  await chrome.runtime.sendMessage({ action: 'collectNow' });
-  await renderState();
+  document.getElementById('sirPass').value = '';
+  await renderState(false);
   btn.disabled = false;
-  btn.textContent = 'Coletar e Sincronizar Agora';
+  btn.textContent = 'Atualizar agora';
 });
 
-renderState();
+document.getElementById('btnToggleCollector').addEventListener('click', async () => {
+  const next = !collectorEnabled;
+  await saveFormSettings();
+  await chrome.runtime.sendMessage({ action: 'toggleCollector', enabled: next });
+  await renderState(false);
+});
+
+document.getElementById('btnForget').addEventListener('click', async () => {
+  await chrome.runtime.sendMessage({ action: 'forgetLogin' });
+  document.getElementById('sirUser').value = '';
+  document.getElementById('sirPass').value = '';
+  document.getElementById('collectorName').value = '';
+  document.getElementById('rememberLogin').checked = false;
+  hasSavedPassword = false;
+  await renderState(false);
+});
+
+document.getElementById('btnDiagToggle').addEventListener('click', () => {
+  document.getElementById('diagBox').classList.toggle('visible');
+});
+
+document.getElementById('btnCopyDiag').addEventListener('click', async () => {
+  const text = document.getElementById('diagPre').textContent;
+  await navigator.clipboard.writeText(text);
+  const btn = document.getElementById('btnCopyDiag');
+  btn.textContent = 'Copiado!';
+  setTimeout(() => { btn.textContent = 'Copiar'; }, 1500);
+});
+
+chrome.storage.onChanged.addListener(() => {
+  renderState(false);
+});
+
+renderState(true);

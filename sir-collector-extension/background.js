@@ -1,20 +1,74 @@
-const SIR_BASE = 'http://10.13.54.150:20020';
-const SIR_TASKS_URL = `${SIR_BASE}/generico/NOVAlistaDeTarefasItensRecebidos.cfm`;
+const DEFAULT_REDE1 = 'http://10.13.54.150:20020';
+const DEFAULT_REDE2 = 'http://10.13.54.150:20020';
 const DEFAULT_PORTAL_URL = 'https://gestaoredeexterna.com.br';
 const DEFAULT_TOKEN = 'sgo_8f4c19a7e2b64d0391f5c8a2d7e4b609';
-const ALARM_NAME = 'sir_auto_collect';
+const ALARM_NAME = 'gestao_externa_auto_collect';
+const FETCH_TIMEOUT_MS = 12000;
+
+let isCollecting = false;
+
+function formatNowBr() {
+  const d = new Date();
+  const dd = String(d.getDate()).padStart(2, '0');
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mi = String(d.getMinutes()).padStart(2, '0');
+  const ss = String(d.getSeconds()).padStart(2, '0');
+  return `${dd}/${mm}, ${hh}:${mi}:${ss}`;
+}
+
+function shortPath(urlStr) {
+  try {
+    const u = new URL(urlStr);
+    return u.pathname + (u.search || '');
+  } catch {
+    return urlStr;
+  }
+}
+
+async function fetchWithTimeout(url, options = {}, timeoutMs = FETCH_TIMEOUT_MS) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: ctrl.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 async function getConfig() {
-  const data = await chrome.storage.local.get(['portalUrl', 'syncToken', 'collectorId']);
+  const data = await chrome.storage.local.get([
+    'portalUrl',
+    'syncToken',
+    'collectorId',
+    'collectorName',
+    'authMode',
+    'sirUser',
+    'sirPass',
+    'rememberLogin',
+    'sirNetwork',
+    'rede2Url',
+    'collectorEnabled',
+  ]);
+
   let collectorId = data.collectorId;
   if (!collectorId) {
     collectorId = 'ext_' + Math.random().toString(36).slice(2, 10) + '_' + Date.now().toString(36);
     await chrome.storage.local.set({ collectorId });
   }
+
   return {
     portalUrl: (data.portalUrl || DEFAULT_PORTAL_URL).replace(/\/+$/, ''),
     syncToken: data.syncToken || DEFAULT_TOKEN,
     collectorId,
+    collectorName: (data.collectorName || '').trim(),
+    authMode: data.authMode === 'session' ? 'session' : 'login',
+    sirUser: (data.sirUser || '').trim(),
+    sirPass: data.sirPass || '',
+    rememberLogin: data.rememberLogin !== false,
+    sirNetwork: data.sirNetwork || 'auto',
+    rede2Url: (data.rede2Url || '').trim().replace(/\/+$/, ''),
+    collectorEnabled: data.collectorEnabled !== false,
   };
 }
 
@@ -28,8 +82,13 @@ function isLoginPage(html) {
   );
 }
 
+function extractFormStats(html) {
+  const formCount = (html.match(/<form\b/gi) || []).length;
+  const tableCount = (html.match(/<table\b/gi) || []).length;
+  return { formCount, tableCount };
+}
+
 function countTasksFromHtml(html) {
-  // Contagem rápida por tipo na tabela HTML do SIR
   const rowMatches = html.match(/<tr[\s\S]*?<\/tr>/gi) || [];
   let ral = 0;
   let rec = 0;
@@ -53,29 +112,124 @@ function countTasksFromHtml(html) {
   return { ral, rec, qual, assoc };
 }
 
-async function fetchSirAllCfsHtml() {
-  // 1) Busca a página inicial de tarefas
-  const res = await fetch(SIR_TASKS_URL, { credentials: 'include', cache: 'no-store' });
-  const html = await res.text();
-  if (!res.ok || isLoginPage(html)) {
+function buildNetworkCandidates(cfg) {
+  const list = [];
+  const r1 = { label: 'REDE 1', base: DEFAULT_REDE1 };
+  const r2Base = cfg.rede2Url || DEFAULT_REDE2;
+  const r2 = { label: 'REDE 2', base: r2Base };
+
+  if (cfg.sirNetwork === 'rede1') {
+    list.push(r1);
+  } else if (cfg.sirNetwork === 'rede2') {
+    list.push(r2);
+  } else {
+    list.push(r1);
+    if (r2.base && r2.base !== r1.base) {
+      list.push(r2);
+    }
+  }
+  return list;
+}
+
+async function resolveActiveBase(candidates, logs) {
+  for (const cand of candidates) {
+    const indexUrl = `${cand.base}/index.cfm`;
+    try {
+      const res = await fetchWithTimeout(indexUrl, { credentials: 'include', cache: 'no-store' }, 7000);
+      const html = await res.text();
+      const loginFlag = isLoginPage(html);
+      const { formCount, tableCount } = extractFormStats(html);
+      logs.push(`Base ativa: ${cand.label} (${cand.base}) [${res.status}]`);
+      logs.push(`GET ${shortPath(indexUrl)} -> ${res.status} ${shortPath(res.url || indexUrl)} | q:[] f:${formCount} t:${tableCount} login:${loginFlag}`);
+      return { ok: true, label: cand.label, base: cand.base, indexHtml: html, needsLogin: loginFlag };
+    } catch (err) {
+      const reason = err?.name === 'AbortError' ? 'timeout' : (err?.message || 'falha de rede');
+      logs.push(`${cand.label} (${cand.base}) indisponível: ${reason}`);
+    }
+  }
+  return { ok: false };
+}
+
+async function performSirLogin(baseUrl, indexHtml, cfg, logs) {
+  if (!cfg.sirUser || !cfg.sirPass) {
+    return { ok: false, error: 'Informe Usuário e Senha do SIR para login automático.' };
+  }
+
+  const formActionMatch = indexHtml.match(/<form[^>]+action=["']([^"']+)["']/i);
+  const loginAction = formActionMatch
+    ? new URL(formActionMatch[1], `${baseUrl}/index.cfm`).toString()
+    : `${baseUrl}/generico/loginExecutar.cfm`;
+
+  const params = new URLSearchParams();
+  let userField = 'usuario';
+  let passField = 'senha';
+
+  const inputRe = /<input[^>]+>/gi;
+  let m;
+  while ((m = inputRe.exec(indexHtml)) !== null) {
+    const tag = m[0];
+    const nameM = tag.match(/name=["']([^"']+)["']/i);
+    if (!nameM) continue;
+    const name = nameM[1];
+    const typeM = tag.match(/type=["']([^"']+)["']/i);
+    const type = (typeM ? typeM[1] : 'text').toLowerCase();
+    const valM = tag.match(/value=["']([^"']*)["']/i);
+    const low = name.toLowerCase();
+
+    if (type === 'password' || low.includes('senha') || low.includes('pass')) {
+      passField = name;
+    } else if (type === 'text' && (low.includes('usu') || low.includes('user') || low.includes('login') || low.includes('matr'))) {
+      userField = name;
+    } else if (type === 'hidden' && valM) {
+      params.set(name, valM[1]);
+    }
+  }
+
+  params.set(userField, cfg.sirUser);
+  params.set(passField, cfg.sirPass);
+
+  const postRes = await fetchWithTimeout(loginAction, {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: params.toString(),
+  });
+  const postHtml = await postRes.text();
+  const stillLogin = isLoginPage(postHtml);
+  const { formCount, tableCount } = extractFormStats(postHtml);
+  logs.push(`POST ${shortPath(loginAction)} -> ${postRes.status} ${shortPath(postRes.url || loginAction)} | q:[] f:${formCount} t:${tableCount} login:${stillLogin}`);
+
+  if (stillLogin) {
+    return { ok: false, error: 'Usuário ou senha do SIR inválidos ou bloqueados.' };
+  }
+  return { ok: true };
+}
+
+async function fetchSirTasksHtml(baseUrl, logs) {
+  const tasksUrl = `${baseUrl}/generico/NOVAlistaDeTarefasItensRecebidos.cfm`;
+  const res = await fetchWithTimeout(tasksUrl, { credentials: 'include', cache: 'no-store' });
+  let html = await res.text();
+  let loginFlag = isLoginPage(html);
+  let stats = extractFormStats(html);
+  logs.push(`GET ${shortPath(tasksUrl)} -> ${res.status} ${shortPath(res.url || tasksUrl)} | q:[] f:${stats.formCount} t:${stats.tableCount} login:${loginFlag}`);
+
+  if (!res.ok || loginFlag) {
     return { loginRequired: true, html: '' };
   }
 
-  // 2) Se houver frameFiltro com filtro pré-marcado na sessão do navegador,
-  // envia POST com filtros de CF/regional/tipo limpos para puxar TODAS as CFs e QUALIDADE
+  // Limpa filtros de CF/regional/tipo no frameFiltro para puxar TODAS as CFs e QUALIDADE
   try {
-    const filtroUrl = `${SIR_BASE}/generico/frameFiltro.cfm`;
-    const fRes = await fetch(filtroUrl, { credentials: 'include', cache: 'no-store' });
+    const filtroUrl = `${baseUrl}/generico/frameFiltro.cfm`;
+    const fRes = await fetchWithTimeout(filtroUrl, { credentials: 'include', cache: 'no-store' }, 8000);
     if (fRes.ok) {
       const fHtml = await fRes.text();
       if (!isLoginPage(fHtml)) {
         const formActionMatch = fHtml.match(/<form[^>]+action=["']([^"']+)["']/i);
         const targetAction = formActionMatch
           ? new URL(formActionMatch[1], filtroUrl).toString()
-          : SIR_TASKS_URL;
+          : tasksUrl;
         const params = new URLSearchParams();
-        // Extrai inputs hidden/selects e limpa filtros de CF, regional e tipo (sem excluir QUALIDADE)
-        const inputRe = /<input[^>]+name=["']([^"']+)["'][^>]*>/gi;
+        const inputRe = /<(?:input|select)[^>]+name=["']([^"']+)["'][^>]*>/gi;
         let m;
         while ((m = inputRe.exec(fHtml)) !== null) {
           const tag = m[0];
@@ -88,7 +242,7 @@ async function fetchSirAllCfsHtml() {
             params.set(name, valM[1]);
           }
         }
-        const postRes = await fetch(targetAction, {
+        const postRes = await fetchWithTimeout(targetAction, {
           method: 'POST',
           credentials: 'include',
           headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -96,39 +250,163 @@ async function fetchSirAllCfsHtml() {
         });
         if (postRes.ok) {
           const postHtml = await postRes.text();
-          if (!isLoginPage(postHtml) && postHtml.length > 500) {
-            return { loginRequired: false, html: postHtml };
+          const postLogin = isLoginPage(postHtml);
+          const postStats = extractFormStats(postHtml);
+          logs.push(`GET ${shortPath(targetAction)} -> ${postRes.status} ${shortPath(postRes.url || targetAction)} | q:[] f:${postStats.formCount} t:${postStats.tableCount} login:${postLogin}`);
+          if (!postLogin && postHtml.length > 500 && postStats.tableCount > 0) {
+            html = postHtml;
+            stats = postStats;
           }
         }
       }
     }
   } catch {
-    // Fallback para a resposta direta de NOVAlistaDeTarefasItensRecebidos.cfm
+    // Mantém resposta direta se frameFiltro não responder
   }
 
-  return { loginRequired: false, html };
+  return { loginRequired: false, html, tableCount: stats.tableCount };
 }
 
-async function runCollection(manual = false) {
+async function setBadge(text, color, title) {
+  await chrome.action.setBadgeText({ text });
+  await chrome.action.setBadgeBackgroundColor({ color });
+  if (title) {
+    await chrome.action.setTitle({ title });
+  }
+}
+
+async function runCollection(manual = false, transientCreds = null) {
   const cfg = await getConfig();
-  await chrome.storage.local.set({ status: 'Coletando SIR...', lastError: '' });
+  if (transientCreds) {
+    if (transientCreds.sirUser) cfg.sirUser = transientCreds.sirUser;
+    if (transientCreds.sirPass) cfg.sirPass = transientCreds.sirPass;
+  }
+  if (!cfg.collectorEnabled && !manual) {
+    return { ok: false, skipped: true };
+  }
+  if (isCollecting) {
+    return { ok: false, error: 'Coleta já em andamento.' };
+  }
+  if (cfg.collectorEnabled) {
+    const existingAlarm = await chrome.alarms.get(ALARM_NAME);
+    if (!existingAlarm) {
+      await chrome.alarms.create(ALARM_NAME, { periodInMinutes: 2 });
+    }
+  }
+
+  isCollecting = true;
+  const logs = [];
+
+  await chrome.storage.local.set({
+    statusKey: 'collecting',
+    statusLabel: 'COLETANDO...',
+    statusTitle: 'Coletando e enviando dados...',
+    statusDesc: 'Lendo RAL, REC e QUALIDADE da intranet neste momento.',
+    warningMsg: '',
+    lastError: '',
+  });
+  await setBadge('...', '#f59e0b', 'Gestão Rede Externa: Coletando SIR...');
 
   try {
-    const sirRes = await fetchSirAllCfsHtml();
-    if (sirRes.loginRequired) {
+    const candidates = buildNetworkCandidates(cfg);
+    const active = await resolveActiveBase(candidates, logs);
+
+    if (!active.ok) {
+      const msg = 'Não foi possível alcançar o SIR na intranet (REDE 1/REDE 2). Verifique VPN ou rede Claro.';
       await chrome.storage.local.set({
-        status: 'Sessão SIR expirada — faça login no SIR',
-        lastError: 'Faça login em http://10.13.54.150:20020/index.cfm',
+        statusKey: 'error',
+        statusLabel: 'SEM REDE SIR',
+        statusTitle: 'SIR inacessível no momento',
+        statusDesc: 'Verifique se o computador está conectado na rede/VPN da Claro.',
+        warningMsg: msg,
+        lastError: msg,
+        diagnosticLog: logs.join('\n'),
       });
-      await chrome.action.setBadgeText({ text: 'OFF' });
-      await chrome.action.setBadgeBackgroundColor({ color: '#ef4444' });
-      await chrome.action.setTitle({ title: 'SIR Coletor: Sessão expirada (faça login no SIR)' });
-      return { ok: false, error: 'Sessão SIR expirada' };
+      await setBadge('ERR', '#ef4444', 'Gestão Rede Externa: SIR inacessível');
+      return { ok: false, error: msg };
     }
 
-    const counts = countTasksFromHtml(sirRes.html);
+    if (active.needsLogin) {
+      if (cfg.authMode === 'login') {
+        logs.push('Sessão SIR ausente; autenticando com credenciais salvas...');
+        const loginRes = await performSirLogin(active.base, active.indexHtml, cfg, logs);
+        if (!loginRes.ok) {
+          await chrome.storage.local.set({
+            statusKey: 'expired',
+            statusLabel: 'LOGIN FALHOU',
+            statusTitle: 'Falha ao autenticar no SIR',
+            statusDesc: loginRes.error,
+            warningMsg: loginRes.error,
+            lastError: loginRes.error,
+            activeNetwork: active.label,
+            diagnosticLog: logs.join('\n'),
+          });
+          await setBadge('OFF', '#ef4444', `Gestão Rede Externa: ${loginRes.error}`);
+          return { ok: false, error: loginRes.error };
+        }
+      } else {
+        const msg = `Sessão SIR expirada. Faça login em ${active.base}/index.cfm ou use a aba "Login do SIR".`;
+        await chrome.storage.local.set({
+          statusKey: 'expired',
+          statusLabel: 'SESSÃO EXPIRADA',
+          statusTitle: 'Sessão SIR expirada',
+          statusDesc: 'Entre no SIR pelo navegador ou salve seu usuário na aba Login do SIR.',
+          warningMsg: msg,
+          lastError: msg,
+          activeNetwork: active.label,
+          diagnosticLog: logs.join('\n'),
+        });
+        await setBadge('OFF', '#ef4444', 'Gestão Rede Externa: Sessão SIR expirada');
+        return { ok: false, error: msg };
+      }
+    }
+
+    let tasksRes = await fetchSirTasksHtml(active.base, logs);
+
+    // Se expirou entre o index e a lista, tenta relogar 1 vez no modo login
+    if (tasksRes.loginRequired && cfg.authMode === 'login') {
+      logs.push('Sessão SIR expirou; reconectando...');
+      const reLogin = await performSirLogin(active.base, active.indexHtml, cfg, logs);
+      if (reLogin.ok) {
+        tasksRes = await fetchSirTasksHtml(active.base, logs);
+      }
+    }
+
+    if (tasksRes.loginRequired) {
+      const msg = 'Sessão SIR expirada — faça login novamente.';
+      await chrome.storage.local.set({
+        statusKey: 'expired',
+        statusLabel: 'SESSÃO EXPIRADA',
+        statusTitle: 'Sessão SIR expirada',
+        statusDesc: msg,
+        warningMsg: msg,
+        lastError: msg,
+        activeNetwork: active.label,
+        diagnosticLog: logs.join('\n'),
+      });
+      await setBadge('OFF', '#ef4444', 'Gestão Rede Externa: Sessão SIR expirada');
+      return { ok: false, error: msg };
+    }
+
+    const counts = countTasksFromHtml(tasksRes.html);
+    if ((tasksRes.tableCount || 0) === 0) {
+      const warn = 'A lista veio sem tabela após consultar o SIR. Tentaremos novamente na próxima coleta.';
+      logs.push(`AVISO: ${warn}`);
+      await chrome.storage.local.set({
+        statusKey: 'warning',
+        statusLabel: 'LISTA VAZIA',
+        statusTitle: 'Aguardando retorno da tabela SIR',
+        statusDesc: 'O SIR respondeu sem linhas nesta tentativa.',
+        warningMsg: warn,
+        activeNetwork: active.label,
+        diagnosticLog: logs.join('\n'),
+      });
+      await setBadge('0', '#f59e0b', 'Gestão Rede Externa: Lista vazia do SIR');
+      return { ok: false, error: warn };
+    }
+
     const ingestUrl = `${cfg.portalUrl}/api/grafana/sir-ingest`;
-    const resp = await fetch(ingestUrl, {
+    const resp = await fetchWithTimeout(ingestUrl, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -136,57 +414,93 @@ async function runCollection(manual = false) {
       },
       body: JSON.stringify({
         collector_id: cfg.collectorId,
-        html: sirRes.html,
+        collector_name: cfg.collectorName || undefined,
+        sir_network: active.label,
+        html: tasksRes.html,
         counts,
         manual,
       }),
     });
 
     const data = await resp.json().catch(() => ({}));
+    logs.push(`POST ${shortPath(ingestUrl)} -> ${resp.status} | CFs:[${(data.cfs_collected || []).join(',')}] ativos:${data.active_collectors || 1}`);
+
     if (!resp.ok) {
-      throw new Error(data?.error || `HTTP ${resp.status}`);
+      throw new Error(data?.error || `Portal retornou HTTP ${resp.status}`);
     }
 
     const finalCounts = data.counts || counts;
     const total = (finalCounts.ral || 0) + (finalCounts.rec || 0) + (finalCounts.qual || 0);
-    const nowStr = new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+    const nowStr = formatNowBr();
 
     await chrome.storage.local.set({
-      status: 'Ativo e sincronizado',
+      statusKey: 'ok',
+      statusLabel: 'SINCRONIZADO',
+      statusTitle: 'Coletor ativo e sincronizado',
+      statusDesc: `Atualização automática a cada 2 minutos (${active.label}).`,
+      warningMsg: '',
       lastSyncAt: nowStr,
       lastError: '',
       counts: finalCounts,
       cfsCollected: data.cfs_collected || [],
       activeCollectors: data.active_collectors || 1,
+      activeNetwork: active.label,
+      diagnosticLog: logs.join('\n'),
     });
 
-    await chrome.action.setBadgeText({ text: String(total) });
-    await chrome.action.setBadgeBackgroundColor({ color: '#10b981' });
-    await chrome.action.setTitle({
-      title: `SIR Coletor (${nowStr})\nRAL: ${finalCounts.ral || 0} | REC: ${finalCounts.rec || 0} | QUAL: ${finalCounts.qual || 0} | ASSOC: ${finalCounts.assoc || 0}`,
-    });
+    await setBadge(
+      String(total),
+      '#10b981',
+      `Gestão Rede Externa (${nowStr})\nRAL: ${finalCounts.ral || 0} | REC: ${finalCounts.rec || 0} | QUAL: ${finalCounts.qual || 0} | ASSOC: ${finalCounts.assoc || 0}`
+    );
 
     return { ok: true, data };
   } catch (err) {
-    const msg = err?.message || 'Erro ao conectar';
+    const rawMsg = err?.name === 'AbortError'
+      ? 'Tempo esgotado ao conectar com o portal Gestão Rede Externa.'
+      : (err?.message || 'Erro ao conectar com o portal.');
+    const friendly = rawMsg === 'Failed to fetch'
+      ? `Falha de rede ao enviar para ${cfg.portalUrl}. Verifique sua internet ou URL do portal.`
+      : rawMsg;
+
+    logs.push(`ERRO: ${friendly}`);
     await chrome.storage.local.set({
-      status: 'Erro na coleta',
-      lastError: msg,
+      statusKey: 'error',
+      statusLabel: 'ERRO',
+      statusTitle: 'Erro na sincronização',
+      statusDesc: friendly,
+      warningMsg: friendly,
+      lastError: friendly,
+      diagnosticLog: logs.join('\n'),
     });
-    await chrome.action.setBadgeText({ text: 'ERR' });
-    await chrome.action.setBadgeBackgroundColor({ color: '#f59e0b' });
-    return { ok: false, error: msg };
+    await setBadge('ERR', '#f59e0b', `Gestão Rede Externa: ${friendly}`);
+    return { ok: false, error: friendly };
+  } finally {
+    isCollecting = false;
   }
 }
 
-chrome.runtime.onInstalled.addListener(async () => {
+async function syncAlarmState() {
+  const { collectorEnabled } = await chrome.storage.local.get(['collectorEnabled']);
+  if (collectorEnabled === false) {
+    await chrome.alarms.clear(ALARM_NAME);
+    await setBadge('OFF', '#64748b', 'Gestão Rede Externa: Coletor desligado');
+    return false;
+  }
   await chrome.alarms.create(ALARM_NAME, { periodInMinutes: 2 });
-  await runCollection(false);
+  return true;
+}
+
+chrome.runtime.onInstalled.addListener(async () => {
+  if (await syncAlarmState()) {
+    await runCollection(false);
+  }
 });
 
 chrome.runtime.onStartup.addListener(async () => {
-  await chrome.alarms.create(ALARM_NAME, { periodInMinutes: 2 });
-  await runCollection(false);
+  if (await syncAlarmState()) {
+    await runCollection(false);
+  }
 });
 
 chrome.alarms.onAlarm.addListener(async (alarm) => {
@@ -197,7 +511,44 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
 
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg?.action === 'collectNow') {
-    runCollection(true).then(sendResponse);
+    runCollection(true, msg.transientCreds || null).then(sendResponse);
+    return true;
+  }
+  if (msg?.action === 'toggleCollector') {
+    (async () => {
+      const enabled = Boolean(msg.enabled);
+      await chrome.storage.local.set({
+        collectorEnabled: enabled,
+        ...(enabled
+          ? {
+              statusKey: 'idle',
+              statusLabel: 'LIGANDO...',
+              statusTitle: 'Coletor ativado',
+              statusDesc: 'Iniciando sincronização automática...',
+            }
+          : {
+              statusKey: 'off',
+              statusLabel: 'DESLIGADO',
+              statusTitle: 'Coletor pausado',
+              statusDesc: 'Clique em "Ligar Coletor" para retomar a coleta automática.',
+            }),
+      });
+      await syncAlarmState();
+      if (enabled) {
+        const res = await runCollection(true);
+        sendResponse({ ok: true, enabled, res });
+      } else {
+        sendResponse({ ok: true, enabled });
+      }
+    })();
+    return true;
+  }
+  if (msg?.action === 'forgetLogin') {
+    (async () => {
+      await chrome.storage.local.remove(['sirUser', 'sirPass', 'collectorName']);
+      await chrome.storage.local.set({ rememberLogin: false });
+      sendResponse({ ok: true });
+    })();
     return true;
   }
   return false;
