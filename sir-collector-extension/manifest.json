@@ -1,0 +1,23 @@
+{
+  "manifest_version": 3,
+  "name": "Claro SIR Coletor — Gestão Rede Externa",
+  "version": "1.0.0",
+  "description": "Coleta automaticamente tarefas RAL, REC, QUALIDADE e ASSOC do SIR (10.13.54.150:20020) e mescla por CF no portal Gestão Rede Externa.",
+  "permissions": [
+    "alarms",
+    "storage",
+    "tabs"
+  ],
+  "host_permissions": [
+    "http://10.13.54.150:20020/*",
+    "https://gestaoredeexterna.com.br/*",
+    "https://www.gestaoredeexterna.com.br/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "SIR Coletor — Gestão Rede Externa"
+  }
+}

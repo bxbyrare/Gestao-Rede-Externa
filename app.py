@@ -1373,6 +1373,7 @@ def enforce_security_policies():
             (req_p_clean.startswith(('/f/', '/form/', '/forms/', '/formulario/', '/formularios/', '/responder/', '/api/public/forms/')) and req_p_clean.endswith('/submit'))
             or req_p_clean.startswith('/api/public/')
             or req_p_clean == '/api/sgo/auto-ingest'
+            or req_p_clean == '/api/grafana/sir-ingest'
         )
         if not is_public_form and not request.path.startswith('/static/'):
             origin = request.headers.get('Origin')
@@ -19820,6 +19821,167 @@ def api_grafana_dashboard():
 def api_grafana_sync():
     res = _sync_grafana_data(force=True)
     return jsonify({"success": "error" not in res, **res})
+
+
+GRAFANA_COLLECTOR_BUFFERS = {}
+
+
+@app.route('/api/grafana/sir-ingest', methods=['POST'], strict_slashes=False)
+def api_grafana_sir_ingest():
+    """
+    Recebe coleta HTML do SIR (extensão Chrome/Edge em qualquer notebook) e mescla
+    por CF entre todos os coletores ativos nos últimos 25 minutos, sem um atropelar o outro.
+    """
+    import hmac as _hmac
+    expected_token = (os.environ.get('GRAFANA_SYNC_TOKEN') or os.environ.get('SGO_SYNC_TOKEN') or '').strip()
+    if not expected_token:
+        return jsonify({"error": "Token de sincronização não configurado no servidor."}), 503
+
+    provided_token = (request.headers.get('X-SIR-Sync-Token') or request.headers.get('X-SGO-Sync-Token') or '').strip()
+    if not provided_token:
+        auth_hdr = (request.headers.get('Authorization') or '').strip()
+        if auth_hdr.lower().startswith('bearer '):
+            provided_token = auth_hdr[7:].strip()
+
+    if not provided_token or not _hmac.compare_digest(provided_token, expected_token):
+        return jsonify({"error": "Token de sincronização inválido ou ausente."}), 401
+
+    body = request.get_json(silent=True) or {}
+    collector_id = str(body.get('collector_id') or 'default')[:80]
+    html = body.get('html') or ''
+    if not isinstance(html, str) or not html.strip():
+        return jsonify({"error": "HTML do SIR vazio."}), 400
+
+    now_brt = _grafana_now_brt()
+    rows = _sgo_extract_html_table_rows(html.encode('utf-8', errors='ignore'))
+    if not rows:
+        return jsonify({"error": "Nenhuma tabela encontrada no HTML do SIR."}), 400
+
+    # Separa linhas RAL (inclui QUALIDADE) e REC
+    parsed_local = {}
+    _parse_grafana_rows_to_tickets(rows, "RAL", parsed_local)
+    _parse_grafana_rows_to_tickets(rows, "REC", parsed_local)
+
+    cfs_local = sorted({v.get("cf") for v in parsed_local.values() if v.get("cf")})
+
+    # Atualiza buffer deste coletor e remove coletores inativos (> 25 min)
+    cutoff = now_brt - _grafana_timedelta(minutes=25)
+    GRAFANA_COLLECTOR_BUFFERS[collector_id] = {
+        "ts": now_brt,
+        "cfs": set(cfs_local),
+        "tickets": parsed_local,
+    }
+    stale_ids = [cid for cid, info in GRAFANA_COLLECTOR_BUFFERS.items() if info["ts"] < cutoff]
+    for cid in stale_ids:
+        GRAFANA_COLLECTOR_BUFFERS.pop(cid, None)
+
+    # Mescla todos os coletores ativos por CF (coletor mais recente prevalece na sua CF)
+    merged_tickets = {}
+    ordered_collectors = sorted(GRAFANA_COLLECTOR_BUFFERS.values(), key=lambda x: x["ts"])
+    for c_info in ordered_collectors:
+        for tkey, tval in c_info["tickets"].items():
+            merged_tickets[tkey] = tval
+
+    if not merged_tickets:
+        return jsonify({
+            "success": True,
+            "cfs_collected": cfs_local,
+            "active_collectors": len(GRAFANA_COLLECTOR_BUFFERS),
+            "counts": {"ral": 0, "rec": 0, "qual": 0, "assoc": 0},
+        }), 200
+
+    conn = None
+    cur = None
+    locked = False
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        _ensure_grafana_sync_meta_cols(cur)
+        cur.execute("SELECT pg_try_advisory_lock(984512) AS locked;")
+        lock_row = cur.fetchone()
+        locked = bool(lock_row and lock_row.get("locked"))
+        if not locked:
+            return jsonify({"error": "Sincronização em andamento."}), 409
+
+        batch_res = _apply_grafana_ticket_batch(cur, merged_tickets, {"RAL", "REC"}, now_brt)
+        cur.execute("""
+            INSERT INTO grafana_sync_meta (
+                id, last_sync_at, last_sync_status, last_sync_error,
+                ral_count, rec_count, qualidade_count, new_count, cleared_count,
+                manual_override_active, manual_updated_at, manual_updated_by
+            )
+            VALUES (1, %s, 'sir_collector', NULL, %s, %s, %s, %s, %s, FALSE, %s, %s)
+            ON CONFLICT (id) DO UPDATE SET
+                last_sync_at = EXCLUDED.last_sync_at,
+                last_sync_status = 'sir_collector',
+                last_sync_error = NULL,
+                ral_count = EXCLUDED.ral_count,
+                rec_count = EXCLUDED.rec_count,
+                qualidade_count = EXCLUDED.qualidade_count,
+                new_count = EXCLUDED.new_count,
+                cleared_count = grafana_sync_meta.cleared_count + EXCLUDED.cleared_count,
+                manual_override_active = FALSE,
+                manual_updated_at = EXCLUDED.manual_updated_at,
+                manual_updated_by = EXCLUDED.manual_updated_by;
+        """, (
+            now_brt,
+            batch_res["ral_count"], batch_res["rec_count"], batch_res["qualidade_count"],
+            batch_res["new_active"], batch_res["cleared_now"],
+            now_brt, f"Coletor SIR ({len(GRAFANA_COLLECTOR_BUFFERS)} ativos)",
+        ))
+        conn.commit()
+        return jsonify({
+            "success": True,
+            "cfs_collected": cfs_local,
+            "active_collectors": len(GRAFANA_COLLECTOR_BUFFERS),
+            "counts": {
+                "ral": batch_res["ral_count"],
+                "rec": batch_res["rec_count"],
+                "qual": batch_res["qualidade_count"],
+                "assoc": (body.get("counts") or {}).get("assoc", 0),
+            },
+        }), 200
+    except Exception as e:
+        if conn:
+            try: conn.rollback()
+            except Exception: pass
+        print("[SIR INGEST ERROR]", e)
+        return jsonify({"error": f"Falha na ingestão SIR: {type(e).__name__}"}), 500
+    finally:
+        if locked and cur and conn:
+            try:
+                cur.execute("SELECT pg_advisory_unlock(984512);")
+                conn.commit()
+            except Exception:
+                pass
+        if cur:
+            try: cur.close()
+            except Exception: pass
+        if conn:
+            try: conn.close()
+            except Exception: pass
+
+
+@app.route('/api/grafana/sir-extension.zip', methods=['GET'])
+@login_required
+def api_grafana_sir_extension_zip():
+    """Empacota e entrega a extensão Chrome/Edge sir-collector-extension para instalação em qualquer notebook."""
+    import zipfile
+    ext_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'sir-collector-extension')
+    if not os.path.isdir(ext_dir):
+        return jsonify({"error": "Pasta da extensão não encontrada no servidor."}), 404
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, 'w', zipfile.ZIP_DEFLATED) as zf:
+        for fname in os.listdir(ext_dir):
+            fpath = os.path.join(ext_dir, fname)
+            if os.path.isfile(fpath):
+                zf.write(fpath, arcname=os.path.join('sir-collector-extension', fname))
+    buf.seek(0)
+    return Response(
+        buf.getvalue(),
+        mimetype='application/zip',
+        headers={'Content-Disposition': 'attachment; filename="sir-collector-extension.zip"'},
+    )
 
 
 @app.route('/api/grafana/manual-upload', methods=['POST'])

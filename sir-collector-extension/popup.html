@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <title>SIR Coletor</title>
+  <style>
+    body {
+      width: 340px;
+      margin: 0;
+      padding: 14px;
+      font-family: system-ui, -apple-system, sans-serif;
+      background: #090c13;
+      color: #f8fafc;
+    }
+    .hdr {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 10px;
+    }
+    .title { font-size: 14px; font-weight: 800; }
+    .badge {
+      font-size: 10px;
+      padding: 3px 8px;
+      border-radius: 999px;
+      background: rgba(16, 185, 129, 0.18);
+      color: #6ee7b7;
+      font-weight: 700;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 6px;
+      margin: 12px 0;
+    }
+    .card {
+      background: #111827;
+      border: 1px solid rgba(255,255,255,0.1);
+      border-radius: 10px;
+      padding: 8px 6px;
+      text-align: center;
+    }
+    .card .lbl { font-size: 10px; color: #94a3b8; font-weight: 700; }
+    .card .val { font-size: 18px; font-weight: 800; margin-top: 2px; }
+    .meta { font-size: 11px; color: #94a3b8; margin-bottom: 10px; line-height: 1.4; }
+    .err { font-size: 11px; color: #fca5a5; margin-bottom: 8px; }
+    button {
+      width: 100%;
+      padding: 9px;
+      border: none;
+      border-radius: 10px;
+      background: #e20613;
+      color: #fff;
+      font-weight: 700;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    button:disabled { opacity: 0.5; cursor: wait; }
+    .cfg {
+      margin-top: 10px;
+      padding-top: 10px;
+      border-top: 1px solid rgba(255,255,255,0.1);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    input {
+      background: #111827;
+      border: 1px solid rgba(255,255,255,0.12);
+      border-radius: 8px;
+      padding: 6px 8px;
+      color: #e2e8f0;
+      font-size: 11px;
+    }
+  </style>
+</head>
+<body>
+  <div class="hdr">
+    <div class="title">Claro · SIR Coletor</div>
+    <div class="badge" id="statusBadge">Carregando...</div>
+  </div>
+
+  <div class="grid">
+    <div class="card"><div class="lbl">RAL</div><div class="val" id="valRal">0</div></div>
+    <div class="card"><div class="lbl">REC</div><div class="val" id="valRec">0</div></div>
+    <div class="card"><div class="lbl">QUAL.</div><div class="val" id="valQual">0</div></div>
+    <div class="card"><div class="lbl">ASSOC.</div><div class="val" id="valAssoc">0</div></div>
+  </div>
+
+  <div class="meta" id="metaInfo">Última coleta: --:--</div>
+  <div class="err" id="errBox"></div>
+
+  <button id="btnCollect">Coletar e Sincronizar Agora</button>
+
+  <div class="cfg">
+    <input id="portalUrl" placeholder="URL do Portal (ex: https://gestaoredeexterna.com.br)" />
+    <input id="syncToken" placeholder="Token de sincronização" />
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>
