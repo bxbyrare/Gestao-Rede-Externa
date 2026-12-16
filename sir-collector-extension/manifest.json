@@ -5,6 +5,7 @@
   "description": "Coleta automaticamente tarefas RAL, REC, QUALIDADE e ASSOC do SIR, salva login com segurança no navegador e sincroniza por CF no portal Gestão Rede Externa.",
   "permissions": [
     "alarms",
+    "scripting",
     "storage",
     "tabs"
   ],

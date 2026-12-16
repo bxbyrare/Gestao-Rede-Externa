@@ -1425,6 +1425,12 @@ def set_security_headers(response):
     response.headers['Server'] = 'Secure-Gateway'
     response.headers['X-Robots-Tag'] = 'noindex, nofollow, noarchive, nosnippet'
 
+    if request.path.rstrip('/') == '/api/grafana/sir-ingest':
+        response.headers['Access-Control-Allow-Origin'] = '*'
+        response.headers['Access-Control-Allow-Methods'] = 'POST, OPTIONS'
+        response.headers['Access-Control-Allow-Headers'] = 'Content-Type, X-SIR-Sync-Token, X-SGO-Sync-Token, Authorization'
+        response.headers['Access-Control-Max-Age'] = '86400'
+
     # Strict Cache-Control directives based on route sensitivity
     if request.path.startswith('/api/') or 'user_id' in session or request.path == '/login':
         response.headers['Cache-Control'] = 'no-store, no-cache, must-revalidate, private, max-age=0'
@@ -19826,12 +19832,19 @@ def api_grafana_sync():
 GRAFANA_COLLECTOR_BUFFERS = {}
 
 
-@app.route('/api/grafana/sir-ingest', methods=['POST'], strict_slashes=False)
+@app.route('/api/grafana/sir-ingest', methods=['POST', 'OPTIONS'], strict_slashes=False)
 def api_grafana_sir_ingest():
     """
-    Recebe coleta HTML do SIR (extensão Chrome/Edge em qualquer notebook) e mescla
+    Recebe coleta HTML do SIR (extensão Chrome/Edge/Brave em qualquer notebook) e mescla
     por CF entre todos os coletores ativos nos últimos 25 minutos, sem um atropelar o outro.
     """
+    if request.method == 'OPTIONS':
+        resp = Response('', status=204)
+        resp.headers['Access-Control-Allow-Origin'] = '*'
+        resp.headers['Access-Control-Allow-Methods'] = 'POST, OPTIONS'
+        resp.headers['Access-Control-Allow-Headers'] = 'Content-Type, X-SIR-Sync-Token, X-SGO-Sync-Token, Authorization'
+        resp.headers['Access-Control-Max-Age'] = '86400'
+        return resp
     import hmac as _hmac
     expected_token = (os.environ.get('GRAFANA_SYNC_TOKEN') or os.environ.get('SGO_SYNC_TOKEN') or '').strip()
     if not expected_token:

@@ -3,7 +3,7 @@ const DEFAULT_REDE2 = 'http://10.13.54.150:20020';
 const DEFAULT_PORTAL_URL = 'https://gestaoredeexterna.com.br';
 const DEFAULT_TOKEN = 'sgo_8f4c19a7e2b64d0391f5c8a2d7e4b609';
 const ALARM_NAME = 'gestao_externa_auto_collect';
-const FETCH_TIMEOUT_MS = 12000;
+const FETCH_TIMEOUT_MS = 25000;
 
 let isCollecting = false;
 
@@ -205,6 +205,64 @@ async function performSirLogin(baseUrl, indexHtml, cfg, logs) {
   return { ok: true };
 }
 
+async function tryReadFromOpenSirTabs(baseUrl, logs) {
+  try {
+    if (!chrome.tabs || !chrome.scripting) return null;
+    const originPattern = `${new URL(baseUrl).origin}/*`;
+    const tabs = await chrome.tabs.query({ url: [originPattern, 'http://10.13.54.150:20020/*'] });
+    for (const tab of tabs) {
+      if (!tab?.id) continue;
+      try {
+        const results = await chrome.scripting.executeScript({
+          target: { tabId: tab.id, allFrames: true },
+          func: () => {
+            const tables = document.querySelectorAll('table').length;
+            const rows = document.querySelectorAll('tr').length;
+            const txt = (document.body?.innerText || '').toUpperCase();
+            const hasSir = /\b(RAL|REC|QUALIDADE)\b/.test(txt) || /\b\d{5,8}\/\d{4}\b/.test(txt);
+            return { tables, rows, hasSir, html: document.documentElement?.outerHTML || '' };
+          },
+        });
+        for (const r of results || []) {
+          const res = r?.result;
+          if (res && res.tables > 0 && res.rows > 1 && res.hasSir) {
+            logs.push(`Fallback aba aberta (tab ${tab.id}): capturadas tabelas=${res.tables} linhas=${res.rows}`);
+            return { html: res.html, tableCount: res.tables };
+          }
+        }
+      } catch (e) {
+        logs.push(`Leitura da aba ${tab.id} indisponível: ${e?.message || 'erro'}`);
+      }
+    }
+  } catch (e) {
+    logs.push(`Fallback de aba falhou: ${e?.message || 'erro'}`);
+  }
+  return null;
+}
+
+async function fetchSubFramesIfEmpty(baseHtml, basePageUrl, logs) {
+  const frameRe = /<(?:i?frame)\b[^>]+src=["']([^"']+)["']/gi;
+  let m;
+  const urls = [];
+  while ((m = frameRe.exec(baseHtml)) !== null) {
+    try {
+      urls.push(new URL(m[1], basePageUrl).toString());
+    } catch { /* ignore */ }
+  }
+  for (const fUrl of urls) {
+    try {
+      const fRes = await fetchWithTimeout(fUrl, { credentials: 'include', cache: 'no-store' });
+      const fHtml = await fRes.text();
+      const fStats = extractFormStats(fHtml);
+      logs.push(`FRAME ${shortPath(fUrl)} -> ${fRes.status} | f:${fStats.formCount} t:${fStats.tableCount}`);
+      if (fStats.tableCount > 0 && !isLoginPage(fHtml)) {
+        return { html: fHtml, tableCount: fStats.tableCount };
+      }
+    } catch { /* ignore */ }
+  }
+  return null;
+}
+
 async function fetchSirTasksHtml(baseUrl, logs) {
   const tasksUrl = `${baseUrl}/generico/NOVAlistaDeTarefasItensRecebidos.cfm`;
   const res = await fetchWithTimeout(tasksUrl, { credentials: 'include', cache: 'no-store' });
@@ -220,7 +278,7 @@ async function fetchSirTasksHtml(baseUrl, logs) {
   // Limpa filtros de CF/regional/tipo no frameFiltro para puxar TODAS as CFs e QUALIDADE
   try {
     const filtroUrl = `${baseUrl}/generico/frameFiltro.cfm`;
-    const fRes = await fetchWithTimeout(filtroUrl, { credentials: 'include', cache: 'no-store' }, 8000);
+    const fRes = await fetchWithTimeout(filtroUrl, { credentials: 'include', cache: 'no-store' }, 10000);
     if (fRes.ok) {
       const fHtml = await fRes.text();
       if (!isLoginPage(fHtml)) {
@@ -252,7 +310,7 @@ async function fetchSirTasksHtml(baseUrl, logs) {
           const postHtml = await postRes.text();
           const postLogin = isLoginPage(postHtml);
           const postStats = extractFormStats(postHtml);
-          logs.push(`GET ${shortPath(targetAction)} -> ${postRes.status} ${shortPath(postRes.url || targetAction)} | q:[] f:${postStats.formCount} t:${postStats.tableCount} login:${postLogin}`);
+          logs.push(`POST ${shortPath(targetAction)} -> ${postRes.status} ${shortPath(postRes.url || targetAction)} | q:[] f:${postStats.formCount} t:${postStats.tableCount} login:${postLogin}`);
           if (!postLogin && postHtml.length > 500 && postStats.tableCount > 0) {
             html = postHtml;
             stats = postStats;
@@ -262,6 +320,22 @@ async function fetchSirTasksHtml(baseUrl, logs) {
     }
   } catch {
     // Mantém resposta direta se frameFiltro não responder
+  }
+
+  // Se ainda veio sem tabela, inspeciona <frame>/<iframe> internos e aba aberta do SIR
+  if (stats.tableCount === 0) {
+    const sub = await fetchSubFramesIfEmpty(html, res.url || tasksUrl, logs);
+    if (sub) {
+      html = sub.html;
+      stats.tableCount = sub.tableCount;
+    }
+  }
+  if (stats.tableCount === 0) {
+    const tabRes = await tryReadFromOpenSirTabs(baseUrl, logs);
+    if (tabRes) {
+      html = tabRes.html;
+      stats.tableCount = tabRes.tableCount;
+    }
   }
 
   return { loginRequired: false, html, tableCount: stats.tableCount };
@@ -405,25 +479,47 @@ async function runCollection(manual = false, transientCreds = null) {
       return { ok: false, error: warn };
     }
 
-    const ingestUrl = `${cfg.portalUrl}/api/grafana/sir-ingest`;
-    const resp = await fetchWithTimeout(ingestUrl, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-SIR-Sync-Token': cfg.syncToken,
-      },
-      body: JSON.stringify({
-        collector_id: cfg.collectorId,
-        collector_name: cfg.collectorName || undefined,
-        sir_network: active.label,
-        html: tasksRes.html,
-        counts,
-        manual,
-      }),
-    });
+    const portalCandidates = [cfg.portalUrl];
+    if (cfg.portalUrl === 'https://gestaoredeexterna.com.br') {
+      portalCandidates.push('https://www.gestaoredeexterna.com.br');
+    } else if (cfg.portalUrl === 'https://www.gestaoredeexterna.com.br') {
+      portalCandidates.push('https://gestaoredeexterna.com.br');
+    }
+
+    let resp = null;
+    let lastPortalErr = null;
+    let usedIngestUrl = '';
+    for (const basePortal of portalCandidates) {
+      const ingestUrl = `${basePortal}/api/grafana/sir-ingest`;
+      try {
+        resp = await fetchWithTimeout(ingestUrl, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-SIR-Sync-Token': cfg.syncToken,
+          },
+          body: JSON.stringify({
+            collector_id: cfg.collectorId,
+            collector_name: cfg.collectorName || undefined,
+            sir_network: active.label,
+            html: tasksRes.html,
+            counts,
+            manual,
+          }),
+        });
+        usedIngestUrl = ingestUrl;
+        break;
+      } catch (e) {
+        lastPortalErr = e;
+        logs.push(`Falha ao conectar em ${ingestUrl}: ${e?.name === 'AbortError' ? 'timeout' : (e?.message || 'erro')}`);
+      }
+    }
+    if (!resp) {
+      throw lastPortalErr || new Error('Portal inacessível');
+    }
 
     const data = await resp.json().catch(() => ({}));
-    logs.push(`POST ${shortPath(ingestUrl)} -> ${resp.status} | CFs:[${(data.cfs_collected || []).join(',')}] ativos:${data.active_collectors || 1}`);
+    logs.push(`POST ${usedIngestUrl} -> ${resp.status} | CFs:[${(data.cfs_collected || []).join(',')}] ativos:${data.active_collectors || 1}`);
 
     if (!resp.ok) {
       throw new Error(data?.error || `Portal retornou HTTP ${resp.status}`);
