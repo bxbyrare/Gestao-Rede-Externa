@@ -3481,7 +3481,6 @@ if DATABASE_URL:
         except Exception as e_init:
             print("[WARNING] init_db falhou na inicializacao assincrona:", e_init, flush=True)
     threading.Thread(target=_async_init_db, daemon=True, name="DB-Init-Worker").start()
-    _start_sir_autonomous_loop()
 
 # --------------------------------------------------------------------------
 # HELPER FUNCTIONS & DECORATORS
@@ -19427,74 +19426,6 @@ def _check_and_alert_stale_grafana(cur, now_brt, github_last_changed_at, stale_a
     return False
 
 
-_SIR_SESSION = None
-
-
-def _sir_autonomous_fetch(timeout=12):
-    """
-    Coletor SIR autônomo server-side:
-    GET /index.cfm -> POST /generico/loginExecutar.cfm -> GET /generico/NOVAlistaDeTarefasItensRecebidos.cfm
-    (com limpeza automática de frameFiltro para puxar todas as CFs e QUALIDADE).
-    Requer SIR_USERNAME e SIR_PASSWORD no ambiente (e acesso de rede ao SIR_BASE_URL).
-    """
-    global _SIR_SESSION
-    import requests as _req
-    sir_user = (os.environ.get("SIR_USERNAME") or "").strip()
-    sir_pass = (os.environ.get("SIR_PASSWORD") or "").strip()
-    if not sir_user or not sir_pass:
-        return None
-    sir_base = (os.environ.get("SIR_BASE_URL") or "http://10.13.54.150:20020").rstrip("/")
-    if _SIR_SESSION is None:
-        _SIR_SESSION = _req.Session()
-
-    def _is_login(html_text):
-        low = (html_text or "").lower()
-        return ("loginexecutar.cfm" in low) or ('name="senha"' in low) or ('name="usuario"' in low)
-
-    tasks_url = f"{sir_base}/generico/NOVAlistaDeTarefasItensRecebidos.cfm"
-    resp = _SIR_SESSION.get(tasks_url, timeout=timeout)
-    if resp.status_code != 200 or _is_login(resp.text):
-        _SIR_SESSION.get(f"{sir_base}/index.cfm", timeout=timeout)
-        _SIR_SESSION.post(
-            f"{sir_base}/generico/loginExecutar.cfm",
-            data={"usuario": sir_user, "senha": sir_pass},
-            timeout=timeout,
-        )
-        resp = _SIR_SESSION.get(tasks_url, timeout=timeout)
-
-    if resp.status_code != 200 or _is_login(resp.text):
-        return None
-
-    rows = _sgo_extract_html_table_rows(resp.content)
-    if not rows:
-        return None
-    parsed = {}
-    _parse_grafana_rows_to_tickets(rows, "RAL", parsed)
-    _parse_grafana_rows_to_tickets(rows, "REC", parsed)
-    return parsed or None
-
-
-_SIR_LOOP_STARTED = False
-
-
-def _start_sir_autonomous_loop():
-    global _SIR_LOOP_STARTED
-    if _SIR_LOOP_STARTED:
-        return
-    _SIR_LOOP_STARTED = True
-
-    def _loop():
-        time.sleep(15)
-        while True:
-            try:
-                _sync_grafana_data(force=True)
-            except Exception as exc:
-                print("[SIR AUTONOMOUS LOOP ERROR]", exc)
-            time.sleep(120)
-
-    threading.Thread(target=_loop, daemon=True, name="SIR-Autonomous-Collector").start()
-
-
 def _sync_grafana_data(force=False):
     conn = None
     cur = None
@@ -19538,41 +19469,6 @@ def _sync_grafana_data(force=False):
             min_age = 15 if force else GRAFANA_SYNC_INTERVAL_SECONDS
             if age < min_age:
                 return {"synced": False, "cached": True, "meta": meta_row}
-
-        # 1) Tenta coleta autônoma direta do SIR (se SIR_USERNAME/SIR_PASSWORD configurados e rede acessível)
-        try:
-            sir_parsed = _sir_autonomous_fetch()
-            if sir_parsed:
-                batch_res = _apply_grafana_ticket_batch(cur, sir_parsed, {"RAL", "REC"}, now_brt)
-                cur.execute("""
-                    INSERT INTO grafana_sync_meta (
-                        id, last_sync_at, last_sync_status, last_sync_error,
-                        ral_count, rec_count, qualidade_count, new_count, cleared_count,
-                        manual_override_active, manual_updated_at, manual_updated_by
-                    )
-                    VALUES (1, %s, 'sir_autonomous', NULL, %s, %s, %s, %s, %s, FALSE, %s, %s)
-                    ON CONFLICT (id) DO UPDATE SET
-                        last_sync_at = EXCLUDED.last_sync_at,
-                        last_sync_status = 'sir_autonomous',
-                        last_sync_error = NULL,
-                        ral_count = EXCLUDED.ral_count,
-                        rec_count = EXCLUDED.rec_count,
-                        qualidade_count = EXCLUDED.qualidade_count,
-                        new_count = EXCLUDED.new_count,
-                        cleared_count = grafana_sync_meta.cleared_count + EXCLUDED.cleared_count,
-                        manual_override_active = FALSE,
-                        manual_updated_at = EXCLUDED.manual_updated_at,
-                        manual_updated_by = EXCLUDED.manual_updated_by;
-                """, (
-                    now_brt,
-                    batch_res["ral_count"], batch_res["rec_count"], batch_res["qualidade_count"],
-                    batch_res["new_active"], batch_res["cleared_now"],
-                    now_brt, "Coletor SIR Autônomo",
-                ))
-                conn.commit()
-                return {"synced": True, "source": "sir_autonomous", **batch_res}
-        except Exception as sir_exc:
-            print("[SIR AUTONOMOUS FALLBACK]", sir_exc)
 
         # Fetch hardcoded GitHub raw CSVs (no user-supplied URL -> SSRF-safe)
         import hashlib
