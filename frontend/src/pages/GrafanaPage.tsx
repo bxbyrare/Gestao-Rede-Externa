@@ -1362,29 +1362,6 @@ export default function GrafanaPage() {
             {syncing ? 'Sincronizando...' : 'Atualizar Agora'}
           </button>
 
-          <a
-            href={`javascript:(async()=>{if(!location.href.includes('10.13.54.150:20020')){alert('Abra o SIR (http://10.13.54.150:20020) e clique neste favorito!');return;}const run=async()=>{try{const r=await fetch('http://10.13.54.150:20020/generico/NOVAlistaDeTarefasItensRecebidos.cfm',{credentials:'include',cache:'no-store'});const html=await r.text();if(html.toLowerCase().includes('loginexecutar.cfm')){console.warn('Sessao SIR expirada');return;}await fetch('${typeof window !== 'undefined' ? window.location.origin : 'https://gestaoredeexterna.com.br'}/api/grafana/sir-ingest',{method:'POST',headers:{'Content-Type':'application/json','X-SIR-Sync-Token':'sgo_8f4c19a7e2b64d0391f5c8a2d7e4b609'},body:JSON.stringify({collector_id:'bm_'+location.hostname,html})});}catch(e){console.error(e);}};await run();if(!window.__sirAutoTimer){window.__sirAutoTimer=setInterval(run,120000);alert('Coletor SIR Autônomo ativado nesta aba (atualiza a cada 2 min sem instalar nada)!');}})();`}
-            onClick={(e) => {
-              e.preventDefault();
-              alert('Arraste este botão para a Barra de Favoritos do navegador! Depois, com o SIR aberto (10.13.54.150:20020), clique no favorito uma única vez para ativar a coleta autônoma a cada 2 minutos — sem instalar nada.');
-            }}
-            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/40 text-sky-200 transition cursor-grab"
-            title="Arraste para a barra de favoritos (não precisa instalar nada)"
-          >
-            <RefreshCw className="w-3.5 h-3.5" />
-            SIR Autônomo (Arrastar p/ Favoritos)
-          </a>
-
-          <a
-            href="/api/grafana/sir-extension.zip"
-            download="sir-collector-extension.zip"
-            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/40 text-emerald-200 transition"
-            title="Baixar extensão Chrome/Edge do Coletor SIR para instalar em qualquer notebook"
-          >
-            <Download className="w-3.5 h-3.5" />
-            Coletor SIR (.zip)
-          </a>
-
           <button
             onClick={() => {
               setShowCleared(true);

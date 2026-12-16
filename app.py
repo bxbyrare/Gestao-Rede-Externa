@@ -3481,6 +3481,7 @@ if DATABASE_URL:
         except Exception as e_init:
             print("[WARNING] init_db falhou na inicializacao assincrona:", e_init, flush=True)
     threading.Thread(target=_async_init_db, daemon=True, name="DB-Init-Worker").start()
+    _start_sir_autonomous_loop()
 
 # --------------------------------------------------------------------------
 # HELPER FUNCTIONS & DECORATORS
@@ -19471,6 +19472,27 @@ def _sir_autonomous_fetch(timeout=12):
     _parse_grafana_rows_to_tickets(rows, "RAL", parsed)
     _parse_grafana_rows_to_tickets(rows, "REC", parsed)
     return parsed or None
+
+
+_SIR_LOOP_STARTED = False
+
+
+def _start_sir_autonomous_loop():
+    global _SIR_LOOP_STARTED
+    if _SIR_LOOP_STARTED:
+        return
+    _SIR_LOOP_STARTED = True
+
+    def _loop():
+        time.sleep(15)
+        while True:
+            try:
+                _sync_grafana_data(force=True)
+            except Exception as exc:
+                print("[SIR AUTONOMOUS LOOP ERROR]", exc)
+            time.sleep(120)
+
+    threading.Thread(target=_loop, daemon=True, name="SIR-Autonomous-Collector").start()
 
 
 def _sync_grafana_data(force=False):
