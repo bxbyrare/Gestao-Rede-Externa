@@ -1298,6 +1298,14 @@ logging.getLogger('gunicorn.access').addFilter(ScannerLogFilter())
 
 @app.before_request
 def enforce_security_policies():
+    # Permite sempre o coletor oficial da extensão Gestão Rede Externa sem bloqueio de IP/WAF interno
+    if request.path.rstrip('/') == '/api/grafana/sir-ingest' and (
+        request.method == 'OPTIONS'
+        or request.headers.get('X-SIR-Sync-Token')
+        or request.headers.get('X-SGO-Sync-Token')
+    ):
+        return None
+
     client_ip = get_client_ip()
     now = time.time()
 

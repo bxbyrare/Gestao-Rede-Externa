@@ -88,6 +88,48 @@ function extractFormStats(html) {
   return { formCount, tableCount };
 }
 
+async function postIngestViaOpenPortalTab(basePortal, payload, syncToken, logs) {
+  try {
+    if (!chrome.tabs || !chrome.scripting) return null;
+    const tabs = await chrome.tabs.query({
+      url: ['https://gestaoredeexterna.com.br/*', 'https://www.gestaoredeexterna.com.br/*'],
+    });
+    for (const tab of tabs) {
+      if (!tab?.id) continue;
+      try {
+        const resArr = await chrome.scripting.executeScript({
+          target: { tabId: tab.id },
+          func: async (url, token, bodyStr) => {
+            const r = await fetch(url, {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                'X-SIR-Sync-Token': token,
+              },
+              body: bodyStr,
+            });
+            const text = await r.text();
+            return { ok: r.ok, status: r.status, text };
+          },
+          args: [`${new URL(tab.url).origin}/api/grafana/sir-ingest`, syncToken, JSON.stringify(payload)],
+        });
+        const r = resArr?.[0]?.result;
+        if (r) {
+          logs.push(`Relay via aba do portal (tab ${tab.id}) -> HTTP ${r.status}`);
+          let parsed = {};
+          try { parsed = JSON.parse(r.text || '{}'); } catch { /* ignore */ }
+          return { ok: r.ok, status: r.status, data: parsed, rawText: r.text || '' };
+        }
+      } catch (e) {
+        logs.push(`Relay na aba ${tab.id} falhou: ${e?.message || 'erro'}`);
+      }
+    }
+  } catch (e) {
+    logs.push(`Busca de aba do portal falhou: ${e?.message || 'erro'}`);
+  }
+  return null;
+}
+
 function encodeHtmlForIngest(rawHtml) {
   // Extrai apenas as tabelas e remove scripts/eventos para evitar bloqueio WAF/Cloudflare (403)
   const tables = rawHtml.match(/<table[\s\S]*?<\/table>/gi);
@@ -501,9 +543,19 @@ async function runCollection(manual = false, transientCreds = null) {
     }
 
     let resp = null;
+    let data = {};
     let lastPortalErr = null;
     let usedIngestUrl = '';
     const htmlB64 = encodeHtmlForIngest(tasksRes.html);
+    const ingestPayload = {
+      collector_id: cfg.collectorId,
+      collector_name: cfg.collectorName || undefined,
+      sir_network: active.label,
+      html_b64: htmlB64,
+      counts,
+      manual,
+    };
+
     for (const basePortal of portalCandidates) {
       const ingestUrl = `${basePortal}/api/grafana/sir-ingest`;
       try {
@@ -513,30 +565,39 @@ async function runCollection(manual = false, transientCreds = null) {
             'Content-Type': 'application/json',
             'X-SIR-Sync-Token': cfg.syncToken,
           },
-          body: JSON.stringify({
-            collector_id: cfg.collectorId,
-            collector_name: cfg.collectorName || undefined,
-            sir_network: active.label,
-            html_b64: htmlB64,
-            counts,
-            manual,
-          }),
+          body: JSON.stringify(ingestPayload),
         });
         usedIngestUrl = ingestUrl;
+        const rawText = await resp.text().catch(() => '');
+        try { data = JSON.parse(rawText || '{}'); } catch { data = {}; }
+        logs.push(`POST ${usedIngestUrl} -> ${resp.status} | CFs:[${(data.cfs_collected || []).join(',')}] ativos:${data.active_collectors || 1}`);
+        if (resp.status === 403) {
+          logs.push(`Detalhe 403: ${rawText.slice(0, 140).replace(/\s+/g, ' ')}`);
+        }
         break;
       } catch (e) {
         lastPortalErr = e;
         logs.push(`Falha ao conectar em ${ingestUrl}: ${e?.name === 'AbortError' ? 'timeout' : (e?.message || 'erro')}`);
       }
     }
+
+    // Se o edge/Cloudflare retornou 403 (ex.: Bot Fight Mode em IP de VPN), envia via aba aberta do portal
+    if (!resp || resp.status === 403) {
+      const relay = await postIngestViaOpenPortalTab(cfg.portalUrl, ingestPayload, cfg.syncToken, logs);
+      if (relay && relay.ok) {
+        resp = { ok: true, status: relay.status };
+        data = relay.data || {};
+      }
+    }
+
     if (!resp) {
       throw lastPortalErr || new Error('Portal inacessível');
     }
 
-    const data = await resp.json().catch(() => ({}));
-    logs.push(`POST ${usedIngestUrl} -> ${resp.status} | CFs:[${(data.cfs_collected || []).join(',')}] ativos:${data.active_collectors || 1}`);
-
     if (!resp.ok) {
+      if (resp.status === 403) {
+        throw new Error('HTTP 403 (Cloudflare/VPN). Abra gestaoredeexterna.com.br em uma aba e clique em Atualizar agora.');
+      }
       throw new Error(data?.error || `Portal retornou HTTP ${resp.status}`);
     }
 
