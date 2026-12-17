@@ -269,22 +269,73 @@ async function tryReadFromOpenSirTabs(baseUrl, logs) {
     for (const tab of tabs) {
       if (!tab?.id) continue;
       try {
-        const results = await chrome.scripting.executeScript({
+        // 1) Tenta usar o próprio frame de filtro da aba aberta para buscar RAL e REC via fetch same-origin
+        const frameResults = await chrome.scripting.executeScript({
           target: { tabId: tab.id, allFrames: true },
-          func: () => {
+          func: async () => {
+            const form = document.querySelector('form');
+            const tipoSel = Array.from(document.querySelectorAll('select')).find((s) =>
+              Array.from(s.options).some((o) => /^(RAL|REC)$/i.test((o.value || o.text || '').trim()))
+            );
+            if (form && tipoSel) {
+              const actionUrl = new URL(form.getAttribute('action') || '/generico/NOVAlistaDeTarefasItensRecebidos.cfm', window.location.href).toString();
+              const chunks = [];
+              for (const tipoVal of ['RAL', 'REC']) {
+                const params = new URLSearchParams();
+                for (const el of form.elements) {
+                  if (!el.name) continue;
+                  const low = el.name.toLowerCase();
+                  if (el === tipoSel || low.includes('tipo')) {
+                    const opt = Array.from(tipoSel.options).find((o) => (o.value || o.text || '').toUpperCase().includes(tipoVal));
+                    params.set(el.name, opt ? opt.value : tipoVal);
+                  } else if (low.includes('cf') || low.includes('regional') || low.includes('area') || low.includes('cliente') || low.includes('login')) {
+                    params.set(el.name, '');
+                  } else if (el.type === 'checkbox') {
+                    if (low.includes('receb')) {
+                      params.set(el.name, el.value || 'on');
+                    }
+                  } else if (el.type !== 'reset' && el.type !== 'button') {
+                    params.set(el.name, el.value || '');
+                  }
+                }
+                const resp = await fetch(actionUrl, {
+                  method: (form.method || 'POST').toUpperCase(),
+                  credentials: 'include',
+                  headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                  body: params.toString(),
+                });
+                const html = await resp.text();
+                if (/<table\b/i.test(html)) {
+                  chunks.push(html);
+                }
+              }
+              if (chunks.length > 0) {
+                return { kind: 'dual_fetch', html: chunks.join('\n'), tables: chunks.length };
+              }
+            }
+
+            // 2) Fallback: lê a tabela já renderizada neste frame
             const tables = document.querySelectorAll('table').length;
             const rows = document.querySelectorAll('tr').length;
             const txt = (document.body?.innerText || '').toUpperCase();
-            const hasSir = /\b(RAL|REC|QUALIDADE)\b/.test(txt) || /\b\d{5,8}\/\d{4}\b/.test(txt);
-            return { tables, rows, hasSir, html: document.documentElement?.outerHTML || '' };
+            const hasSir = /\b(RAL|REC|QUALIDADE|NUM\.RECUP|CF EXEC)\b/.test(txt) || /\b\d{5,8}\/\d{4}\b/.test(txt);
+            if (tables > 0 && rows > 1 && hasSir) {
+              return { kind: 'dom', tables, rows, html: document.documentElement?.outerHTML || '' };
+            }
+            return null;
           },
         });
-        for (const r of results || []) {
-          const res = r?.result;
-          if (res && res.tables > 0 && res.rows > 1 && res.hasSir) {
-            logs.push(`Fallback aba aberta (tab ${tab.id}): capturadas tabelas=${res.tables} linhas=${res.rows}`);
-            return { html: res.html, tableCount: res.tables };
-          }
+
+        const dual = (frameResults || []).find((r) => r?.result?.kind === 'dual_fetch');
+        if (dual?.result?.html) {
+          logs.push(`Coleta RAL+REC via aba aberta (tab ${tab.id}): ${dual.result.tables} listas`);
+          return { html: dual.result.html, tableCount: dual.result.tables };
+        }
+        const doms = (frameResults || []).filter((r) => r?.result?.kind === 'dom');
+        if (doms.length > 0) {
+          const combined = doms.map((d) => d.result.html).join('\n');
+          logs.push(`Fallback DOM aba aberta (tab ${tab.id}): ${doms.length} frame(s)`);
+          return { html: combined, tableCount: doms.reduce((acc, d) => acc + d.result.tables, 0) };
         }
       } catch (e) {
         logs.push(`Leitura da aba ${tab.id} indisponível: ${e?.message || 'erro'}`);
@@ -294,6 +345,63 @@ async function tryReadFromOpenSirTabs(baseUrl, logs) {
     logs.push(`Fallback de aba falhou: ${e?.message || 'erro'}`);
   }
   return null;
+}
+
+function buildFiltroParams(fHtml, tipoTarget) {
+  const params = new URLSearchParams();
+  // Captura inputs e selects do formulário de filtro
+  const inputRe = /<input\b[^>]*>/gi;
+  let m;
+  while ((m = inputRe.exec(fHtml)) !== null) {
+    const tag = m[0];
+    const nameM = tag.match(/name=["']([^"']+)["']/i);
+    if (!nameM) continue;
+    const name = nameM[1];
+    const lowName = name.toLowerCase();
+    const typeM = tag.match(/type=["']([^"']+)["']/i);
+    const type = (typeM ? typeM[1] : 'text').toLowerCase();
+    const valM = tag.match(/value=["']([^"']*)["']/i);
+
+    if (type === 'checkbox') {
+      if (lowName.includes('receb')) {
+        params.set(name, valM ? valM[1] : 'on');
+      }
+      continue;
+    }
+    if (type === 'reset' || type === 'button') continue;
+    if (lowName.includes('cf') || lowName.includes('regional') || lowName.includes('area') || lowName.includes('cliente') || lowName.includes('login')) {
+      params.set(name, '');
+    } else if (valM) {
+      params.set(name, valM[1]);
+    } else {
+      params.set(name, '');
+    }
+  }
+
+  const selectRe = /<select\b[^>]*name=["']([^"']+)["'][^>]*>([\s\S]*?)<\/select>/gi;
+  while ((m = selectRe.exec(fHtml)) !== null) {
+    const name = m[1];
+    const body = m[2];
+    const lowName = name.toLowerCase();
+    if (lowName.includes('tipo') || /\b(RAL|REC)\b/i.test(body)) {
+      const optRe = /<option\b[^>]*value=["']([^"']*)["'][^>]*>([\s\S]*?)<\/option>/gi;
+      let om;
+      let chosen = tipoTarget;
+      while ((om = optRe.exec(body)) !== null) {
+        const ov = om[1];
+        const ot = om[2].replace(/<[^>]+>/g, '').trim().toUpperCase();
+        if (ov.toUpperCase() === tipoTarget || ot.includes(tipoTarget)) {
+          chosen = ov;
+          break;
+        }
+      }
+      params.set(name, chosen);
+    } else if (lowName.includes('cf') || lowName.includes('regional') || lowName.includes('area')) {
+      params.set(name, '');
+    }
+  }
+
+  return params;
 }
 
 async function fetchSubFramesIfEmpty(baseHtml, basePageUrl, logs) {
@@ -321,6 +429,75 @@ async function fetchSubFramesIfEmpty(baseHtml, basePageUrl, logs) {
 
 async function fetchSirTasksHtml(baseUrl, logs) {
   const tasksUrl = `${baseUrl}/generico/NOVAlistaDeTarefasItensRecebidos.cfm`;
+  const framesetUrl = `${baseUrl}/navegacao/framesetNivel1Aplicacao.cfm`;
+  let filtroUrl = `${baseUrl}/generico/frameFiltro.cfm`;
+
+  // 1) Inicializa o frameset principal do SIR (abre após o login no navegador)
+  try {
+    const fsRes = await fetchWithTimeout(framesetUrl, { credentials: 'include', cache: 'no-store' }, 10000);
+    const fsHtml = await fsRes.text();
+    const fsLogin = isLoginPage(fsHtml);
+    logs.push(`GET ${shortPath(framesetUrl)} -> ${fsRes.status} | login:${fsLogin}`);
+    if (fsLogin) {
+      return { loginRequired: true, html: '' };
+    }
+    const frameRe = /<(?:i?frame)\b[^>]+src=["']([^"']+)["']/gi;
+    let fm;
+    while ((fm = frameRe.exec(fsHtml)) !== null) {
+      if (fm[1].toLowerCase().includes('filtro')) {
+        filtroUrl = new URL(fm[1], framesetUrl).toString();
+      }
+    }
+  } catch {
+    // Segue para tentativa direta
+  }
+
+  // 2) Busca o frameFiltro e executa coleta dupla (RAL + QUALIDADE e REC) com todas as CFs
+  const collectedParts = [];
+  let totalTables = 0;
+  try {
+    const fRes = await fetchWithTimeout(filtroUrl, { credentials: 'include', cache: 'no-store' }, 10000);
+    if (fRes.ok) {
+      const fHtml = await fRes.text();
+      if (!isLoginPage(fHtml)) {
+        const formActionMatch = fHtml.match(/<form[^>]+action=["']([^"']+)["']/i);
+        const targetAction = formActionMatch
+          ? new URL(formActionMatch[1], filtroUrl).toString()
+          : tasksUrl;
+
+        for (const tipoTarget of ['RAL', 'REC']) {
+          const params = buildFiltroParams(fHtml, tipoTarget);
+          const postRes = await fetchWithTimeout(targetAction, {
+            method: 'POST',
+            credentials: 'include',
+            headers: {
+              'Content-Type': 'application/x-www-form-urlencoded',
+              Referer: filtroUrl,
+            },
+            body: params.toString(),
+          });
+          if (postRes.ok) {
+            const postHtml = await postRes.text();
+            const postLogin = isLoginPage(postHtml);
+            const postStats = extractFormStats(postHtml);
+            logs.push(`POST ${shortPath(targetAction)} [${tipoTarget}] -> ${postRes.status} | f:${postStats.formCount} t:${postStats.tableCount} login:${postLogin}`);
+            if (!postLogin && postStats.tableCount > 0) {
+              collectedParts.push(postHtml);
+              totalTables += postStats.tableCount;
+            }
+          }
+        }
+      }
+    }
+  } catch (e) {
+    logs.push(`Filtro ${shortPath(filtroUrl)} falhou: ${e?.message || 'erro'}`);
+  }
+
+  if (collectedParts.length > 0) {
+    return { loginRequired: false, html: collectedParts.join('\n'), tableCount: totalTables };
+  }
+
+  // 3) Fallback direto em NOVAlistaDeTarefasItensRecebidos.cfm
   const res = await fetchWithTimeout(tasksUrl, { credentials: 'include', cache: 'no-store' });
   let html = await res.text();
   let loginFlag = isLoginPage(html);
@@ -331,54 +508,6 @@ async function fetchSirTasksHtml(baseUrl, logs) {
     return { loginRequired: true, html: '' };
   }
 
-  // Limpa filtros de CF/regional/tipo no frameFiltro para puxar TODAS as CFs e QUALIDADE
-  try {
-    const filtroUrl = `${baseUrl}/generico/frameFiltro.cfm`;
-    const fRes = await fetchWithTimeout(filtroUrl, { credentials: 'include', cache: 'no-store' }, 10000);
-    if (fRes.ok) {
-      const fHtml = await fRes.text();
-      if (!isLoginPage(fHtml)) {
-        const formActionMatch = fHtml.match(/<form[^>]+action=["']([^"']+)["']/i);
-        const targetAction = formActionMatch
-          ? new URL(formActionMatch[1], filtroUrl).toString()
-          : tasksUrl;
-        const params = new URLSearchParams();
-        const inputRe = /<(?:input|select)[^>]+name=["']([^"']+)["'][^>]*>/gi;
-        let m;
-        while ((m = inputRe.exec(fHtml)) !== null) {
-          const tag = m[0];
-          const name = m[1];
-          const valM = tag.match(/value=["']([^"']*)["']/i);
-          const lowName = name.toLowerCase();
-          if (lowName.includes('cf') || lowName.includes('regional') || lowName.includes('tipo') || lowName.includes('area')) {
-            params.set(name, '');
-          } else if (valM) {
-            params.set(name, valM[1]);
-          }
-        }
-        const postRes = await fetchWithTimeout(targetAction, {
-          method: 'POST',
-          credentials: 'include',
-          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-          body: params.toString(),
-        });
-        if (postRes.ok) {
-          const postHtml = await postRes.text();
-          const postLogin = isLoginPage(postHtml);
-          const postStats = extractFormStats(postHtml);
-          logs.push(`POST ${shortPath(targetAction)} -> ${postRes.status} ${shortPath(postRes.url || targetAction)} | q:[] f:${postStats.formCount} t:${postStats.tableCount} login:${postLogin}`);
-          if (!postLogin && postHtml.length > 500 && postStats.tableCount > 0) {
-            html = postHtml;
-            stats = postStats;
-          }
-        }
-      }
-    }
-  } catch {
-    // Mantém resposta direta se frameFiltro não responder
-  }
-
-  // Se ainda veio sem tabela, inspeciona <frame>/<iframe> internos e aba aberta do SIR
   if (stats.tableCount === 0) {
     const sub = await fetchSubFramesIfEmpty(html, res.url || tasksUrl, logs);
     if (sub) {
