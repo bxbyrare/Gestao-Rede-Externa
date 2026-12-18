@@ -30,14 +30,25 @@ const WORK_HOURS_OPTIONS = [
   { value: 'custom', label: 'Outro horário (personalizado)...' },
 ];
 
+const DEFAULT_TEAM_TYPES = [
+  'Fusão',
+  'Lançamento',
+  'Construção',
+  'MDU',
+  'Coaxial',
+  'Vistoriador Estático',
+  'Gestão',
+];
+
 interface DaySchedule { status: string; work_hours: string; on_call: string }
 interface ScheduleDay { date: string; day_num: number; day_label: string; day_name: string; is_weekend: boolean }
-interface ScheduleTech { id: number; name: string; role: string; company: string; area: string; schedules: Record<string, DaySchedule> }
+interface ScheduleTech { id: number; name: string; role: string; company: string; area: string; team_type?: string; schedules: Record<string, DaySchedule> }
 interface ScheduleResponse {
   area_required: boolean;
   month: string;
   area?: string;
   areas_list: string[];
+  team_types_list?: string[];
   days_in_month: ScheduleDay[];
   technicians: ScheduleTech[];
 }
@@ -53,6 +64,7 @@ export default function EscalaPage() {
   const [month, setMonth] = useState(currentMonthSlug());
   const [area, setArea] = useState('');
   const [company, setCompany] = useState('');
+  const [teamType, setTeamType] = useState('');
   const [search, setSearch] = useState('');
   const [data, setData] = useState<ScheduleResponse | null>(null);
   const [loading, setLoading] = useState(false);
@@ -71,7 +83,13 @@ export default function EscalaPage() {
 
   function load() {
     setLoading(true);
-    api.get<ScheduleResponse>('/api/schedules', { month, area: area || undefined, company: company || undefined, search: search || undefined })
+    api.get<ScheduleResponse>('/api/schedules', {
+      month,
+      area: area || undefined,
+      company: company || undefined,
+      team_type: teamType || undefined,
+      search: search || undefined,
+    })
       .then((res) => {
         setData(res);
         if (res.areas_list?.length > 0 && !area) {
@@ -87,7 +105,7 @@ export default function EscalaPage() {
   useEffect(() => {
     const t = setTimeout(load, search ? 300 : 0);
     return () => clearTimeout(t);
-  }, [month, area, company, search]);
+  }, [month, area, company, teamType, search]);
 
   const pendingCount = Object.keys(pending).length;
 
@@ -165,12 +183,20 @@ export default function EscalaPage() {
   }
 
   const technicians = useMemo(() => data?.technicians || [], [data]);
+  const teamTypesList = useMemo(() => {
+    const set = new Set<string>(DEFAULT_TEAM_TYPES);
+    (data?.team_types_list || []).forEach((tt) => {
+      if (tt && tt.trim()) set.add(tt.trim());
+    });
+    return Array.from(set);
+  }, [data?.team_types_list]);
 
   function handleExportCsv() {
     const params = new URLSearchParams();
     if (month) params.set('month', month);
     if (area) params.set('area', area);
     if (company) params.set('company', company);
+    if (teamType) params.set('team_type', teamType);
     if (search.trim()) params.set('search', search.trim());
     window.open(`/api/schedules/export?${params.toString()}`, '_blank', 'noopener,noreferrer');
   }
@@ -211,6 +237,12 @@ export default function EscalaPage() {
           <option value="FFA">FFA</option>
           <option value="Procisa">Procisa</option>
           <option value="Servilog">Servilog</option>
+        </Select>
+        <Select value={teamType} onChange={(e) => setTeamType(e.target.value)} className="max-w-[210px]">
+          <option value="">Todos os tipos de equipe</option>
+          {teamTypesList.map((tt) => (
+            <option key={tt} value={tt}>{tt}</option>
+          ))}
         </Select>
         <div className="relative flex-1 min-w-[200px]">
           <Search className="absolute left-4 top-1/2 -translate-y-1/2 w-4 h-4 text-[var(--color-text-faint)]" />
@@ -336,6 +368,7 @@ export default function EscalaPage() {
                         <div className="font-bold text-xs text-white truncate max-w-[190px]">{t.name}</div>
                         <div className="text-[10px] text-slate-400 truncate">
                           {t.role} · <strong className="text-slate-300">{t.company}</strong>
+                          {t.team_type ? ` · ${t.team_type}` : ''}
                         </div>
                       </td>
                       {(data?.days_in_month || []).map((d) => {

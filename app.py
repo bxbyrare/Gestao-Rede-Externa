@@ -13018,6 +13018,7 @@ def api_get_schedules():
     month_str = request.args.get('month', '').strip()
     area = request.args.get('area', '').strip()
     company = request.args.get('company', '').strip()
+    team_type = request.args.get('team_type', '').strip()
     search = request.args.get('search', '').strip()
 
     # Parse month (YYYY-MM)
@@ -13050,12 +13051,16 @@ def api_get_schedules():
                         areas_set.add(sub_clean)
         areas_list = sorted(list(areas_set))
 
+        cur.execute("SELECT DISTINCT TRIM(team_type) AS tt FROM technicians WHERE team_type IS NOT NULL AND TRIM(team_type) != '' ORDER BY tt ASC;")
+        team_types_list = [r['tt'] for r in cur.fetchall() if r.get('tt')]
+
         # If no area selected, return area_required=True
         if not area:
             return jsonify({
                 "area_required": True,
                 "month": month_str,
                 "areas_list": areas_list,
+                "team_types_list": team_types_list,
                 "technicians": [],
                 "days_in_month": []
             })
@@ -13067,6 +13072,10 @@ def api_get_schedules():
         if company and company.lower() != 'todas':
             tech_query += " AND UPPER(company) = UPPER(%s)"
             params.append(company)
+
+        if team_type and team_type.lower() not in ('todos', 'todas'):
+            tech_query += " AND UPPER(TRIM(COALESCE(team_type, ''))) = UPPER(%s)"
+            params.append(team_type)
 
         if search:
             tech_query += " AND (UPPER(name) LIKE %s OR UPPER(role) LIKE %s OR UPPER(phone) LIKE %s)"
@@ -13139,6 +13148,7 @@ def api_get_schedules():
                 "role": t.get('role') or 'Técnico',
                 "company": t.get('company') or 'Claro',
                 "area": t.get('area') or '',
+                "team_type": t.get('team_type') or '',
                 "schedules": t_sched
             })
 
@@ -13147,7 +13157,9 @@ def api_get_schedules():
             "month": month_str,
             "area": area,
             "company": company,
+            "team_type": team_type,
             "areas_list": areas_list,
+            "team_types_list": team_types_list,
             "days_in_month": days_in_month,
             "technicians": tech_list
         })
@@ -13228,6 +13240,7 @@ def api_export_schedules():
     month_str = request.args.get('month', '').strip()
     area = request.args.get('area', '').strip()
     company = request.args.get('company', '').strip()
+    team_type = request.args.get('team_type', '').strip()
     search = request.args.get('search', '').strip()
 
     if not month_str or len(month_str) != 7 or '-' not in month_str:
@@ -13257,6 +13270,10 @@ def api_export_schedules():
         if company and company.lower() != 'todas':
             tech_query += " AND UPPER(company) = UPPER(%s)"
             params.append(company)
+
+        if team_type and team_type.lower() not in ('todos', 'todas'):
+            tech_query += " AND UPPER(TRIM(COALESCE(team_type, ''))) = UPPER(%s)"
+            params.append(team_type)
 
         if search:
             tech_query += " AND (UPPER(name) LIKE %s OR UPPER(role) LIKE %s OR UPPER(phone) LIKE %s)"
