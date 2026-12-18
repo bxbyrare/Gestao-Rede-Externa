@@ -458,6 +458,8 @@ export default function GrafanaPage() {
     new_count: number;
     cleared_now: number;
     updated_types: string[];
+    manual_updated_by?: string;
+    manual_updated_at?: string;
   } | null>(null);
 
   const isExcludedBsRec = useCallback((item: { ticket_type?: string; cf_exec_raw?: string }) => {
@@ -1268,7 +1270,7 @@ export default function GrafanaPage() {
       {/* Header Bar */}
       <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 bg-[#090C13]/90 border border-white/10 rounded-2xl p-5 backdrop-blur-xl">
         <div>
-          <div className="flex items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-2.5">
             <span className="inline-flex h-2.5 w-2.5 rounded-full bg-emerald-400 animate-pulse" />
             <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-white">
               Grafana · COP REDE
@@ -1276,12 +1278,40 @@ export default function GrafanaPage() {
             <span className="text-[11px] font-semibold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-white/5 border border-white/10 text-slate-300">
               RAL 6h · REC 4h
             </span>
+            <span
+              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 text-xs font-extrabold font-mono shadow-sm"
+              title={
+                syncMeta.manual_updated_at
+                  ? `Última carga manual: ${syncMeta.manual_updated_at} por ${syncMeta.manual_updated_by || 'Operador'}`
+                  : syncMeta.last_sync_at
+                  ? `Última sincronização: ${syncMeta.last_sync_at}`
+                  : 'Aguardando carga da base Grafana'
+              }
+            >
+              <Clock className="w-3.5 h-3.5 text-emerald-400" />
+              Atualizado em{' '}
+              {(
+                (syncMeta.manual_override_active ? syncMeta.manual_updated_at : null) ||
+                syncMeta.last_sync_at ||
+                syncMeta.manual_updated_at ||
+                ''
+              ).match(/\b(\d{2}:\d{2})/)?.[1] || '00:00'}
+            </span>
           </div>
-          <p className="text-xs text-slate-400 mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
+          <p className="text-xs text-slate-400 mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1">
             <span className="inline-flex items-center gap-1">
               <Clock className="w-3.5 h-3.5 text-slate-400" />
               Última sincronização: <strong className="text-slate-200">{syncMeta.last_sync_at || 'Aguardando...'}</strong>
             </span>
+            {syncMeta.manual_updated_at && (
+              <>
+                <span className="text-slate-500">•</span>
+                <span>
+                  Base manual enviada em <strong className="text-slate-200">{syncMeta.manual_updated_at}</strong>
+                  {syncMeta.manual_updated_by ? ` (${syncMeta.manual_updated_by})` : ''}
+                </span>
+              </>
+            )}
             <span className="text-slate-500">•</span>
             <GrafanaCountdownBadge syncSeconds={syncSeconds} syncTick={syncTick} onRefresh={handleAutoRefresh} />
             {syncMeta.manual_override_active && (
@@ -4252,6 +4282,12 @@ export default function GrafanaPage() {
                     )}
                     Novos: <strong>{manualUploadResult.new_count}</strong> · Sanados: <strong>{manualUploadResult.cleared_now}</strong>
                   </div>
+                  {(manualUploadResult.manual_updated_by || manualUploadResult.manual_updated_at) && (
+                    <div className="text-[11px] text-emerald-200/90">
+                      Enviado em <strong>{manualUploadResult.manual_updated_at || '-'}</strong>
+                      {manualUploadResult.manual_updated_by ? ` (${manualUploadResult.manual_updated_by})` : ''}
+                    </div>
+                  )}
                 </div>
               )}
             </div>
