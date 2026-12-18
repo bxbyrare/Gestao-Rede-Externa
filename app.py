@@ -22635,12 +22635,33 @@ def handle_uncaught_exception(e):
         return jsonify({"error": "Ocorreu uma falha no processamento da solicitação.", "status": 500}), 500
     return _serve_custom_error_html(500)
 
+def _decode_pdf_hex(hex_str):
+    cleaned = re.sub(r"\s+", "", hex_str or "")
+    if not cleaned:
+        return ""
+    if len(cleaned) % 2 == 1:
+        cleaned += "0"
+    try:
+        b = bytes.fromhex(cleaned)
+    except Exception:
+        return ""
+    if b.startswith(b"\xfe\xff"):
+        return b[2:].decode("utf-16-be", errors="ignore")
+    if b.startswith(b"\xff\xfe"):
+        return b[2:].decode("utf-16-le", errors="ignore")
+    if b.count(0) >= max(1, len(b) // 4):
+        return b.decode("utf-16-be", errors="ignore")
+    return b.decode("latin-1", errors="ignore")
+
+
 def _extract_pdf_text_fallback(raw_bytes):
-    """Extrai texto de PDFs sem dependências externas (suporta FlateDecode + Tj/TJ)."""
+    """Extrai texto de PDFs via pypdf com fallback sem dependências (FlateDecode + Tj/TJ + hex)."""
     try:
         import pypdf  # type: ignore
         reader = pypdf.PdfReader(io.BytesIO(raw_bytes))
-        return "\n".join((p.extract_text() or "") for p in reader.pages)
+        extracted = "\n".join((p.extract_text() or "") for p in reader.pages)
+        if extracted.strip():
+            return extracted
     except Exception:
         pass
     import zlib
@@ -22652,12 +22673,21 @@ def _extract_pdf_text_fallback(raw_bytes):
         except Exception:
             text_bytes = stream_data
         txt = text_bytes.decode("latin-1", errors="ignore")
-        for tj in re.findall(r"\(([^()\\]*(?:\\.[^()\\]*)*)\)\s*Tj", txt):
+        for tj in re.findall(r"\(([^()\\]*(?:\\.[^()\\]*)*)\)\s*(?:Tj|'|\" )", txt):
             chunks.append(tj.replace(r"\(", "(").replace(r"\)", ")").replace(r"\\", "\\"))
+        for h_tj in re.findall(r"<([0-9A-Fa-f\s]+)>\s*Tj", txt):
+            decoded = _decode_pdf_hex(h_tj)
+            if decoded.strip():
+                chunks.append(decoded)
         for arr in re.findall(r"\[(.*?)\]\s*TJ", txt, re.S):
-            parts = re.findall(r"\(([^()\\]*(?:\\.[^()\\]*)*)\)", arr)
-            if parts:
-                chunks.append("".join(parts).replace(r"\(", "(").replace(r"\)", ")").replace(r"\\", "\\"))
+            tokens = []
+            for p_str, h_str in re.findall(r"\(([^()\\]*(?:\\.[^()\\]*)*)\)|<([0-9A-Fa-f\s]+)>", arr):
+                if p_str:
+                    tokens.append(p_str.replace(r"\(", "(").replace(r"\)", ")").replace(r"\\", "\\"))
+                elif h_str:
+                    tokens.append(_decode_pdf_hex(h_str))
+            if tokens:
+                chunks.append(" ".join(t for t in tokens if t))
     return "\n".join(chunks)
 
 
@@ -22676,11 +22706,11 @@ def api_rotas_analyze_otdr():
     lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
     flat_text = " ".join(lines)
 
-    wavelength_m = re.search(r"(1310|1550|1625|1490)\s*nm", flat_text, re.I)
+    wavelength_m = re.search(r"(850|1300|1310|1490|1550|1625|1650)\s*nm", flat_text, re.I)
     wavelength = f"{wavelength_m.group(1)} nm" if wavelength_m else "Não identificado"
 
     dist_total_m = re.search(
-        r"(?:total\s*(?:length|distance|dist[âa]ncia)|comprimento|span\s*length|fim\s*da\s*fibra\s*m?)[:\s]*([0-9]+[.,][0-9]+)\s*(km|m)?",
+        r"(?:total\s*(?:length|distance|dist[âa]ncia|span)|comprimento(?:\s*total)?|span\s*length|fiber\s*length|fim\s*da\s*fibra\s*m?|alcance|range)[:\s=]*([0-9]+[.,][0-9]+)\s*(km|m)?",
         flat_text,
         re.I,
     )
@@ -22691,14 +22721,14 @@ def api_rotas_analyze_otdr():
         total_distance = "Não identificado"
 
     loss_total_m = re.search(
-        r"(?:total\s*loss|perda\s*total\s*(?:db)?|span\s*loss)[:\s]*([0-9]+[.,][0-9]+)\s*(?:dB)?",
+        r"(?:(?:total|span|link|cum\.?|cumulative)\s*loss|perda\s*(?:total|acumulada|do\s*enlace)\s*(?:\(?\s*db\s*\)?)?|atenua[çc][ãa]o\s*total)[:\s=]*([0-9]+[.,][0-9]+)\s*(?:dB)?",
         flat_text,
         re.I,
     )
     total_loss = f"{loss_total_m.group(1)} dB" if loss_total_m else "Não identificado"
 
     avg_att_m = re.search(
-        r"(?:avg\.?\s*loss|atenua[çc][ãa]o\s*m[ée]dia|perda\s*m[ée]dia\s*(?:db/km)?|average\s*attenuation)[:\s]*([0-9]+[.,][0-9]+)\s*(?:dB/km)?",
+        r"(?:(?:avg\.?|average|mean)\s*(?:loss|attenuation|atten\.?)|atenua[çc][ãa]o\s*m[ée]dia|perda\s*m[ée]dia\s*(?:\(?\s*db/km\s*\)?)?|coeficiente\s*de\s*atenua[çc][ãa]o)[:\s=]*([0-9]+[.,][0-9]+)\s*(?:dB/km)?",
         flat_text,
         re.I,
     )
@@ -22757,10 +22787,11 @@ def api_rotas_analyze_otdr():
 
     row_re = re.compile(
         r"^(?P<idx>\d{1,3})\s+"
+        r"(?:(?P<label>[A-Za-zÀ-ÿ/\-\.\s]{2,28}?)\s+)?"
         r"(?P<dist>[0-9]+[.,][0-9]+)\s*(?:km|m)?\s+"
-        r"(?P<loss>-?[0-9]+[.,][0-9]+)\s*"
-        r"(?P<refl>-?[0-9]+[.,][0-9]+)?\s*"
-        r"(?P<att>-?[0-9]+[.,][0-9]+)?",
+        r"(?P<loss>-?[0-9]+[.,][0-9]+)\s*(?:dB)?\s*"
+        r"(?:(?P<refl>-?[0-9]+[.,][0-9]+)\s*(?:dB)?\s*)?"
+        r"(?:(?P<att>-?[0-9]+[.,][0-9]+)\s*(?:dB/km)?)?",
         re.I,
     )
     for ln in lines:
@@ -22801,11 +22832,16 @@ def api_rotas_analyze_otdr():
             )
 
     if not attenuation_issues:
-        attenuation_issues.append(
-            "Nenhum pico de atenuação crítica detectado automaticamente na tabela extraída."
-            if measurements
-            else "Não foi possível extrair linhas numéricas da tabela de eventos deste PDF (verifique se o PDF possui texto selecionável)."
-        )
+        if not lines:
+            attenuation_issues.append(
+                "Este PDF não possui texto selecionável (pode ser um PDF gerado como imagem). Exporte o relatório OTDR com texto selecionável."
+            )
+        else:
+            attenuation_issues.append(
+                "Nenhum pico de atenuação crítica detectado automaticamente na tabela extraída."
+                if measurements
+                else "Não foi possível extrair linhas numéricas da tabela de eventos deste PDF (verifique se o formato da tabela é padrão OTDR)."
+            )
     if not cable_change_points:
         cable_change_points.append(
             "Nenhum ponto evidente de troca de cabo/transição brusca identificado."
