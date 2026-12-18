@@ -81,6 +81,106 @@ function normalizeClasseFoCoaxial(classe: string): 'FO' | 'Coaxial' | null {
   return null;
 }
 
+const INTERIOR_AREAS = [
+  'BAIXADA FLUMINENSE',
+  'SERRA FLUMINENSE',
+  'METROPOLITANA',
+  'NORTE FLUMINENSE',
+  'LAGOS',
+  'SUL FLUMINENSE',
+];
+
+const CAPITAL_AREAS = [
+  'OESTE RJ',
+  'NORTE 1 RJ',
+  'SUL 2 RJ',
+  'NORTE 2 RJ',
+  'SUL 1 RJ',
+  'NORTE 3 RJ',
+];
+
+const ES_AREAS = [
+  'MTP SUL ES',
+  'MTP NORTE ES',
+  'NORTE ES',
+  'SUL ES',
+];
+
+function inferRowUf(r: WfcRow): 'RJ' | 'ES' | '' {
+  const rawUf = r.uf.trim().toUpperCase();
+  if (rawUf === 'RJ' || rawUf === 'ES') return rawUf;
+  const nArea = normText(r.area);
+  if (ES_AREAS.some((a) => normText(a) === nArea) || /\bes\b/.test(nArea)) return 'ES';
+  if (
+    INTERIOR_AREAS.some((a) => normText(a) === nArea) ||
+    CAPITAL_AREAS.some((a) => normText(a) === nArea) ||
+    /\brj\b/.test(nArea) ||
+    nArea.includes('fluminense')
+  ) {
+    return 'RJ';
+  }
+  return '';
+}
+
+function classifyRegion(area: string, uf: 'RJ' | 'ES' | ''): 'interior' | 'capital' | 'es' {
+  const n = normText(area);
+  if (ES_AREAS.some((a) => normText(a) === n) || uf === 'ES' || /\bes\b/.test(n)) return 'es';
+  if (CAPITAL_AREAS.some((a) => normText(a) === n) || /\brj\b/.test(n)) return 'capital';
+  if (INTERIOR_AREAS.some((a) => normText(a) === n) || n.includes('fluminense') || n === 'lagos' || n === 'metropolitana') {
+    return 'interior';
+  }
+  return 'interior';
+}
+
+interface RegionTableRow {
+  area: string;
+  qtd: number;
+  fibra: number;
+  coaxial: number;
+}
+
+function buildRegionTable(
+  canonicalAreas: string[],
+  countsMap: Map<string, { fibra: number; coaxial: number }>
+): { rows: RegionTableRow[]; total: RegionTableRow } {
+  const used = new Set<string>();
+  const rows: RegionTableRow[] = [];
+
+  for (const area of canonicalAreas) {
+    const key = normText(area);
+    used.add(key);
+    const c = countsMap.get(key) || { fibra: 0, coaxial: 0 };
+    rows.push({
+      area,
+      qtd: c.fibra + c.coaxial,
+      fibra: c.fibra,
+      coaxial: c.coaxial,
+    });
+  }
+
+  for (const [key, c] of countsMap.entries()) {
+    if (used.has(key)) continue;
+    rows.push({
+      area: key.toUpperCase(),
+      qtd: c.fibra + c.coaxial,
+      fibra: c.fibra,
+      coaxial: c.coaxial,
+    });
+  }
+
+  const total = rows.reduce(
+    (acc, r) => ({
+      area: 'Total',
+      qtd: acc.qtd + r.qtd,
+      fibra: acc.fibra + r.fibra,
+      coaxial: acc.coaxial + r.coaxial,
+    }),
+    { area: 'Total', qtd: 0, fibra: 0, coaxial: 0 }
+  );
+
+  return { rows, total };
+}
+
 interface DayPoint {
   iso: string;
   label: string;
@@ -92,7 +192,7 @@ function buildLast15DaysSeries(rows: WfcRow[], ufTarget: 'RJ' | 'ES'): DayPoint[
   let maxDateStr = '';
 
   for (const r of rows) {
-    if (r.uf.toUpperCase() !== ufTarget) continue;
+    if (inferRowUf(r) !== ufTarget) continue;
     if (!isStatusPendente(r.status)) continue;
     if (!r.ref_date) continue;
     countsByDate.set(r.ref_date, (countsByDate.get(r.ref_date) || 0) + 1);
@@ -455,6 +555,46 @@ export default function RelatorioPage() {
     };
   }, [filteredRows]);
 
+  // Tabelas Regionais (Interior, Capital, ES + Resumo RJ / ES)
+  const regionalReport = useMemo(() => {
+    const interiorMap = new Map<string, { fibra: number; coaxial: number }>();
+    const capitalMap = new Map<string, { fibra: number; coaxial: number }>();
+    const esMap = new Map<string, { fibra: number; coaxial: number }>();
+
+    for (const r of filteredRows) {
+      if (!isStatusPendenteTecnico(r.status)) continue;
+      const cls = normalizeClasseFoCoaxial(r.classe);
+      if (!cls) continue;
+
+      const uf = inferRowUf(r);
+      const region = classifyRegion(r.area, uf);
+      const targetMap = region === 'es' ? esMap : region === 'capital' ? capitalMap : interiorMap;
+      const areaKey = normText(r.area) || 'sem area';
+      const cur = targetMap.get(areaKey) || { fibra: 0, coaxial: 0 };
+      if (cls === 'FO') cur.fibra += 1;
+      else cur.coaxial += 1;
+      targetMap.set(areaKey, cur);
+    }
+
+    const interior = buildRegionTable(INTERIOR_AREAS, interiorMap);
+    const capital = buildRegionTable(CAPITAL_AREAS, capitalMap);
+    const es = buildRegionTable(ES_AREAS, esMap);
+
+    return {
+      interior,
+      capital,
+      es,
+      resumoRj: {
+        capital: capital.total.qtd,
+        interior: interior.total.qtd,
+        total: capital.total.qtd + interior.total.qtd,
+      },
+      resumoEs: {
+        es: es.total.qtd,
+      },
+    };
+  }, [filteredRows]);
+
   // Gráfico 2: Visão dos últimos 15 dias (RJ e ES) - WFCs pendentes
   const seriesRJ = useMemo(() => buildLast15DaysSeries(filteredRows, 'RJ'), [filteredRows]);
   const seriesES = useMemo(() => buildLast15DaysSeries(filteredRows, 'ES'), [filteredRows]);
@@ -474,8 +614,8 @@ export default function RelatorioPage() {
         const cls = normalizeClasseFoCoaxial(r.classe);
         if (cls === 'FO') simFo += 1;
         if (cls === 'Coaxial') simCoaxial += 1;
-        if (r.uf.toUpperCase() === 'RJ') simRj += 1;
-        if (r.uf.toUpperCase() === 'ES') simEs += 1;
+        if (r.uf.toUpperCase() === 'RJ' || inferRowUf(r) === 'RJ') simRj += 1;
+        if (r.uf.toUpperCase() === 'ES' || inferRowUf(r) === 'ES') simEs += 1;
       } else {
         nao += 1;
       }
@@ -597,6 +737,64 @@ export default function RelatorioPage() {
     const svgRj = buildLineSvgForPrint(seriesRJ, '#e20613');
     const svgEs = buildLineSvgForPrint(seriesES, '#0284c7');
 
+    function buildRegionHtmlTable(title: string, table: { rows: RegionTableRow[]; total: RegionTableRow }) {
+      const body = table.rows
+        .map(
+          (row) => `
+          <tr>
+            <td style="font-weight:600;">${escapeHtml(row.area)}</td>
+            <td style="text-align:center;font-weight:700;">${row.qtd}</td>
+            <td style="text-align:center;">${row.fibra}</td>
+            <td style="text-align:center;">${row.coaxial}</td>
+          </tr>`
+        )
+        .join('');
+      return `
+        <div style="border:1px solid #cbd5e1;border-radius:8px;overflow:hidden;">
+          <div style="background:#e20613;color:#ffffff;font-weight:800;font-size:12px;text-align:center;padding:7px 8px;">${escapeHtml(title)}</div>
+          <table style="width:100%;border-collapse:collapse;font-size:10.5px;">
+            <thead>
+              <tr style="background:#b91c1c;color:#ffffff;">
+                <th>Área</th><th style="text-align:center;">Qtd</th><th style="text-align:center;">Fibra</th><th style="text-align:center;">Coaxial</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${body}
+              <tr style="background:#f1f5f9;font-weight:800;">
+                <td>Total</td>
+                <td style="text-align:center;">${table.total.qtd}</td>
+                <td style="text-align:center;">${table.total.fibra}</td>
+                <td style="text-align:center;">${table.total.coaxial}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>`;
+    }
+
+    const regionalHtml = `
+      <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-bottom:14px;">
+        ${buildRegionHtmlTable("Relatório de WFC's Pendentes - Interior", regionalReport.interior)}
+        ${buildRegionHtmlTable("Relatório de WFC's Pendentes - Capital", regionalReport.capital)}
+        ${buildRegionHtmlTable("Relatório de WFC's Pendentes - ES", regionalReport.es)}
+      </div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-bottom:16px;">
+        <div style="border:1px solid #cbd5e1;border-radius:8px;overflow:hidden;">
+          <div style="background:#e20613;color:#ffffff;font-weight:800;font-size:11.5px;padding:6px 10px;display:flex;justify-content:space-between;"><span>Resumo - RJ</span><span>Qtd</span></div>
+          <table style="width:100%;border-collapse:collapse;font-size:11px;">
+            <tr><td>Capital</td><td style="text-align:right;font-weight:700;">${regionalReport.resumoRj.capital}</td></tr>
+            <tr><td>Interior</td><td style="text-align:right;font-weight:700;">${regionalReport.resumoRj.interior}</td></tr>
+            <tr style="background:#f1f5f9;font-weight:800;"><td>Total</td><td style="text-align:right;">${regionalReport.resumoRj.total}</td></tr>
+          </table>
+        </div>
+        <div style="border:1px solid #cbd5e1;border-radius:8px;overflow:hidden;">
+          <div style="background:#e20613;color:#ffffff;font-weight:800;font-size:11.5px;padding:6px 10px;display:flex;justify-content:space-between;"><span>Resumo - ES</span><span>Qtd</span></div>
+          <table style="width:100%;border-collapse:collapse;font-size:11px;">
+            <tr style="background:#f1f5f9;font-weight:800;"><td>ES</td><td style="text-align:right;">${regionalReport.resumoEs.es}</td></tr>
+          </table>
+        </div>
+      </div>
+    `;
+
     win.document.write(`<!doctype html>
 <html lang="pt-BR">
 <head>
@@ -642,6 +840,8 @@ export default function RelatorioPage() {
     <h2>Gráfico 1 — Total de WFC por Área (Pendente / Técnico · FO ou Coaxial)</h2>
     ${areaBarsHtml || '<div style="font-size:12px;color:#64748b;">Nenhum registro encontrado para os critérios do Gráfico 1.</div>'}
   </div>
+
+  ${regionalHtml}
 
   <div class="grid-2">
     <div class="box">
@@ -1058,6 +1258,85 @@ export default function RelatorioPage() {
                   </div>
                 )}
               </Card>
+
+              {/* Tabelas Regionais: Interior, Capital, ES + Resumo RJ e ES */}
+              <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+                {[
+                  { title: "Relatório de WFC's Pendentes - Interior", data: regionalReport.interior },
+                  { title: "Relatório de WFC's Pendentes - Capital", data: regionalReport.capital },
+                  { title: "Relatório de WFC's Pendentes - ES", data: regionalReport.es },
+                ].map((tbl) => (
+                  <Card key={tbl.title} className="overflow-hidden bg-[#0F1422] border-white/10">
+                    <div className="bg-gradient-to-r from-red-600 to-red-700 px-4 py-2.5 text-center text-xs font-extrabold uppercase tracking-wide text-white">
+                      {tbl.title}
+                    </div>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-xs border-collapse">
+                        <thead>
+                          <tr className="bg-red-950/60 text-red-100 border-b border-white/10">
+                            <th className="py-2 px-3 text-left font-bold">Área</th>
+                            <th className="py-2 px-2.5 text-center font-bold">Qtd</th>
+                            <th className="py-2 px-2.5 text-center font-bold">Fibra</th>
+                            <th className="py-2 px-2.5 text-center font-bold">Coaxial</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-white/5">
+                          {tbl.data.rows.map((row) => (
+                            <tr key={row.area} className="hover:bg-white/[0.03]">
+                              <td className="py-1.5 px-3 font-medium text-slate-200 whitespace-nowrap">{row.area}</td>
+                              <td className="py-1.5 px-2.5 text-center font-mono font-bold text-white">{row.qtd}</td>
+                              <td className="py-1.5 px-2.5 text-center font-mono text-sky-300">{row.fibra}</td>
+                              <td className="py-1.5 px-2.5 text-center font-mono text-amber-300">{row.coaxial}</td>
+                            </tr>
+                          ))}
+                          <tr className="bg-white/[0.05] border-t border-white/15 font-extrabold">
+                            <td className="py-2 px-3 text-slate-200">Total</td>
+                            <td className="py-2 px-2.5 text-center font-mono text-red-400">{tbl.data.total.qtd}</td>
+                            <td className="py-2 px-2.5 text-center font-mono text-sky-300">{tbl.data.total.fibra}</td>
+                            <td className="py-2 px-2.5 text-center font-mono text-amber-300">{tbl.data.total.coaxial}</td>
+                          </tr>
+                        </tbody>
+                      </table>
+                    </div>
+                  </Card>
+                ))}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <Card className="overflow-hidden bg-[#0F1422] border-white/10">
+                  <div className="bg-gradient-to-r from-red-600 to-red-700 px-4 py-2 flex items-center justify-between text-xs font-extrabold uppercase tracking-wide text-white">
+                    <span>Resumo - RJ</span>
+                    <span>Qtd</span>
+                  </div>
+                  <div className="divide-y divide-white/5 text-xs">
+                    <div className="flex items-center justify-between px-4 py-2 text-slate-200">
+                      <span>Capital</span>
+                      <span className="font-mono font-bold text-white">{regionalReport.resumoRj.capital}</span>
+                    </div>
+                    <div className="flex items-center justify-between px-4 py-2 text-slate-200">
+                      <span>Interior</span>
+                      <span className="font-mono font-bold text-white">{regionalReport.resumoRj.interior}</span>
+                    </div>
+                    <div className="flex items-center justify-between px-4 py-2.5 bg-white/[0.05] font-extrabold text-white">
+                      <span>Total</span>
+                      <span className="font-mono text-red-400 text-sm">{regionalReport.resumoRj.total}</span>
+                    </div>
+                  </div>
+                </Card>
+
+                <Card className="overflow-hidden bg-[#0F1422] border-white/10">
+                  <div className="bg-gradient-to-r from-red-600 to-red-700 px-4 py-2 flex items-center justify-between text-xs font-extrabold uppercase tracking-wide text-white">
+                    <span>Resumo - ES</span>
+                    <span>Qtd</span>
+                  </div>
+                  <div className="divide-y divide-white/5 text-xs">
+                    <div className="flex items-center justify-between px-4 py-2.5 bg-white/[0.05] font-extrabold text-white">
+                      <span>ES</span>
+                      <span className="font-mono text-sky-300 text-sm">{regionalReport.resumoEs.es}</span>
+                    </div>
+                  </div>
+                </Card>
+              </div>
 
               {/* Gráfico 2: Visão dos últimos 15 dias (RJ e ES) */}
               <div className="space-y-2">
