@@ -18,7 +18,6 @@ import {
   MoreHorizontal,
   Pencil,
   Plus,
-  RefreshCw,
   Search,
   SlidersHorizontal,
   Sparkles,
@@ -365,7 +364,6 @@ export default function GrafanaPage() {
   }, [myAreasStorageKey, myAreasActiveKey]);
 
   const [loading, setLoading] = useState(true);
-  const [syncing, setSyncing] = useState(false);
   const [totals, setTotals] = useState<Record<string, RegionalTotals>>({
     ALL: { ral: 0, rec: 0, qualidade: 0 },
     ES: { ral: 0, rec: 0, qualidade: 0 },
@@ -577,19 +575,6 @@ export default function GrafanaPage() {
     document.addEventListener('mousedown', handleOutsideClick);
     return () => document.removeEventListener('mousedown', handleOutsideClick);
   }, []);
-
-  async function handleManualSync() {
-    setSyncing(true);
-    try {
-      await api.post('/api/grafana/sync');
-      await fetchDashboard(true);
-      if (selectedCf) await fetchTickets(selectedCf, selectedQueue);
-    } catch (err) {
-      console.error('Erro ao sincronizar:', err);
-    } finally {
-      setSyncing(false);
-    }
-  }
 
   function openManualUploadModal() {
     setManualUploadError(null);
@@ -1352,25 +1337,6 @@ export default function GrafanaPage() {
             <Upload className="w-3.5 h-3.5" />
             Atualizar Base Manual
           </button>
-
-          <button
-            onClick={handleManualSync}
-            disabled={syncing}
-            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold bg-white/5 hover:bg-white/10 border border-white/10 text-slate-200 transition disabled:opacity-50"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
-            {syncing ? 'Sincronizando...' : 'Atualizar Agora'}
-          </button>
-
-          <a
-            href="/api/grafana/sir-extension.zip"
-            download="sir-collector-extension.zip"
-            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/40 text-emerald-200 transition"
-            title="Baixar extensão Chrome/Edge do Coletor SIR para instalar em qualquer notebook"
-          >
-            <Download className="w-3.5 h-3.5" />
-            Coletor SIR (.zip)
-          </a>
 
           <button
             onClick={() => {
