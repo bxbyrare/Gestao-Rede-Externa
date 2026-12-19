@@ -80,12 +80,13 @@ export function resolveVisualTheme(pref: ThemePref): 'dark' | 'light' {
   return 'dark';
 }
 
-export type FontSizePref = 'P' | 'M' | 'G';
+export type FontSizePref = 'P' | 'M' | 'G' | 'GG';
 
 export function applyDocumentFontSize(size: FontSizePref) {
-  const valid: FontSizePref = size === 'P' || size === 'G' ? size : 'M';
+  const valid: FontSizePref = size === 'P' || size === 'G' || size === 'GG' ? size : 'M';
   document.documentElement.dataset.fontSize = valid;
-  document.documentElement.style.fontSize = valid === 'P' ? '14px' : valid === 'G' ? '18px' : '16px';
+  document.documentElement.style.fontSize =
+    valid === 'P' ? '14px' : valid === 'G' ? '18px' : valid === 'GG' ? '20px' : '16px';
 }
 
 export function applyDocumentTheme(pref: ThemePref) {
@@ -149,7 +150,7 @@ export default function DashboardLayout() {
     if (user?.id) {
       try {
         const savedSize = localStorage.getItem(`claro_font_size_user_${user.id}`) as FontSizePref | null;
-        applyDocumentFontSize(savedSize === 'P' || savedSize === 'G' ? savedSize : 'M');
+        applyDocumentFontSize(savedSize === 'P' || savedSize === 'G' || savedSize === 'GG' ? savedSize : 'M');
       } catch {
         applyDocumentFontSize('M');
       }

@@ -105,6 +105,14 @@ export default function ProfilePage() {
       const candidate = user.theme_preference || storedTheme || 'dark';
       const resolved: ThemePref = candidate === 'light' || candidate === 'claro' ? candidate : 'dark';
       setThemePref(resolved);
+      try {
+        const savedSize = localStorage.getItem(`claro_font_size_user_${user.id}`) as FontSizePref | null;
+        if (savedSize === 'P' || savedSize === 'M' || savedSize === 'G' || savedSize === 'GG') {
+          setFontSizePref(savedSize);
+        }
+      } catch {
+        // ignore storage errors
+      }
     }
   }, [user]);
 
@@ -548,6 +556,7 @@ export default function ProfilePage() {
                 { id: 'P' as FontSizePref, label: 'P · Pequena' },
                 { id: 'M' as FontSizePref, label: 'M · Padrão' },
                 { id: 'G' as FontSizePref, label: 'G · Grande' },
+                { id: 'GG' as FontSizePref, label: 'GG · Extra Grande' },
               ]).map((fs) => (
                 <button
                   key={fs.id}
