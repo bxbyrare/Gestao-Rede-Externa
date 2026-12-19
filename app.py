@@ -3261,6 +3261,11 @@ def init_db():
             cur.execute("ALTER TABLE grafana_cleared_tickets ADD COLUMN IF NOT EXISTS distancia VARCHAR(120) DEFAULT '';")
             cur.execute("ALTER TABLE grafana_cleared_tickets ADD COLUMN IF NOT EXISTS referencia VARCHAR(255) DEFAULT '';")
             cur.execute("ALTER TABLE grafana_cleared_tickets ADD COLUMN IF NOT EXISTS endereco VARCHAR(255) DEFAULT '';")
+            cur.execute("ALTER TABLE grafana_cleared_tickets ADD COLUMN IF NOT EXISTS responsible_user_id INT;")
+            cur.execute("ALTER TABLE grafana_cleared_tickets ADD COLUMN IF NOT EXISTS responsible_tech_id INT;")
+            cur.execute("ALTER TABLE grafana_cleared_tickets ADD COLUMN IF NOT EXISTS infra_acionada BOOLEAN DEFAULT FALSE;")
+            cur.execute("ALTER TABLE grafana_cleared_tickets ADD COLUMN IF NOT EXISTS infra_acionada_at TIMESTAMP;")
+            cur.execute("ALTER TABLE grafana_cleared_tickets ADD COLUMN IF NOT EXISTS infra_wfc_number VARCHAR(80) DEFAULT '';")
         except Exception:
             conn.rollback()
         cur.execute("""
@@ -19307,7 +19312,7 @@ def _apply_grafana_ticket_batch(cur, parsed_tickets, target_types, now_brt):
         cur.execute("SELECT * FROM grafana_tickets WHERE ticket_key = ANY(%s);", (removed_keys,))
         to_archive = cur.fetchall()
         cur.execute("""
-            SELECT ticket_key, id, content, author_name, created_at
+            SELECT ticket_key, id, content, author_user_id, author_name, created_at
             FROM grafana_ticket_notes
             WHERE ticket_key = ANY(%s)
             ORDER BY created_at ASC;
@@ -19317,8 +19322,10 @@ def _apply_grafana_ticket_batch(cur, parsed_tickets, target_types, now_brt):
             notes_by_key.setdefault(n["ticket_key"], []).append({
                 "id": n["id"],
                 "content": n["content"],
+                "author_user_id": n.get("author_user_id"),
                 "author_name": n["author_name"],
                 "created_at": n["created_at"].strftime("%d/%m %H:%M") if n.get("created_at") else "",
+                "created_at_iso": n["created_at"].isoformat() if n.get("created_at") else None,
             })
         if to_archive:
             from psycopg2.extras import execute_values
@@ -19327,7 +19334,9 @@ def _apply_grafana_ticket_batch(cur, parsed_tickets, target_types, now_brt):
                     t["ticket_key"], t["ticket_type"], t["ticket_number"], t["cf"], t["regional"], t["cf_exec_raw"],
                     t["designation"], t["tipo_ral"], t["is_qualidade"], t["cliente"], t["abertura_raw"], t["abertura_dt"],
                     t["status_andamento"], t["responsible_name"],
+                    t.get("responsible_user_id"), t.get("responsible_tech_id"),
                     t.get("distancia") or "", t.get("referencia") or "", t.get("endereco") or "",
+                    bool(t.get("infra_acionada")), t.get("infra_acionada_at"), t.get("infra_wfc_number") or "",
                     json.dumps(notes_by_key.get(t["ticket_key"], []), ensure_ascii=False),
                     t["first_seen_at"], now_brt
                 )
@@ -19337,10 +19346,12 @@ def _apply_grafana_ticket_batch(cur, parsed_tickets, target_types, now_brt):
                 INSERT INTO grafana_cleared_tickets (
                     ticket_key, ticket_type, ticket_number, cf, regional, cf_exec_raw,
                     designation, tipo_ral, is_qualidade, cliente, abertura_raw, abertura_dt,
-                    status_andamento, responsible_name, distancia, referencia, endereco,
+                    status_andamento, responsible_name, responsible_user_id, responsible_tech_id,
+                    distancia, referencia, endereco,
+                    infra_acionada, infra_acionada_at, infra_wfc_number,
                     notes_snapshot, first_seen_at, cleared_at
                 ) VALUES %s;
-            """, archive_rows, template="(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s)", page_size=500)
+            """, archive_rows, template="(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s)", page_size=500)
             cleared_now = len(archive_rows)
         cur.execute("DELETE FROM grafana_ticket_notes WHERE ticket_key = ANY(%s);", (removed_keys,))
         cur.execute("DELETE FROM grafana_tickets WHERE ticket_key = ANY(%s);", (removed_keys,))
@@ -19383,6 +19394,91 @@ def _apply_grafana_ticket_batch(cur, parsed_tickets, target_types, now_brt):
                 last_seen_at = EXCLUDED.last_seen_at,
                 updated_at = EXCLUDED.updated_at;
         """, ticket_rows, page_size=500)
+
+        # Se algum ticket recém-inserido havia sido arquivado (ex.: painel zerou e foi recarregado),
+        # restaura automaticamente status, responsável, DIST/REF/END, Infra Acionada, WFC e notas.
+        if new_keys:
+            new_keys_list = list(new_keys)
+            cur.execute("""
+                SELECT DISTINCT ON (ticket_key)
+                       id, ticket_key, status_andamento, responsible_user_id, responsible_tech_id,
+                       responsible_name, distancia, referencia, endereco,
+                       COALESCE(infra_acionada, FALSE) AS infra_acionada,
+                       infra_acionada_at, COALESCE(infra_wfc_number, '') AS infra_wfc_number,
+                       notes_snapshot
+                FROM grafana_cleared_tickets
+                WHERE ticket_key = ANY(%s)
+                ORDER BY ticket_key, cleared_at DESC, id DESC;
+            """, (new_keys_list,))
+            archived_matches = cur.fetchall() or []
+            if archived_matches:
+                restored_cleared_ids = []
+                restored_notes = []
+                for arch in archived_matches:
+                    tkey = arch["ticket_key"]
+                    restored_cleared_ids.append(arch["id"])
+                    cur.execute("""
+                        UPDATE grafana_tickets
+                        SET status_andamento = %s,
+                            responsible_user_id = %s,
+                            responsible_tech_id = %s,
+                            responsible_name = %s,
+                            distancia = %s,
+                            referencia = %s,
+                            endereco = %s,
+                            infra_acionada = %s,
+                            infra_acionada_at = %s,
+                            infra_wfc_number = %s
+                        WHERE ticket_key = %s;
+                    """, (
+                        arch.get("status_andamento") or "Sem classificação",
+                        arch.get("responsible_user_id"),
+                        arch.get("responsible_tech_id"),
+                        arch.get("responsible_name") or "",
+                        arch.get("distancia") or "",
+                        arch.get("referencia") or "",
+                        arch.get("endereco") or "",
+                        bool(arch.get("infra_acionada")),
+                        arch.get("infra_acionada_at"),
+                        arch.get("infra_wfc_number") or "",
+                        tkey,
+                    ))
+                    snap = arch.get("notes_snapshot")
+                    if isinstance(snap, str):
+                        try:
+                            snap = json.loads(snap)
+                        except Exception:
+                            snap = []
+                    if isinstance(snap, list) and snap:
+                        cur.execute("SELECT 1 FROM grafana_ticket_notes WHERE ticket_key = %s LIMIT 1;", (tkey,))
+                        if not cur.fetchone():
+                            for n_item in snap:
+                                if not isinstance(n_item, dict):
+                                    continue
+                                content = (n_item.get("content") or "").strip()
+                                if not content:
+                                    continue
+                                created_dt = now_brt
+                                if n_item.get("created_at_iso"):
+                                    try:
+                                        created_dt = datetime.datetime.fromisoformat(str(n_item["created_at_iso"]).replace("Z", "")).replace(tzinfo=None)
+                                    except Exception:
+                                        created_dt = now_brt
+                                restored_notes.append((
+                                    tkey,
+                                    content,
+                                    n_item.get("author_user_id"),
+                                    n_item.get("author_name") or "Operador",
+                                    created_dt,
+                                    created_dt,
+                                ))
+                if restored_notes:
+                    execute_values(cur, """
+                        INSERT INTO grafana_ticket_notes (ticket_key, content, author_user_id, author_name, created_at, updated_at)
+                        VALUES %s;
+                    """, restored_notes, page_size=500)
+                if restored_cleared_ids:
+                    cur.execute("DELETE FROM grafana_cleared_tickets WHERE id = ANY(%s);", (restored_cleared_ids,))
 
     cur.execute("""
         SELECT
