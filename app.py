@@ -13154,6 +13154,7 @@ def api_get_schedules():
                 "company": t.get('company') or 'Claro',
                 "area": t.get('area') or '',
                 "team_type": t.get('team_type') or '',
+                "phone": t.get('phone') or '',
                 "schedules": t_sched
             })
 

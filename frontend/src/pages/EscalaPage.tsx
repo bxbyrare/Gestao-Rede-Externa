@@ -42,7 +42,7 @@ const DEFAULT_TEAM_TYPES = [
 
 interface DaySchedule { status: string; work_hours: string; on_call: string }
 interface ScheduleDay { date: string; day_num: number; day_label: string; day_name: string; is_weekend: boolean }
-interface ScheduleTech { id: number; name: string; role: string; company: string; area: string; team_type?: string; schedules: Record<string, DaySchedule> }
+interface ScheduleTech { id: number; name: string; role: string; company: string; area: string; team_type?: string; phone?: string; schedules: Record<string, DaySchedule> }
 interface ScheduleResponse {
   area_required: boolean;
   month: string;
@@ -76,6 +76,14 @@ export default function EscalaPage() {
   const [showWhatsappModal, setShowWhatsappModal] = useState(false);
   const [selectedWhatsappDays, setSelectedWhatsappDays] = useState<string[]>([]);
   const [whatsappCopied, setWhatsappCopied] = useState(false);
+  const [whatsappTitle, setWhatsappTitle] = useState('Plantões Interior');
+  const [whatsappEscalation, setWhatsappEscalation] = useState(() => {
+    try {
+      return localStorage.getItem('escala_whatsapp_escalation') || '';
+    } catch {
+      return '';
+    }
+  });
   const [data, setData] = useState<ScheduleResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [activeStatus, setActiveStatus] = useState('Trabalho');
@@ -333,26 +341,54 @@ export default function EscalaPage() {
   const whatsappPlantaoText = useMemo(() => {
     const chosen = allDays.filter((d) => selectedWhatsappDays.includes(d.date));
     if (chosen.length === 0) return 'Selecione ao menos um dia/fim de semana.';
-    const lines: string[] = [`📋 *Plantão Gestão — ${month}*`];
-    for (const d of chosen) {
-      const tag = holidaySet.has(d.date) ? 'Feriado' : d.day_name;
-      lines.push(`\n📅 *${d.day_label} (${tag})*`);
-      const onDuty = technicians.filter((t) => {
+
+    const dateParts = chosen.map((d) => d.day_label);
+    let dateHeader = dateParts[0];
+    if (dateParts.length === 2) {
+      const [d1, m1] = dateParts[0].split('/');
+      const [d2, m2] = dateParts[1].split('/');
+      dateHeader = m1 === m2 ? `${d1} e ${d2}/${m2}` : `${dateParts[0]} e ${dateParts[1]}`;
+    } else if (dateParts.length > 2) {
+      dateHeader = dateParts.join(', ');
+    }
+
+    const header = `${(whatsappTitle || 'Plantões').trim()} - ${dateHeader}`;
+    const seen = new Set<number>();
+    const entries: string[] = [];
+
+    for (const t of technicians) {
+      const isDuty = chosen.some((d) => {
         const c = cellValue(t, d.date);
         return c.status === 'Plantão' || c.status === 'Feriado' || c.on_call === '1' || (d.is_weekend && c.status === 'Trabalho');
       });
-      if (onDuty.length === 0) {
-        lines.push('  • Sem plantonista marcado');
-      } else {
-        for (const t of onDuty) {
-          const c = cellValue(t, d.date);
-          const extra = [c.status, c.work_hours, c.on_call === '1' ? 'Sobreaviso' : ''].filter(Boolean).join(' · ');
-          lines.push(`  • *${t.name}* (${t.role}${t.area ? ` · ${t.area}` : ''}) — ${extra}`);
-        }
+      if (!isDuty || seen.has(t.id)) continue;
+      seen.add(t.id);
+
+      const areas = (t.area || '')
+        .split(',')
+        .map((a) => a.trim())
+        .filter(Boolean);
+      const areaList = areas.length > 0 ? areas : ['Sem Área'];
+      const phonePart = t.phone ? ` - ${t.phone}` : '';
+      const typePart = t.team_type ? ` - ( ${t.team_type} )` : '';
+
+      for (const ar of areaList) {
+        entries.push(`📌${ar} - ${t.name}${phonePart}${typePart}`);
       }
     }
+
+    const lines: string[] = [header];
+    if (entries.length === 0) {
+      lines.push('\n• Sem plantonista marcado para os dias selecionados');
+    } else {
+      lines.push('', entries.join('\n\n'));
+    }
+
+    if (whatsappEscalation.trim()) {
+      lines.push('', `Escalonamento - ${whatsappEscalation.trim()}`);
+    }
     return lines.join('\n');
-  }, [allDays, selectedWhatsappDays, holidaySet, technicians, pending, month]);
+  }, [allDays, selectedWhatsappDays, technicians, pending, whatsappTitle, whatsappEscalation]);
 
   const teamTypesList = useMemo(() => {
     const set = new Set<string>(DEFAULT_TEAM_TYPES);
@@ -895,6 +931,32 @@ export default function EscalaPage() {
                   </button>
                 );
               })}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div>
+              <label className="block font-semibold mb-1">Título do Plantão:</label>
+              <Input
+                value={whatsappTitle}
+                onChange={(e) => setWhatsappTitle(e.target.value)}
+                placeholder="Ex: Plantões Interior"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold mb-1">Escalonamento (opcional):</label>
+              <Input
+                value={whatsappEscalation}
+                onChange={(e) => {
+                  setWhatsappEscalation(e.target.value);
+                  try {
+                    localStorage.setItem('escala_whatsapp_escalation', e.target.value);
+                  } catch {
+                    // ignore
+                  }
+                }}
+                placeholder="Ex: Alexandre Candido - 21994403616"
+              />
             </div>
           </div>
 
