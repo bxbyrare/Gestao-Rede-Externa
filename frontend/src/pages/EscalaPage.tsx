@@ -40,6 +40,15 @@ const DEFAULT_TEAM_TYPES = [
   'Gestão',
 ];
 
+const PLANTAO_INTERIOR_SLOTS = [
+  { key: 'Lagos', label: 'Lagos', scope: 'Fibra e GPON', match: ['LAGOS', 'LGS'] },
+  { key: 'Norte Fluminense', label: 'Norte Fluminense', scope: 'Fibra , HFC e GPON', match: ['NORTE', 'NOF'] },
+  { key: 'SEF', label: 'SEF', scope: 'HFC , GPON e Fibra', match: ['SEF'] },
+  { key: 'SUF', label: 'SUF', scope: 'HFC , GPON e Fibra', match: ['SUF'] },
+  { key: 'MTP', label: 'MTP', scope: 'GPON e Fibra', match: ['MTP'] },
+  { key: 'Baixada', label: 'Baixada', scope: 'GPON e Fibra', match: ['BAIXADA', 'BXD'] },
+];
+
 interface DaySchedule { status: string; work_hours: string; on_call: string }
 interface ScheduleDay { date: string; day_num: number; day_label: string; day_name: string; is_weekend: boolean }
 interface ScheduleTech { id: number; name: string; role: string; company: string; area: string; team_type?: string; phone?: string; schedules: Record<string, DaySchedule> }
@@ -79,11 +88,12 @@ export default function EscalaPage() {
   const [whatsappTitle, setWhatsappTitle] = useState('Plantões Interior');
   const [whatsappEscalation, setWhatsappEscalation] = useState(() => {
     try {
-      return localStorage.getItem('escala_whatsapp_escalation') || '';
+      return localStorage.getItem('escala_whatsapp_escalation') || 'Alexandre Candido - 21994403616';
     } catch {
-      return '';
+      return 'Alexandre Candido - 21994403616';
     }
   });
+  const [slotManagers, setSlotManagers] = useState<Record<string, string>>({});
   const [data, setData] = useState<ScheduleResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [activeStatus, setActiveStatus] = useState('Trabalho');
@@ -335,6 +345,22 @@ export default function EscalaPage() {
       .map((d) => d.date);
     setSelectedWhatsappDays(defaultDates);
     setWhatsappCopied(false);
+
+    // Auto-fill slotManagers from technicians marked on duty in defaultDates
+    const initialSlots: Record<string, string> = {};
+    for (const slot of PLANTAO_INTERIOR_SLOTS) {
+      const found = technicians.find((t) => {
+        const areaUp = (t.area || '').toUpperCase();
+        const matchesArea = slot.match.some((m) => areaUp.includes(m));
+        if (!matchesArea) return false;
+        return defaultDates.some((dt) => {
+          const c = cellValue(t, dt);
+          return c.status === 'Plantão' || c.status === 'Feriado' || c.on_call === '1';
+        });
+      });
+      if (found) initialSlots[slot.key] = String(found.id);
+    }
+    setSlotManagers((prev) => ({ ...initialSlots, ...prev }));
     setShowWhatsappModal(true);
   }
 
@@ -352,43 +378,37 @@ export default function EscalaPage() {
       dateHeader = dateParts.join(', ');
     }
 
-    const header = `${(whatsappTitle || 'Plantões').trim()} - ${dateHeader}`;
-    const seen = new Set<number>();
+    const header = `${(whatsappTitle || 'Plantões Interior').trim()} - ${dateHeader}`;
     const entries: string[] = [];
 
-    for (const t of technicians) {
-      const isDuty = chosen.some((d) => {
-        const c = cellValue(t, d.date);
-        return c.status === 'Plantão' || c.status === 'Feriado' || c.on_call === '1' || (d.is_weekend && c.status === 'Trabalho');
-      });
-      if (!isDuty || seen.has(t.id)) continue;
-      seen.add(t.id);
-
-      const areas = (t.area || '')
-        .split(',')
-        .map((a) => a.trim())
-        .filter(Boolean);
-      const areaList = areas.length > 0 ? areas : ['Sem Área'];
-      const phonePart = t.phone ? ` - ${t.phone}` : '';
-      const typePart = t.team_type ? ` - ( ${t.team_type} )` : '';
-
-      for (const ar of areaList) {
-        entries.push(`📌${ar} - ${t.name}${phonePart}${typePart}`);
+    for (const slot of PLANTAO_INTERIOR_SLOTS) {
+      const chosenId = slotManagers[slot.key];
+      let mgr = chosenId ? technicians.find((t) => String(t.id) === chosenId) : undefined;
+      if (!mgr) {
+        mgr = technicians.find((t) => {
+          const areaUp = (t.area || '').toUpperCase();
+          const matchesArea = slot.match.some((m) => areaUp.includes(m));
+          if (!matchesArea) return false;
+          return chosen.some((d) => {
+            const c = cellValue(t, d.date);
+            return c.status === 'Plantão' || c.status === 'Feriado' || c.on_call === '1' || (d.is_weekend && c.status === 'Trabalho');
+          });
+        });
+      }
+      if (mgr) {
+        const phonePart = mgr.phone ? ` - ${mgr.phone}` : '';
+        entries.push(`📌${slot.label} - ${mgr.name}${phonePart} - ( ${slot.scope} )`);
+      } else {
+        entries.push(`📌${slot.label} - A definir - ( ${slot.scope} )`);
       }
     }
 
-    const lines: string[] = [header];
-    if (entries.length === 0) {
-      lines.push('\n• Sem plantonista marcado para os dias selecionados');
-    } else {
-      lines.push('', entries.join('\n\n'));
-    }
-
+    const lines: string[] = [header, '', entries.join('\n\n')];
     if (whatsappEscalation.trim()) {
-      lines.push('', `Escalonamento - ${whatsappEscalation.trim()}`);
+      lines.push('', '', `Escalonamento - ${whatsappEscalation.trim()}`);
     }
     return lines.join('\n');
-  }, [allDays, selectedWhatsappDays, technicians, pending, whatsappTitle, whatsappEscalation]);
+  }, [allDays, selectedWhatsappDays, technicians, pending, whatsappTitle, whatsappEscalation, slotManagers]);
 
   const teamTypesList = useMemo(() => {
     const set = new Set<string>(DEFAULT_TEAM_TYPES);
@@ -957,6 +977,30 @@ export default function EscalaPage() {
                 }}
                 placeholder="Ex: Alexandre Candido - 21994403616"
               />
+            </div>
+          </div>
+
+          <div>
+            <div className="font-semibold mb-1.5">Escolher gestor de plantão por área:</div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {PLANTAO_INTERIOR_SLOTS.map((slot) => (
+                <div key={slot.key} className="space-y-1">
+                  <label className="block text-[11px] font-semibold">
+                    📌 {slot.label} <span className="font-normal opacity-75">({slot.scope})</span>
+                  </label>
+                  <Select
+                    value={slotManagers[slot.key] || ''}
+                    onChange={(e) => setSlotManagers((prev) => ({ ...prev, [slot.key]: e.target.value }))}
+                  >
+                    <option value="">Automático (marcado na escala) / A definir</option>
+                    {technicians.map((t) => (
+                      <option key={t.id} value={String(t.id)}>
+                        {t.name}{t.phone ? ` (${t.phone})` : ''}
+                      </option>
+                    ))}
+                  </Select>
+                </div>
+              ))}
             </div>
           </div>
 
