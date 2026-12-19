@@ -1587,14 +1587,34 @@ export default function GrafanaPage() {
                     {card.title}
                   </span>
                 )}
-                {card.isCustom && (
+                <div className="flex items-center gap-2">
                   <button
-                    onClick={toggleMyAreasOff}
-                    className="text-[10px] font-semibold text-slate-400 hover:text-white underline underline-offset-2 transition"
+                    type="button"
+                    onClick={() => {
+                      setClassSummaryScope(
+                        card.isCustom
+                          ? 'visible'
+                          : card.key === 'ALL'
+                          ? 'all'
+                          : (card.key as 'ES' | 'INTERIOR' | 'CAPITAL')
+                      );
+                      setShowClassSummary(true);
+                    }}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/30 text-emerald-400 transition cursor-pointer"
+                    title={`Ver resumo de classificações RAL e REC (${card.title})`}
                   >
-                    Ver Todas
+                    <ClipboardList className="w-3 h-3" />
+                    Resumo
                   </button>
-                )}
+                  {card.isCustom && (
+                    <button
+                      onClick={toggleMyAreasOff}
+                      className="text-[10px] font-semibold text-slate-400 hover:text-white underline underline-offset-2 transition"
+                    >
+                      Ver Todas
+                    </button>
+                  )}
+                </div>
               </div>
               <div className="grid grid-cols-3 gap-2 mt-3">
                 <button
