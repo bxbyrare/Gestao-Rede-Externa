@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Save, Search, Clock, ShieldCheck, CheckCircle2, AlertCircle, Download } from 'lucide-react';
+import { Save, Search, Clock, ShieldCheck, CheckCircle2, AlertCircle, Download, Copy, Check, Calendar, Users } from 'lucide-react';
 import { api } from '../api/client';
 import { Button, Card, Input, PageHeader, Select } from '../components/ui';
 import Modal from '../components/Modal';
@@ -61,11 +61,21 @@ function currentMonthSlug() {
 export default function EscalaPage() {
   const { user } = useAuth();
   const canEdit = hasPermission(user, 'escala.edit');
+  const [viewMode, setViewMode] = useState<'area' | 'gestao'>('area');
   const [month, setMonth] = useState(currentMonthSlug());
   const [area, setArea] = useState('');
   const [company, setCompany] = useState('');
   const [teamType, setTeamType] = useState('');
   const [search, setSearch] = useState('');
+  const [gestaoOnlyWeekendHoliday, setGestaoOnlyWeekendHoliday] = useState(true);
+  const [customHolidays, setCustomHolidays] = useState<string[]>([]);
+  const [showCopyWeekendModal, setShowCopyWeekendModal] = useState(false);
+  const [copySourceWeekend, setCopySourceWeekend] = useState(0);
+  const [copyTargetWeekends, setCopyTargetWeekends] = useState<number[]>([]);
+  const [copyOnlyOnCall, setCopyOnlyOnCall] = useState(true);
+  const [showWhatsappModal, setShowWhatsappModal] = useState(false);
+  const [selectedWhatsappDays, setSelectedWhatsappDays] = useState<string[]>([]);
+  const [whatsappCopied, setWhatsappCopied] = useState(false);
   const [data, setData] = useState<ScheduleResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [activeStatus, setActiveStatus] = useState('Trabalho');
@@ -81,10 +91,30 @@ export default function EscalaPage() {
   const [modalHours, setModalHours] = useState('08 às 17:48hs');
   const [modalOnCall, setModalOnCall] = useState(false);
 
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(`escala_holidays_${month}`);
+      const parsed = raw ? JSON.parse(raw) : [];
+      setCustomHolidays(Array.isArray(parsed) ? parsed : []);
+    } catch {
+      setCustomHolidays([]);
+    }
+  }, [month]);
+
+  function updateCustomHolidays(next: string[]) {
+    setCustomHolidays(next);
+    try {
+      localStorage.setItem(`escala_holidays_${month}`, JSON.stringify(next));
+    } catch {
+      // ignore storage errors
+    }
+  }
+
   function load() {
     setLoading(true);
     api.get<ScheduleResponse>('/api/schedules', {
       month,
+      mode: viewMode === 'gestao' ? 'gestao' : undefined,
       area: area || undefined,
       company: company || undefined,
       team_type: teamType || undefined,
@@ -105,7 +135,7 @@ export default function EscalaPage() {
   useEffect(() => {
     const t = setTimeout(load, search ? 300 : 0);
     return () => clearTimeout(t);
-  }, [month, area, company, teamType, search]);
+  }, [viewMode, month, area, company, teamType, search]);
 
   const pendingCount = Object.keys(pending).length;
 
@@ -183,6 +213,147 @@ export default function EscalaPage() {
   }
 
   const technicians = useMemo(() => data?.technicians || [], [data]);
+  const allDays = useMemo(() => data?.days_in_month || [], [data]);
+
+  const holidaySet = useMemo(() => {
+    const set = new Set<string>(customHolidays);
+    for (const t of technicians) {
+      for (const [dt, rec] of Object.entries(t.schedules || {})) {
+        if (rec?.status === 'Feriado') set.add(dt);
+      }
+    }
+    return set;
+  }, [customHolidays, technicians]);
+
+  const displayedDays = useMemo(() => {
+    if (viewMode !== 'gestao' || !gestaoOnlyWeekendHoliday) return allDays;
+    return allDays.filter((d) => d.is_weekend || holidaySet.has(d.date));
+  }, [viewMode, gestaoOnlyWeekendHoliday, allDays, holidaySet]);
+
+  const weekendGroups = useMemo(() => {
+    const groups: { idx: number; label: string; days: ScheduleDay[] }[] = [];
+    let current: ScheduleDay[] = [];
+    for (const d of allDays) {
+      if (d.is_weekend) {
+        current.push(d);
+        if (d.day_name.toLowerCase().startsWith('dom') || current.length === 2) {
+          groups.push({
+            idx: groups.length,
+            label:
+              current.length === 2
+                ? `FDS ${groups.length + 1} (${current[0].day_label} e ${current[1].day_label})`
+                : `FDS ${groups.length + 1} (${current[0].day_label} · ${current[0].day_name})`,
+            days: current,
+          });
+          current = [];
+        }
+      } else if (current.length > 0) {
+        groups.push({
+          idx: groups.length,
+          label: `FDS ${groups.length + 1} (${current[0].day_label} · ${current[0].day_name})`,
+          days: current,
+        });
+        current = [];
+      }
+    }
+    if (current.length > 0) {
+      groups.push({
+        idx: groups.length,
+        label: `FDS ${groups.length + 1} (${current[0].day_label} · ${current[0].day_name})`,
+        days: current,
+      });
+    }
+    return groups;
+  }, [allDays]);
+
+  const weekdayOptions = useMemo(
+    () => allDays.filter((d) => !d.is_weekend && !holidaySet.has(d.date)),
+    [allDays, holidaySet]
+  );
+
+  function openCopyWeekendModal() {
+    setCopySourceWeekend(0);
+    setCopyTargetWeekends(weekendGroups.length > 1 ? [1] : []);
+    setShowCopyWeekendModal(true);
+  }
+
+  function applyCopyWeekend() {
+    const src = weekendGroups[copySourceWeekend];
+    if (!src || copyTargetWeekends.length === 0) return;
+    let count = 0;
+    const nextUpdates: Record<string, { tech_id: number; date: string; status: string; work_hours: string; on_call: string }> = {};
+
+    for (const targetIdx of copyTargetWeekends) {
+      if (targetIdx === copySourceWeekend) continue;
+      const tgt = weekendGroups[targetIdx];
+      if (!tgt) continue;
+      for (const t of technicians) {
+        for (let i = 0; i < tgt.days.length; i++) {
+          const srcDay = src.days[Math.min(i, src.days.length - 1)];
+          const tgtDay = tgt.days[i];
+          const srcCell = cellValue(t, srcDay.date);
+          const isOnCallOrPlantao = srcCell.status === 'Plantão' || srcCell.on_call === '1';
+          if (copyOnlyOnCall && !isOnCallOrPlantao) continue;
+          nextUpdates[`${t.id}:${tgtDay.date}`] = {
+            tech_id: t.id,
+            date: tgtDay.date,
+            status: srcCell.status,
+            work_hours: srcCell.work_hours,
+            on_call: srcCell.on_call,
+          };
+          count++;
+        }
+      }
+    }
+
+    if (count === 0) {
+      setStatusMsg({ type: 'info', text: 'Nenhum registro de plantão/sobreaviso encontrado no fim de semana de origem para copiar.' });
+      setShowCopyWeekendModal(false);
+      return;
+    }
+
+    setPending((prev) => ({ ...prev, ...nextUpdates }));
+    setShowCopyWeekendModal(false);
+    setStatusMsg({
+      type: 'info',
+      text: `${count} marcação(ões) copiada(s) para os finais de semana selecionados. Clique em "Salvar alterações" para gravar.`,
+    });
+  }
+
+  function openWhatsappModal() {
+    const defaultDates = allDays
+      .filter((d) => d.is_weekend || holidaySet.has(d.date))
+      .slice(0, 2)
+      .map((d) => d.date);
+    setSelectedWhatsappDays(defaultDates);
+    setWhatsappCopied(false);
+    setShowWhatsappModal(true);
+  }
+
+  const whatsappPlantaoText = useMemo(() => {
+    const chosen = allDays.filter((d) => selectedWhatsappDays.includes(d.date));
+    if (chosen.length === 0) return 'Selecione ao menos um dia/fim de semana.';
+    const lines: string[] = [`📋 *Plantão Gestão — ${month}*`];
+    for (const d of chosen) {
+      const tag = holidaySet.has(d.date) ? 'Feriado' : d.day_name;
+      lines.push(`\n📅 *${d.day_label} (${tag})*`);
+      const onDuty = technicians.filter((t) => {
+        const c = cellValue(t, d.date);
+        return c.status === 'Plantão' || c.status === 'Feriado' || c.on_call === '1' || (d.is_weekend && c.status === 'Trabalho');
+      });
+      if (onDuty.length === 0) {
+        lines.push('  • Sem plantonista marcado');
+      } else {
+        for (const t of onDuty) {
+          const c = cellValue(t, d.date);
+          const extra = [c.status, c.work_hours, c.on_call === '1' ? 'Sobreaviso' : ''].filter(Boolean).join(' · ');
+          lines.push(`  • *${t.name}* (${t.role}${t.area ? ` · ${t.area}` : ''}) — ${extra}`);
+        }
+      }
+    }
+    return lines.join('\n');
+  }, [allDays, selectedWhatsappDays, holidaySet, technicians, pending, month]);
+
   const teamTypesList = useMemo(() => {
     const set = new Set<string>(DEFAULT_TEAM_TYPES);
     (data?.team_types_list || []).forEach((tt) => {
@@ -208,6 +379,44 @@ export default function EscalaPage() {
         subtitle="Escala de trabalho mensal por área e horários de turno"
         actions={
           <div className="flex items-center gap-2 flex-wrap">
+            <div className="inline-flex rounded-xl p-1 bg-white/[0.04] border border-white/10">
+              <button
+                type="button"
+                onClick={() => setViewMode('area')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                  viewMode === 'area'
+                    ? 'bg-[var(--color-primary)] text-white shadow'
+                    : 'text-[var(--color-text-muted)] hover:text-[var(--color-text)]'
+                }`}
+              >
+                Escala por Área
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setViewMode('gestao');
+                  setActiveStatus('Plantão');
+                }}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                  viewMode === 'gestao'
+                    ? 'bg-[var(--color-primary)] text-white shadow'
+                    : 'text-[var(--color-text-muted)] hover:text-[var(--color-text)]'
+                }`}
+              >
+                <Users className="w-3.5 h-3.5" />
+                Gestão (FDS e Feriados)
+              </button>
+            </div>
+            {viewMode === 'gestao' && (
+              <>
+                <Button variant="outline" onClick={openCopyWeekendModal} disabled={weekendGroups.length < 2}>
+                  <Calendar className="w-4 h-4" /> Replicar Plantão (FDS)
+                </Button>
+                <Button variant="outline" onClick={openWhatsappModal}>
+                  <Copy className="w-4 h-4" /> Copiar Plantão (WhatsApp)
+                </Button>
+              </>
+            )}
             <Button variant="outline" onClick={handleExportCsv}>
               <Download className="w-4 h-4" /> Exportar Escala (.CSV)
             </Button>
@@ -228,7 +437,7 @@ export default function EscalaPage() {
           className="h-11 px-4 rounded-full bg-white/[0.03] border border-white/10 text-sm font-medium focus:border-[var(--color-primary)] focus:outline-none"
         />
         <Select value={area} onChange={(e) => setArea(e.target.value)} className="max-w-[220px]">
-          <option value="">Selecione uma área...</option>
+          <option value="">{viewMode === 'gestao' ? 'Todas as áreas' : 'Selecione uma área...'}</option>
           {(data?.areas_list || []).map((a) => <option key={a} value={a}>{a}</option>)}
         </Select>
         <Select value={company} onChange={(e) => setCompany(e.target.value)} className="max-w-[180px]">
@@ -246,9 +455,71 @@ export default function EscalaPage() {
         </Select>
         <div className="relative flex-1 min-w-[200px]">
           <Search className="absolute left-4 top-1/2 -translate-y-1/2 w-4 h-4 text-[var(--color-text-faint)]" />
-          <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Buscar por nome, cargo, telefone..." className="pl-11 rounded-full" />
+          <Input
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder={viewMode === 'gestao' ? 'Buscar pessoa por nome, cargo, área, telefone...' : 'Buscar por nome, cargo, telefone...'}
+            className="pl-11 rounded-full"
+          />
         </div>
       </div>
+
+      {viewMode === 'gestao' && (
+        <Card className="p-3.5 mb-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs font-bold text-[var(--color-text-faint)] uppercase tracking-wider">
+              Feriados do Mês:
+            </span>
+            {Array.from(holidaySet).sort().map((dt) => {
+              const dayInfo = allDays.find((d) => d.date === dt);
+              const isCustom = customHolidays.includes(dt);
+              return (
+                <span
+                  key={dt}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-emerald-500/15 border border-emerald-500/35 text-emerald-500"
+                >
+                  {dayInfo ? `${dayInfo.day_label} (${dayInfo.day_name})` : dt}
+                  {isCustom && (
+                    <button
+                      type="button"
+                      onClick={() => updateCustomHolidays(customHolidays.filter((h) => h !== dt))}
+                      className="hover:opacity-70 font-bold cursor-pointer"
+                      title="Remover feriado"
+                    >
+                      ×
+                    </button>
+                  )}
+                </span>
+              );
+            })}
+            <select
+              value=""
+              onChange={(e) => {
+                if (e.target.value && !customHolidays.includes(e.target.value)) {
+                  updateCustomHolidays([...customHolidays, e.target.value]);
+                }
+              }}
+              className="h-8 px-2.5 rounded-lg bg-[var(--surface-raised)] border border-[var(--color-border)] text-xs text-[var(--ink)] focus:outline-none"
+            >
+              <option value="">+ Marcar dia como feriado...</option>
+              {weekdayOptions.map((d) => (
+                <option key={d.date} value={d.date}>
+                  {d.day_label} ({d.day_name})
+                </option>
+              ))}
+            </select>
+          </div>
+          <label className="flex items-center gap-2 text-xs font-semibold text-[var(--color-text-muted)] cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={gestaoOnlyWeekendHoliday}
+              onChange={(e) => setGestaoOnlyWeekendHoliday(e.target.checked)}
+              className="rounded"
+            />
+            Mostrar somente finais de semana e feriados
+          </label>
+        </Card>
+      )}
 
       {statusMsg && (
         <div
@@ -266,7 +537,7 @@ export default function EscalaPage() {
         </div>
       )}
 
-      {!area ? (
+      {viewMode === 'area' && !area ? (
         <Card className="p-10 text-center text-sm text-[var(--color-text-muted)]">
           Selecione uma área no filtro acima para visualizar e gerenciar a escala.
         </Card>
@@ -348,17 +619,26 @@ export default function EscalaPage() {
                     <th className="sticky left-0 z-20 bg-[#121622] px-4 py-3 text-left text-[10px] uppercase tracking-wider text-[var(--color-text-faint)] min-w-[210px] border-b border-white/10">
                       Colaborador
                     </th>
-                    {(data?.days_in_month || []).map((d) => (
-                      <th
-                        key={d.date}
-                        className={`px-1.5 py-3 text-center text-[10px] font-bold min-w-[42px] border-b border-white/10 ${
-                          d.is_weekend ? 'text-rose-400 bg-rose-500/5' : 'text-slate-300'
-                        }`}
-                      >
-                        <div className="text-xs">{d.day_num}</div>
-                        <div className="font-normal text-[9px] opacity-70 uppercase">{d.day_name}</div>
-                      </th>
-                    ))}
+                    {displayedDays.map((d) => {
+                      const isHoliday = holidaySet.has(d.date);
+                      return (
+                        <th
+                          key={d.date}
+                          className={`px-1.5 py-3 text-center text-[10px] font-bold min-w-[46px] border-b border-white/10 ${
+                            isHoliday
+                              ? 'text-emerald-400 bg-emerald-500/10'
+                              : d.is_weekend
+                              ? 'text-rose-400 bg-rose-500/5'
+                              : 'text-slate-300'
+                          }`}
+                        >
+                          <div className="text-xs">{d.day_num}</div>
+                          <div className="font-normal text-[9px] opacity-70 uppercase">
+                            {isHoliday ? 'FER' : d.day_name}
+                          </div>
+                        </th>
+                      );
+                    })}
                   </tr>
                 </thead>
                 <tbody>
@@ -366,12 +646,13 @@ export default function EscalaPage() {
                     <tr key={t.id} className="border-t border-white/5 hover:bg-white/[0.01]">
                       <td className="sticky left-0 z-10 bg-[#0E121C] px-4 py-2 whitespace-nowrap border-r border-white/5 shadow-md">
                         <div className="font-bold text-xs text-white truncate max-w-[190px]">{t.name}</div>
-                        <div className="text-[10px] text-slate-400 truncate">
+                        <div className="text-[10px] text-slate-400 truncate max-w-[220px]">
                           {t.role} · <strong className="text-slate-300">{t.company}</strong>
                           {t.team_type ? ` · ${t.team_type}` : ''}
+                          {viewMode === 'gestao' && t.area ? ` · ${t.area}` : ''}
                         </div>
                       </td>
-                      {(data?.days_in_month || []).map((d) => {
+                      {displayedDays.map((d) => {
                         const cell = cellValue(t, d.date);
                         const isDirty = Boolean(pending[`${t.id}:${d.date}`]);
                         const isOnCall = cell.on_call === '1';
@@ -469,6 +750,159 @@ export default function EscalaPage() {
           </div>
         </Modal>
       )}
+
+      {/* Modal: Replicar Plantão entre Finais de Semana */}
+      <Modal
+        open={showCopyWeekendModal}
+        onClose={() => setShowCopyWeekendModal(false)}
+        title="Replicar Plantão entre Finais de Semana"
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setShowCopyWeekendModal(false)}>
+              Cancelar
+            </Button>
+            <Button onClick={applyCopyWeekend} disabled={copyTargetWeekends.length === 0}>
+              Aplicar nos Finais de Semana
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-4 text-xs">
+          <div>
+            <label className="block font-semibold mb-1.5">Fim de semana de origem (copiar de):</label>
+            <Select
+              value={String(copySourceWeekend)}
+              onChange={(e) => setCopySourceWeekend(Number(e.target.value))}
+            >
+              {weekendGroups.map((g) => (
+                <option key={g.idx} value={g.idx}>
+                  {g.label}
+                </option>
+              ))}
+            </Select>
+          </div>
+
+          <div>
+            <label className="block font-semibold mb-1.5">Finais de semana de destino (copiar para):</label>
+            <div className="space-y-1.5">
+              {weekendGroups.map((g) => {
+                if (g.idx === copySourceWeekend) return null;
+                const checked = copyTargetWeekends.includes(g.idx);
+                return (
+                  <label
+                    key={g.idx}
+                    className="flex items-center gap-2 p-2 rounded-lg border border-[var(--color-border)] bg-[var(--surface-raised)] cursor-pointer"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={(e) => {
+                        setCopyTargetWeekends((prev) =>
+                          e.target.checked ? [...prev, g.idx] : prev.filter((x) => x !== g.idx)
+                        );
+                      }}
+                    />
+                    <span className="font-medium">{g.label}</span>
+                  </label>
+                );
+              })}
+            </div>
+          </div>
+
+          <label className="flex items-center gap-2 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={copyOnlyOnCall}
+              onChange={(e) => setCopyOnlyOnCall(e.target.checked)}
+            />
+            <span>Copiar somente quem está marcado em Plantão / Sobreaviso</span>
+          </label>
+        </div>
+      </Modal>
+
+      {/* Modal: Copiar Plantão (WhatsApp) para Finais de Semana / Feriados Específicos */}
+      <Modal
+        open={showWhatsappModal}
+        onClose={() => setShowWhatsappModal(false)}
+        title="Copiar Plantão — Finais de Semana e Feriados"
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setShowWhatsappModal(false)}>
+              Fechar
+            </Button>
+            <Button
+              onClick={() => {
+                navigator.clipboard?.writeText(whatsappPlantaoText);
+                setWhatsappCopied(true);
+                setTimeout(() => setWhatsappCopied(false), 2500);
+              }}
+              disabled={selectedWhatsappDays.length === 0}
+              className="bg-emerald-600 hover:bg-emerald-500 text-white"
+            >
+              {whatsappCopied ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
+              {whatsappCopied ? 'Copiado!' : 'Copiar Texto'}
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-4 text-xs">
+          <div>
+            <div className="font-semibold mb-1.5">Selecione os finais de semana ou feriados específicos:</div>
+            <div className="flex flex-wrap gap-1.5 mb-2">
+              {weekendGroups.map((g) => {
+                const gDates = g.days.map((d) => d.date);
+                const allSelected = gDates.every((dt) => selectedWhatsappDays.includes(dt));
+                return (
+                  <button
+                    key={g.idx}
+                    type="button"
+                    onClick={() => {
+                      setSelectedWhatsappDays((prev) =>
+                        allSelected
+                          ? prev.filter((dt) => !gDates.includes(dt))
+                          : Array.from(new Set([...prev, ...gDates]))
+                      );
+                    }}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition cursor-pointer ${
+                      allSelected
+                        ? 'bg-emerald-600 border-emerald-600 text-white'
+                        : 'bg-[var(--surface-raised)] border-[var(--color-border)] text-[var(--ink)]'
+                    }`}
+                  >
+                    {g.label}
+                  </button>
+                );
+              })}
+              {Array.from(holidaySet).sort().map((dt) => {
+                const d = allDays.find((x) => x.date === dt);
+                const checked = selectedWhatsappDays.includes(dt);
+                return (
+                  <button
+                    key={dt}
+                    type="button"
+                    onClick={() =>
+                      setSelectedWhatsappDays((prev) =>
+                        checked ? prev.filter((x) => x !== dt) : [...prev, dt]
+                      )
+                    }
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition cursor-pointer ${
+                      checked
+                        ? 'bg-emerald-600 border-emerald-600 text-white'
+                        : 'bg-[var(--surface-raised)] border-[var(--color-border)] text-[var(--ink)]'
+                    }`}
+                  >
+                    Feriado {d ? d.day_label : dt}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <pre className="p-3 rounded-xl bg-[var(--surface-raised)] border border-[var(--color-border)] text-[11px] font-mono whitespace-pre-wrap max-h-64 overflow-y-auto text-[var(--ink)]">
+            {whatsappPlantaoText}
+          </pre>
+        </div>
+      </Modal>
     </div>
   );
 }

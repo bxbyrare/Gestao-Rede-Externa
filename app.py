@@ -13020,6 +13020,7 @@ def api_get_schedules():
     company = request.args.get('company', '').strip()
     team_type = request.args.get('team_type', '').strip()
     search = request.args.get('search', '').strip()
+    mode = request.args.get('mode', '').strip().lower()
 
     # Parse month (YYYY-MM)
     if not month_str or len(month_str) != 7 or '-' not in month_str:
@@ -13054,8 +13055,8 @@ def api_get_schedules():
         cur.execute("SELECT DISTINCT TRIM(team_type) AS tt FROM technicians WHERE team_type IS NOT NULL AND TRIM(team_type) != '' ORDER BY tt ASC;")
         team_types_list = [r['tt'] for r in cur.fetchall() if r.get('tt')]
 
-        # If no area selected, return area_required=True
-        if not area:
+        # If no area selected (and not in gestao mode), return area_required=True
+        if not area and mode != 'gestao':
             return jsonify({
                 "area_required": True,
                 "month": month_str,
@@ -13066,8 +13067,12 @@ def api_get_schedules():
             })
 
         # Fetch technicians matching area (exact or in comma-separated list)
-        tech_query = "SELECT * FROM technicians WHERE (UPPER(area) = UPPER(%s) OR UPPER(area) LIKE %s)"
-        params = [area, f"%{area.upper()}%"]
+        if area:
+            tech_query = "SELECT * FROM technicians WHERE (UPPER(area) = UPPER(%s) OR UPPER(area) LIKE %s)"
+            params = [area, f"%{area.upper()}%"]
+        else:
+            tech_query = "SELECT * FROM technicians WHERE 1=1"
+            params = []
 
         if company and company.lower() != 'todas':
             tech_query += " AND UPPER(company) = UPPER(%s)"
@@ -13078,9 +13083,9 @@ def api_get_schedules():
             params.append(team_type)
 
         if search:
-            tech_query += " AND (UPPER(name) LIKE %s OR UPPER(role) LIKE %s OR UPPER(phone) LIKE %s)"
+            tech_query += " AND (UPPER(name) LIKE %s OR UPPER(role) LIKE %s OR UPPER(phone) LIKE %s OR UPPER(COALESCE(area, '')) LIKE %s)"
             s_pattern = f"%{search.upper()}%"
-            params.extend([s_pattern, s_pattern, s_pattern])
+            params.extend([s_pattern, s_pattern, s_pattern, s_pattern])
 
         # Order Coordenadores first, then Técnicos
         tech_query += """ ORDER BY 
@@ -13242,6 +13247,7 @@ def api_export_schedules():
     company = request.args.get('company', '').strip()
     team_type = request.args.get('team_type', '').strip()
     search = request.args.get('search', '').strip()
+    mode = request.args.get('mode', '').strip().lower()
 
     if not month_str or len(month_str) != 7 or '-' not in month_str:
         now = datetime.datetime.now()
