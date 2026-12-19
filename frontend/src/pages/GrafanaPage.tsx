@@ -121,6 +121,9 @@ interface GrafanaTicket {
   distancia?: string;
   referencia?: string;
   endereco?: string;
+  infra_acionada?: boolean;
+  infra_acionada_at?: string | null;
+  infra_wfc_number?: string;
   is_new: boolean;
   notes: TicketNote[];
   sla_hours: number;
@@ -455,6 +458,11 @@ export default function GrafanaPage() {
   const [showManualUpload, setShowManualUpload] = useState(false);
   const [showClassSummary, setShowClassSummary] = useState(false);
   const [classSummaryScope, setClassSummaryScope] = useState<'visible' | 'all' | 'INTERIOR' | 'CAPITAL' | 'ES'>('visible');
+  const [editingInfraClockId, setEditingInfraClockId] = useState<number | null>(null);
+  const [infraClockValue, setInfraClockValue] = useState('');
+  const [wfcDrafts, setWfcDrafts] = useState<Record<number, string>>({});
+  const [savingInfraId, setSavingInfraId] = useState<number | null>(null);
+  const [infraNowTick, setInfraNowTick] = useState(() => Date.now());
   const [manualRalFile, setManualRalFile] = useState<File | null>(null);
   const [manualRecFile, setManualRecFile] = useState<File | null>(null);
   const [manualUploading, setManualUploading] = useState(false);
@@ -958,6 +966,55 @@ export default function GrafanaPage() {
     }
   }
 
+  useEffect(() => {
+    const iv = setInterval(() => setInfraNowTick(Date.now()), 30000);
+    return () => clearInterval(iv);
+  }, []);
+
+  function formatInfraClock(iso?: string | null): { hm: string; elapsed: string } {
+    if (!iso) return { hm: '--:--', elapsed: '' };
+    const dt = new Date(iso);
+    if (Number.isNaN(dt.getTime())) return { hm: '--:--', elapsed: '' };
+    const hh = String(dt.getHours()).padStart(2, '0');
+    const mm = String(dt.getMinutes()).padStart(2, '0');
+    const diffMin = Math.max(0, Math.floor((infraNowTick - dt.getTime()) / 60000));
+    const eh = Math.floor(diffMin / 60);
+    const em = diffMin % 60;
+    const elapsed = eh > 0 ? `${eh}h${String(em).padStart(2, '0')}m` : `${em}m`;
+    return { hm: `${hh}:${mm}`, elapsed };
+  }
+
+  async function handleUpdateInfra(
+    ticketId: number,
+    payload: { infra_acionada?: boolean; infra_acionada_at?: string | null; infra_wfc_number?: string }
+  ) {
+    setSavingInfraId(ticketId);
+    try {
+      const res = await api.put<{
+        success: boolean;
+        infra_acionada: boolean;
+        infra_acionada_at: string | null;
+        infra_wfc_number: string;
+      }>(`/api/grafana/tickets/${ticketId}/infra`, payload);
+      setTickets((prev) =>
+        prev.map((item) =>
+          item.id === ticketId
+            ? {
+                ...item,
+                infra_acionada: res.infra_acionada,
+                infra_acionada_at: res.infra_acionada_at,
+                infra_wfc_number: res.infra_wfc_number,
+              }
+            : item
+        )
+      );
+    } catch (err) {
+      console.error('Erro ao atualizar Infra Acionada / WFC:', err);
+    } finally {
+      setSavingInfraId(null);
+    }
+  }
+
   function formatSingleWhatsapp(t: GrafanaTicket): string {
     const lines =
       t.ticket_type === 'REC'
@@ -978,6 +1035,13 @@ export default function GrafanaPage() {
 
     if (t.status_andamento && t.status_andamento !== 'Sem classificação') {
       lines.push(`📌 Status: ${t.status_andamento}`);
+    }
+    if (t.infra_acionada) {
+      const ic = formatInfraClock(t.infra_acionada_at);
+      lines.push(`🚧 Infra Acionada${ic.hm !== '--:--' ? ` (${ic.hm}${ic.elapsed ? ` · ${ic.elapsed}` : ''})` : ''}`);
+    }
+    if (t.infra_wfc_number) {
+      lines.push(`🔢 WFC: ${t.infra_wfc_number}`);
     }
     if (t.responsible_name) {
       lines.push(`👷 Acionado / Responsável: ${t.responsible_name}`);
@@ -2658,6 +2722,127 @@ export default function GrafanaPage() {
                             </div>
                           )}
                         </div>
+
+                          {/* Carimbo Infra Acionada + Relógio Configurável + Número WFC */}
+                          <div
+                            className="pt-2 border-t border-white/10 space-y-1.5"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <button
+                                type="button"
+                                disabled={savingInfraId === t.id}
+                                onClick={() =>
+                                  handleUpdateInfra(t.id, { infra_acionada: !t.infra_acionada })
+                                }
+                                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[10px] font-black uppercase tracking-wider transition cursor-pointer ${
+                                  t.infra_acionada
+                                    ? 'bg-amber-500/20 border-2 border-amber-500 text-amber-400 shadow-sm'
+                                    : 'bg-white/[0.02] border border-dashed border-white/20 text-slate-400 hover:border-amber-500/60 hover:text-amber-300'
+                                }`}
+                                title={
+                                  t.infra_acionada
+                                    ? 'Carimbo ativo — clique para desmarcar Infra Acionada'
+                                    : 'Clique para carimbar Infra Acionada'
+                                }
+                              >
+                                {t.infra_acionada && <Check className="w-3 h-3" />}
+                                Infra Acionada
+                              </button>
+
+                              {t.infra_acionada && (
+                                editingInfraClockId === t.id ? (
+                                  <div className="inline-flex items-center gap-1">
+                                    <input
+                                      type="time"
+                                      value={infraClockValue}
+                                      onChange={(e) => setInfraClockValue(e.target.value)}
+                                      className="h-7 px-1.5 rounded-md bg-[var(--surface-raised)] border border-[var(--color-border-strong)] text-[11px] font-mono text-[var(--ink)] focus:outline-none"
+                                    />
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        if (infraClockValue) {
+                                          handleUpdateInfra(t.id, { infra_acionada_at: infraClockValue });
+                                        }
+                                        setEditingInfraClockId(null);
+                                      }}
+                                      className="h-7 px-2 rounded-md bg-emerald-600 text-white text-[10px] font-bold cursor-pointer"
+                                      title="Salvar horário"
+                                    >
+                                      <Check className="w-3 h-3" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setEditingInfraClockId(null)}
+                                      className="h-7 px-1.5 rounded-md bg-white/10 text-slate-300 text-[10px] cursor-pointer"
+                                      title="Cancelar"
+                                    >
+                                      <X className="w-3 h-3" />
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const { hm } = formatInfraClock(t.infra_acionada_at);
+                                      setInfraClockValue(hm !== '--:--' ? hm : '');
+                                      setEditingInfraClockId(t.id);
+                                    }}
+                                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-amber-500/10 border border-amber-500/30 text-[10px] font-mono font-bold text-amber-300 hover:bg-amber-500/20 transition cursor-pointer"
+                                    title="Clique para configurar o horário do acionamento da Infra"
+                                  >
+                                    <Clock className="w-3 h-3" />
+                                    {(() => {
+                                      const ic = formatInfraClock(t.infra_acionada_at);
+                                      return `${ic.hm}${ic.elapsed ? ` · ${ic.elapsed}` : ''}`;
+                                    })()}
+                                    <Pencil className="w-2.5 h-2.5 opacity-70 ml-0.5" />
+                                  </button>
+                                )
+                              )}
+                            </div>
+
+                            <div className="flex items-center gap-1.5">
+                              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 shrink-0">
+                                WFC:
+                              </span>
+                              <input
+                                type="text"
+                                value={wfcDrafts[t.id] ?? t.infra_wfc_number ?? ''}
+                                onChange={(e) =>
+                                  setWfcDrafts((prev) => ({ ...prev, [t.id]: e.target.value }))
+                                }
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    e.currentTarget.blur();
+                                  }
+                                }}
+                                onBlur={() => {
+                                  const draft = (wfcDrafts[t.id] ?? t.infra_wfc_number ?? '').trim();
+                                  if (draft !== (t.infra_wfc_number || '').trim()) {
+                                    handleUpdateInfra(t.id, { infra_wfc_number: draft });
+                                  }
+                                }}
+                                placeholder="Número WFC..."
+                                className="flex-1 h-7 px-2 rounded-lg bg-[var(--surface-raised)] border border-[var(--color-border)] text-[11px] font-mono text-[var(--ink)] placeholder:text-[var(--ink-muted)] focus:outline-none focus:border-amber-500"
+                              />
+                              {(wfcDrafts[t.id] ?? t.infra_wfc_number ?? '').trim() !== (t.infra_wfc_number || '').trim() && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleUpdateInfra(t.id, {
+                                      infra_wfc_number: (wfcDrafts[t.id] ?? '').trim(),
+                                    })
+                                  }
+                                  className="h-7 px-2 rounded-lg bg-emerald-600 text-white text-[10px] font-bold cursor-pointer"
+                                  title="Salvar número WFC"
+                                >
+                                  <Check className="w-3 h-3" />
+                                </button>
+                              )}
+                            </div>
+                          </div>
 
                         {/* Bottom Action Row: [+ Nota] & [Detalhar] on left, [...] (Classificar Ticket) and [Copiar] on right */}
                         <div

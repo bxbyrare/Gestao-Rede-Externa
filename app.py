@@ -3227,6 +3227,9 @@ def init_db():
             cur.execute("ALTER TABLE grafana_tickets ADD COLUMN IF NOT EXISTS distancia VARCHAR(120) DEFAULT '';")
             cur.execute("ALTER TABLE grafana_tickets ADD COLUMN IF NOT EXISTS referencia VARCHAR(255) DEFAULT '';")
             cur.execute("ALTER TABLE grafana_tickets ADD COLUMN IF NOT EXISTS endereco VARCHAR(255) DEFAULT '';")
+            cur.execute("ALTER TABLE grafana_tickets ADD COLUMN IF NOT EXISTS infra_acionada BOOLEAN DEFAULT FALSE;")
+            cur.execute("ALTER TABLE grafana_tickets ADD COLUMN IF NOT EXISTS infra_acionada_at TIMESTAMP;")
+            cur.execute("ALTER TABLE grafana_tickets ADD COLUMN IF NOT EXISTS infra_wfc_number VARCHAR(80) DEFAULT '';")
         except Exception:
             conn.rollback()
         cur.execute("""
@@ -20021,8 +20024,8 @@ def api_grafana_tickets():
             params.append(status_filter)
         if search:
             like = f"%{search}%"
-            where_clauses.append("(LOWER(ticket_number) LIKE %s OR LOWER(designation) LIKE %s OR LOWER(cliente) LIKE %s OR LOWER(tipo_ral) LIKE %s OR LOWER(COALESCE(responsible_name, '')) LIKE %s OR LOWER(COALESCE(distancia, '')) LIKE %s OR LOWER(COALESCE(referencia, '')) LIKE %s OR LOWER(COALESCE(endereco, '')) LIKE %s)")
-            params.extend([like, like, like, like, like, like, like, like])
+            where_clauses.append("(LOWER(ticket_number) LIKE %s OR LOWER(designation) LIKE %s OR LOWER(cliente) LIKE %s OR LOWER(tipo_ral) LIKE %s OR LOWER(COALESCE(responsible_name, '')) LIKE %s OR LOWER(COALESCE(distancia, '')) LIKE %s OR LOWER(COALESCE(referencia, '')) LIKE %s OR LOWER(COALESCE(endereco, '')) LIKE %s OR LOWER(COALESCE(infra_wfc_number, '')) LIKE %s)")
+            params.extend([like, like, like, like, like, like, like, like, like])
 
         where_sql = ("WHERE " + " AND ".join(where_clauses)) if where_clauses else ""
 
@@ -20035,6 +20038,9 @@ def api_grafana_tickets():
                    status_andamento, responsible_user_id, responsible_name,
                    COALESCE(distancia, '') AS distancia, COALESCE(referencia, '') AS referencia,
                    COALESCE(endereco, '') AS endereco,
+                   COALESCE(infra_acionada, FALSE) AS infra_acionada,
+                   infra_acionada_at,
+                   COALESCE(infra_wfc_number, '') AS infra_wfc_number,
                    is_new, first_seen_at
             FROM grafana_tickets
             {where_sql}
@@ -20093,6 +20099,9 @@ def api_grafana_tickets():
                 "distancia": r.get("distancia") or "",
                 "referencia": r.get("referencia") or "",
                 "endereco": r.get("endereco") or "",
+                "infra_acionada": bool(r.get("infra_acionada")),
+                "infra_acionada_at": r["infra_acionada_at"].isoformat() if r.get("infra_acionada_at") else None,
+                "infra_wfc_number": r.get("infra_wfc_number") or "",
                 "is_new": bool(r.get("is_new")),
                 "notes": notes_by_key.get(r["ticket_key"], []),
                 **sla,
@@ -20348,6 +20357,77 @@ def api_grafana_update_responsible(ticket_id):
     except Exception as e:
         print("[GRAFANA RESPONSIBLE ERROR]", e)
         return jsonify({"error": "Falha ao definir responsável."}), 500
+
+@app.route('/api/grafana/tickets/<int:ticket_id>/infra', methods=['PUT'])
+@login_required
+def api_grafana_update_infra(ticket_id):
+    data = request.get_json(silent=True) or {}
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        cur.execute("""
+            SELECT id, ticket_number, COALESCE(infra_acionada, FALSE) AS infra_acionada,
+                   infra_acionada_at, COALESCE(infra_wfc_number, '') AS infra_wfc_number
+            FROM grafana_tickets
+            WHERE id = %s;
+        """, (ticket_id,))
+        row = cur.fetchone()
+        if not row:
+            cur.close()
+            return jsonify({"error": "Atividade não encontrada."}), 404
+
+        next_infra = bool(data["infra_acionada"]) if "infra_acionada" in data else bool(row["infra_acionada"])
+        next_wfc = (data.get("infra_wfc_number") if "infra_wfc_number" in data else row["infra_wfc_number"]) or ""
+        next_wfc = str(next_wfc).strip()[:80]
+
+        now_brt = _grafana_now_brt().replace(tzinfo=None)
+        next_at = row.get("infra_acionada_at")
+        if "infra_acionada_at" in data:
+            raw_at = (data.get("infra_acionada_at") or "").strip()
+            if not raw_at:
+                next_at = None
+            elif re.match(r"^\d{2}:\d{2}$", raw_at):
+                hh, mm = map(int, raw_at.split(":"))
+                base_dt = next_at if isinstance(next_at, datetime.datetime) else now_brt
+                next_at = base_dt.replace(hour=max(0, min(23, hh)), minute=max(0, min(59, mm)), second=0, microsecond=0)
+            else:
+                try:
+                    next_at = datetime.datetime.fromisoformat(raw_at.replace("Z", "")).replace(tzinfo=None)
+                except Exception:
+                    next_at = now_brt
+        elif "infra_acionada" in data:
+            if next_infra and not next_at:
+                next_at = now_brt
+            elif not next_infra:
+                next_at = None
+
+        cur.execute("""
+            UPDATE grafana_tickets
+            SET infra_acionada = %s,
+                infra_acionada_at = %s,
+                infra_wfc_number = %s,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE id = %s
+            RETURNING id, ticket_number, infra_acionada, infra_acionada_at, infra_wfc_number;
+        """, (next_infra, next_at, next_wfc, ticket_id))
+        updated = cur.fetchone()
+        conn.commit()
+        cur.close()
+        log_action(
+            session['user_id'],
+            session.get('username'),
+            f"Grafana Infra {updated['ticket_number']} -> infra_acionada={next_infra} wfc={next_wfc}"
+        )
+        return jsonify({
+            "success": True,
+            "infra_acionada": bool(updated["infra_acionada"]),
+            "infra_acionada_at": updated["infra_acionada_at"].isoformat() if updated.get("infra_acionada_at") else None,
+            "infra_wfc_number": updated["infra_wfc_number"] or "",
+        })
+    except Exception as e:
+        print("[GRAFANA INFRA ERROR]", e)
+        return jsonify({"error": "Falha ao atualizar Infra Acionada / WFC."}), 500
+
 
 @app.route('/api/grafana/tickets/<int:ticket_id>/notes', methods=['POST'])
 @login_required
