@@ -422,6 +422,7 @@ export default function GrafanaPage() {
   const [globalClearedLoading, setGlobalClearedLoading] = useState(false);
   const [globalActiveResults, setGlobalActiveResults] = useState<GrafanaTicket[] | null>(null);
   const [globalClearedResults, setGlobalClearedResults] = useState<ClearedTicket[] | null>(null);
+  const [pendingFocusTicketId, setPendingFocusTicketId] = useState<number | null>(null);
 
   // Export menu
   const [showExportMenu, setShowExportMenu] = useState(false);
@@ -570,6 +571,18 @@ export default function GrafanaPage() {
       )
       .slice(0, 8);
   }, [peopleList, respQuery]);
+
+  useEffect(() => {
+    if (!pendingFocusTicketId) return;
+    const exists = tickets.some((t) => t.id === pendingFocusTicketId);
+    if (!exists) return;
+    const id = pendingFocusTicketId;
+    setPendingFocusTicketId(null);
+    setDetailTicketId(id);
+    window.setTimeout(() => {
+      document.getElementById(`grafana-card-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 120);
+  }, [tickets, pendingFocusTicketId]);
 
   useEffect(() => {
     const q = globalClearedQuery.trim();
@@ -1071,6 +1084,30 @@ export default function GrafanaPage() {
         for (const n of t.notes) {
           lines.push(`  • ${n.content} _(${n.author_name} · ${n.created_at})_`);
         }
+      }
+    }
+    return lines.join('\n');
+  }
+
+  function formatClearedHistory(item: ClearedTicket): string {
+    const lines = [
+      `🏷 *${item.ticket_type}-${item.ticket_number}* — 📍 CF ${item.cf} (SANADA)`,
+      `📋 Designação: ${item.designation || '-'}`,
+      item.ticket_type === 'REC'
+        ? `👤 Cliente: ${item.cliente || '-'}`
+        : `🛠 Tipo: ${item.tipo_ral || '-'}`,
+      `📅 Abertura: ${item.abertura_raw || '-'}`,
+      `✅ Sanado em: ${item.cleared_at || '-'}`,
+      `📌 Status: ${item.status_andamento || 'Sem classificação'}`,
+    ];
+    if (item.responsible_name) lines.push(`👷 Responsável: ${item.responsible_name}`);
+    if (item.distancia) lines.push(`📏 DIST: ${item.distancia}`);
+    if (item.referencia) lines.push(`📍 REF: ${item.referencia}`);
+    if (item.endereco) lines.push(`🗺 Endereço: ${item.endereco}`);
+    if (item.notes && item.notes.length > 0) {
+      lines.push('📝 Histórico de Notas:');
+      for (const n of item.notes) {
+        lines.push(`  • ${n.content} _(${n.author_name || 'Operador'}${n.created_at ? ` · ${n.created_at}` : ''})_`);
       }
     }
     return lines.join('\n');
@@ -1614,8 +1651,13 @@ export default function GrafanaPage() {
                           key={`open-${item.id}`}
                           type="button"
                           onClick={() => {
+                            setSearchTerm('');
+                            setStatusFilter('');
+                            setGlobalClearedQuery('');
+                            setGlobalActiveResults(null);
+                            setGlobalClearedResults(null);
+                            setPendingFocusTicketId(item.id);
                             handleSelectQueue(item.cf, item.is_qualidade ? 'QUALIDADE' : item.ticket_type);
-                            setDetailTicketId(item.id);
                           }}
                           className="w-full text-left rounded-xl bg-white/[0.03] hover:bg-white/[0.07] border border-emerald-500/30 p-3 space-y-1.5 transition cursor-pointer"
                         >
@@ -1682,9 +1724,24 @@ export default function GrafanaPage() {
                               )}
                               <span className="text-[11px] text-slate-300 font-semibold">{item.designation || '-'}</span>
                             </div>
-                            <span className="text-[10px] font-mono text-amber-300">
-                              Sanado em: {item.cleared_at || '-'}
-                            </span>
+                            <div className="flex items-center gap-2">
+                              <span className="text-[10px] font-mono text-amber-300">
+                                Sanado em: {item.cleared_at || '-'}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => copyText(`cleared-hist-${item.id}`, formatClearedHistory(item))}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/40 text-amber-300 text-[10px] font-bold transition cursor-pointer"
+                                title="Copiar histórico completo do ticket sanado"
+                              >
+                                {copiedId === `cleared-hist-${item.id}` ? (
+                                  <Check className="w-3 h-3 text-emerald-400" />
+                                ) : (
+                                  <Copy className="w-3 h-3" />
+                                )}
+                                {copiedId === `cleared-hist-${item.id}` ? 'Copiado!' : 'Copiar Histórico'}
+                              </button>
+                            </div>
                           </div>
                           <div className="text-[11px] text-slate-300 flex flex-wrap gap-x-4 gap-y-1">
                             <span>Abertura: <strong>{item.abertura_raw || '-'}</strong></span>
@@ -2471,6 +2528,7 @@ export default function GrafanaPage() {
                     return (
                       <div
                         key={t.id}
+                        id={`grafana-card-${t.id}`}
                         onClick={() => setDetailTicketId(t.id)}
                         style={
                           t.status_andamento && t.status_andamento !== 'Sem classificação'

@@ -400,6 +400,7 @@ export default function SgoPage() {
   const [globalQuery, setGlobalQuery] = useState('');
   const [globalSearching, setGlobalSearching] = useState(false);
   const [globalActiveTickets, setGlobalActiveTickets] = useState<SgoTicket[]>([]);
+  const [pendingFocusTicketId, setPendingFocusTicketId] = useState<number | null>(null);
   const [globalResult, setGlobalResult] = useState<{
     mode: 'empty' | 'node' | 'cleared';
     query: string;
@@ -572,6 +573,18 @@ export default function SgoPage() {
     }, 60000);
     return () => window.clearInterval(timer);
   }, [fetchDashboard, fetchTickets, selectedCf, selectedQueue]);
+
+  useEffect(() => {
+    if (!pendingFocusTicketId) return;
+    const exists = tickets.some((t) => t.id === pendingFocusTicketId);
+    if (!exists) return;
+    const id = pendingFocusTicketId;
+    setPendingFocusTicketId(null);
+    setDetailTicketId(id);
+    window.setTimeout(() => {
+      document.getElementById(`sgo-card-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 120);
+  }, [tickets, pendingFocusTicketId]);
 
   useEffect(() => {
     const q = globalQuery.trim();
@@ -1109,6 +1122,29 @@ export default function SgoPage() {
     return lines.join('\n');
   }
 
+  function formatClearedHistory(item: SgoClearedTicket): string {
+    const lines = [
+      `🏷 *${item.incident_number}* — 📍 CF ${item.cf} · ${item.queue_type} (SANADA)`,
+      `🏙 Cidade: ${item.city || '-'}`,
+      `📋 Topologia: ${item.topologia || '-'}`,
+      `📅 Início: ${item.inicio_raw || '-'}`,
+      `✅ Sanado em: ${item.cleared_at || '-'}`,
+      `📌 Status: ${item.status_andamento || 'Sem classificação'}`,
+    ];
+    if (item.node_name) lines.push(`🔌 Node: ${item.node_name}`);
+    if (item.responsible_name) lines.push(`👷 Responsável: ${item.responsible_name}`);
+    if (item.distancia) lines.push(`📏 DIST: ${item.distancia}`);
+    if (item.referencia) lines.push(`📍 REF: ${item.referencia}`);
+    if (item.endereco) lines.push(`🗺 Endereço: ${item.endereco}`);
+    if (item.notes && item.notes.length > 0) {
+      lines.push('📝 Histórico de Notas:');
+      for (const n of item.notes) {
+        lines.push(`  • ${n.content} _(${n.author_name || 'Operador'}${n.created_at ? ` · ${n.created_at}` : ''})_`);
+      }
+    }
+    return lines.join('\n');
+  }
+
   function copyText(key: string, text: string) {
     writeTextToSystemClipboard(text);
     setCopiedId(key);
@@ -1615,8 +1651,13 @@ export default function SgoPage() {
                           key={`sgo-open-${item.id}`}
                           type="button"
                           onClick={() => {
+                            setSearchTerm('');
+                            setStatusFilter('');
+                            setGlobalQuery('');
+                            setGlobalResult(null);
+                            setGlobalActiveTickets([]);
+                            setPendingFocusTicketId(item.id);
                             handleSelectQueue(item.cf, item.queue_type);
-                            setDetailTicketId(item.id);
                           }}
                           className="w-full text-left rounded-xl bg-white/[0.03] hover:bg-white/[0.07] border border-emerald-500/30 p-3 space-y-1.5 transition cursor-pointer"
                         >
@@ -1726,9 +1767,24 @@ export default function SgoPage() {
                             </span>
                             <span className="text-[11px] text-slate-300 font-semibold">{item.city}</span>
                           </div>
-                          <span className="text-[10px] font-mono text-amber-300">
-                            Sanado em: {item.cleared_at || '-'}
-                          </span>
+                          <div className="flex items-center gap-2">
+                            <span className="text-[10px] font-mono text-amber-300">
+                              Sanado em: {item.cleared_at || '-'}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => copyText(`sgo-cleared-hist-${item.id}`, formatClearedHistory(item))}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/40 text-amber-300 text-[10px] font-bold transition cursor-pointer"
+                              title="Copiar histórico completo do ticket sanado"
+                            >
+                              {copiedId === `sgo-cleared-hist-${item.id}` ? (
+                                <Check className="w-3 h-3 text-emerald-400" />
+                              ) : (
+                                <Copy className="w-3 h-3" />
+                              )}
+                              {copiedId === `sgo-cleared-hist-${item.id}` ? 'Copiado!' : 'Copiar Histórico'}
+                            </button>
+                          </div>
                         </div>
                         <div className="text-[11px] text-slate-300 flex flex-wrap gap-x-4 gap-y-1">
                           <span>Início: <strong>{item.inicio_raw || '-'}</strong></span>
@@ -2365,6 +2421,7 @@ export default function SgoPage() {
                     return (
                       <div
                         key={t.id}
+                        id={`sgo-card-${t.id}`}
                         onClick={() => setDetailTicketId(t.id)}
                         style={
                           t.status_andamento && t.status_andamento !== 'Sem classificação'
