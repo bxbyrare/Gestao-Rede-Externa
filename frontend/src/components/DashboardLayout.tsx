@@ -5,7 +5,7 @@ import {
   ClipboardCheck, FolderKanban, FileText, Route as RouteIcon, BarChart3,
   Settings, Menu, X, LogOut, BellRing, ShieldCheck, CheckSquare,
   UserCheck, AlertTriangle, ArrowRight, CalendarCheck, Activity, Compass, Radio,
-  ChevronDown, LayoutGrid,
+  ChevronDown, LayoutGrid, FileSpreadsheet, PanelLeftClose, PanelLeftOpen,
 } from 'lucide-react';
 import gsap from 'gsap';
 import { useAuth } from '../state/AuthContext';
@@ -51,7 +51,7 @@ const NAV_ITEMS = [
   { to: '/formularios', label: 'Formulários', icon: FileText },
   { to: '/rotas', label: 'Rotas', icon: RouteIcon },
   { to: '/indicadores', label: 'Indicadores', icon: BarChart3 },
-  { to: '/relatorio/wfc', label: 'Relatório · WFC', icon: FileText },
+  { to: '/relatorio', label: 'Relatório', icon: FileSpreadsheet },
   { to: '/perfil', label: 'Meu Perfil', icon: UserCheck },
   { to: '/escala', label: 'Escala', icon: CalendarDays, inDev: true },
   { to: '/financeiro', label: 'Financeiro', icon: Wallet, inDev: true },
@@ -107,6 +107,21 @@ export default function DashboardLayout() {
   const navigate = useNavigate();
   const location = useLocation();
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [sidebarHidden, setSidebarHidden] = useState(() => {
+    try {
+      return localStorage.getItem('claro_sidebar_hidden') === '1';
+    } catch {
+      return false;
+    }
+  });
+  function toggleSidebarHidden(next: boolean) {
+    setSidebarHidden(next);
+    try {
+      localStorage.setItem('claro_sidebar_hidden', next ? '1' : '0');
+    } catch {
+      // ignore storage errors
+    }
+  }
   const isGestaoRoute = GESTAO_ITEMS.some((g) => location.pathname.startsWith(g.to));
   const [gestaoOpen, setGestaoOpen] = useState(isGestaoRoute);
 
@@ -255,9 +270,9 @@ export default function DashboardLayout() {
 
       {/* Primary Sidebar */}
       <aside
-        className={`glass fixed lg:sticky top-0 left-0 h-dvh w-[min(18rem,85vw)] lg:w-72 shrink-0 z-50 flex flex-col transition-transform duration-300 ease-out bg-[#090C13]/95 backdrop-blur-2xl border-r border-white/[0.08] ${
+        className={`glass fixed lg:sticky top-0 left-0 h-dvh w-[min(18rem,85vw)] shrink-0 z-50 flex flex-col transition-all duration-300 ease-out bg-[#090C13]/95 backdrop-blur-2xl border-r border-white/[0.08] ${
           mobileNavOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'
-        }`}
+        } ${sidebarHidden ? 'lg:w-0 lg:overflow-hidden lg:border-r-0 lg:opacity-0 lg:pointer-events-none' : 'lg:w-72'}`}
       >
         <div className="flex items-center justify-between px-5 h-20 border-b border-white/[0.06]">
           <div className="flex items-center gap-3 min-w-0">
@@ -275,6 +290,15 @@ export default function DashboardLayout() {
               </div>
             </div>
           </div>
+          <button
+            type="button"
+            onClick={() => toggleSidebarHidden(true)}
+            className="hidden lg:inline-flex p-2 -mr-2 rounded-lg text-neutral-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
+            title="Esconder barra lateral"
+            aria-label="Esconder barra lateral"
+          >
+            <PanelLeftClose className="w-4 h-4" />
+          </button>
           <button
             onClick={() => setMobileNavOpen(false)}
             className="lg:hidden p-2 -mr-2 text-neutral-400 hover:text-white transition-colors cursor-pointer"
@@ -443,6 +467,18 @@ export default function DashboardLayout() {
       </aside>
 
       <div className="flex-1 min-w-0 flex flex-col relative z-10">
+        {sidebarHidden && (
+          <button
+            type="button"
+            onClick={() => toggleSidebarHidden(false)}
+            className="hidden lg:inline-flex items-center gap-1.5 fixed top-3 left-3 z-40 px-3 py-2 rounded-xl bg-[var(--surface)] border border-[var(--color-border-strong)] text-[var(--ink)] text-xs font-semibold shadow-lg hover:opacity-90 transition cursor-pointer"
+            title="Mostrar barra lateral"
+            aria-label="Mostrar barra lateral"
+          >
+            <PanelLeftOpen className="w-4 h-4" />
+            <span>Menu</span>
+          </button>
+        )}
         <header className="lg:hidden sticky top-0 z-30 glass flex items-center justify-between px-4 h-16 border-b border-white/[0.06] bg-[#090C13]/90 backdrop-blur-2xl">
           <button onClick={() => setMobileNavOpen(true)} aria-label="Abrir menu" className="p-2 -ml-2 text-white">
             <Menu className="w-6 h-6" />
