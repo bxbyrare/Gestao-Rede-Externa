@@ -20508,7 +20508,7 @@ def api_grafana_people():
             if not name:
                 continue
             uname = r.get("username") or ""
-            if q and q not in name.lower() and q not in uname.lower() and q not in (r.get("company") or "").lower():
+            if q and q not in name.lower() and q not in uname.lower() and q not in (r.get("company") or "").lower() and q not in (r.get("area") or "").lower():
                 continue
             seen_names.add(name.lower())
             people.append({
@@ -20519,6 +20519,7 @@ def api_grafana_people():
                 "username": uname,
                 "role": r.get("role") or "Técnico",
                 "company": r.get("company") or "",
+                "area": r.get("area") or "",
             })
 
         for r in user_only_rows:
@@ -20537,6 +20538,7 @@ def api_grafana_people():
                 "username": uname,
                 "role": r.get("role") or "Usuário",
                 "company": "",
+                "area": "",
             })
 
         people.sort(key=lambda p: p["name"].lower())

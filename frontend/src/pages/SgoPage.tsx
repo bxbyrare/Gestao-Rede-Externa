@@ -28,6 +28,7 @@ import {
 } from 'lucide-react';
 import { api } from '../api/client';
 import { useAuth } from '../state/AuthContext';
+import { formatAreaSummary } from '../utils/areaSummary';
 
 export type SgoQueueType = 'FO' | 'MDU' | 'GPON' | 'HFC' | 'HFC_MDU';
 type SortField = 'inicio' | 'classification' | 'city';
@@ -142,6 +143,7 @@ interface PersonOption {
   username: string;
   role: string;
   company: string;
+  area?: string;
 }
 
 interface SgoTimelineItem {
@@ -610,7 +612,13 @@ export default function SgoPage() {
     const q = respQuery.trim().toLowerCase();
     if (!q) return peopleList.slice(0, 8);
     return peopleList
-      .filter((p) => p.name.toLowerCase().includes(q) || p.username.toLowerCase().includes(q))
+      .filter(
+        (p) =>
+          p.name.toLowerCase().includes(q) ||
+          p.username.toLowerCase().includes(q) ||
+          (p.area || '').toLowerCase().includes(q) ||
+          formatAreaSummary(p.area).toLowerCase().includes(q)
+      )
       .slice(0, 8);
   }, [peopleList, respQuery]);
 
@@ -3066,8 +3074,16 @@ export default function SgoPage() {
                                 className="w-full text-left px-3 py-2 text-xs text-slate-200 hover:bg-white/10 flex items-center justify-between gap-2 cursor-pointer"
                               >
                                 <span className="truncate font-semibold">{p.name}</span>
-                                <span className="text-[10px] text-slate-400 shrink-0">
-                                  {[p.company, p.role].filter(Boolean).join(' · ')}
+                                <span className="inline-flex items-center gap-1.5 text-[10px] text-slate-400 shrink-0">
+                                  {p.area && (
+                                    <span
+                                      className="px-1.5 py-0.5 rounded bg-blue-500/15 border border-blue-400/30 text-blue-300 font-bold"
+                                      title={p.area}
+                                    >
+                                      {formatAreaSummary(p.area)}
+                                    </span>
+                                  )}
+                                  <span>{[p.company, p.role].filter(Boolean).join(' · ')}</span>
                                 </span>
                               </button>
                             ))
