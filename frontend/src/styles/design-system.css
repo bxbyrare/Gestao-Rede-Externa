@@ -408,3 +408,13 @@ html[data-theme="light"] select option { background: #ffffff; color: #000000; }
   ::view-transition-old(*),
   ::view-transition-new(*) { animation: none !important; }
 }
+
+/* Painel Grafana (tema escuro/Obsidian): letras em branco e negrito preservando o sombreado das caixas */
+html[data-theme="dark"] .grafana-board-contrast,
+html[data-theme="dark"] .grafana-board-contrast *,
+html[data-theme="dim"] .grafana-board-contrast,
+html[data-theme="dim"] .grafana-board-contrast * {
+  color: #ffffff !important;
+  font-weight: 700 !important;
+  opacity: 1 !important;
+}

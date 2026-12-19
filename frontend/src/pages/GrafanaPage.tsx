@@ -1645,7 +1645,7 @@ export default function GrafanaPage() {
       </div>
 
       {/* Top KPI Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5">
+      <div className="grafana-board-contrast grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5">
         {(isMyAreasFiltered
           ? [
               { key: 'ALL', title: 'MINHAS ÁREAS', isCustom: true },
@@ -1754,7 +1754,7 @@ export default function GrafanaPage() {
 
       {/* Main Board: 16 CFs Grid + Right New Faults Panel */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
-        <div className="xl:col-span-9 space-y-3">
+        <div className="grafana-board-contrast xl:col-span-9 space-y-3">
           {loading ? (
             <div className="bg-[#090C13]/90 border border-white/10 rounded-2xl p-10 text-center text-sm text-slate-400">
               Sincronizando quadro COP REDE...
