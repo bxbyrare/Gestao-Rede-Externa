@@ -1097,20 +1097,22 @@ export default function GrafanaPage() {
     return cfs.filter((c) => c.regional === classSummaryScope);
   }, [cfs, visibleCfs, classSummaryScope]);
 
+  function formatCfClassSummary(c: CfSummary): string {
+    const ral = c.ral || 0;
+    const ralCls = c.ral_classified || 0;
+    const ralNotes = c.ral_notes || 0;
+    const rec = c.rec || 0;
+    const recCls = c.rec_classified || 0;
+    const recNotes = c.rec_notes || 0;
+    return [
+      c.cf,
+      `RAL = ${ral} , Classificadas = ${ralCls} , Notas = ${ralNotes}`,
+      `REC = ${rec} , Classificadas = ${recCls} , Notas = ${recNotes}`,
+    ].join('\n');
+  }
+
   const classSummaryText = useMemo(() => {
-    const blocks = classSummaryCfs.map((c) => {
-      const ral = c.ral || 0;
-      const ralCls = c.ral_classified || 0;
-      const ralNotes = c.ral_notes || 0;
-      const rec = c.rec || 0;
-      const recCls = c.rec_classified || 0;
-      const recNotes = c.rec_notes || 0;
-      return [
-        c.cf,
-        `RAL = ${ral} , Classificadas = ${ralCls} , Notas = ${ralNotes}`,
-        `REC = ${rec} , Classificadas = ${recCls} , Notas = ${recNotes}`,
-      ].join('\n');
-    });
+    const blocks = classSummaryCfs.map(formatCfClassSummary);
     return `Resumo Classificação :\n\n${blocks.join('\n\n')}`;
   }, [classSummaryCfs]);
 
@@ -4441,22 +4443,38 @@ export default function GrafanaPage() {
                       <th className="py-2 px-2.5 text-center">REC</th>
                       <th className="py-2 px-2.5 text-center">REC Classif.</th>
                       <th className="py-2 px-2.5 text-center">REC Notas</th>
+                      <th className="py-2 px-2.5 text-right">Copiar</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {classSummaryCfs.map((c) => (
-                      <tr key={c.cf} className="border-b border-[var(--color-border)] hover:bg-[var(--surface-raised)]/60">
-                        <td className="py-2 px-3 font-bold text-[var(--ink)]">
-                          {c.cf} <span className="text-[10px] font-normal text-[var(--ink-muted)]">({c.regional})</span>
-                        </td>
-                        <td className="py-2 px-2.5 text-center font-mono text-[var(--ink)]">{c.ral || 0}</td>
-                        <td className="py-2 px-2.5 text-center font-mono font-semibold text-emerald-500">{c.ral_classified || 0}</td>
-                        <td className="py-2 px-2.5 text-center font-mono font-semibold text-sky-500">{c.ral_notes || 0}</td>
-                        <td className="py-2 px-2.5 text-center font-mono text-[var(--ink)]">{c.rec || 0}</td>
-                        <td className="py-2 px-2.5 text-center font-mono font-semibold text-emerald-500">{c.rec_classified || 0}</td>
-                        <td className="py-2 px-2.5 text-center font-mono font-semibold text-sky-500">{c.rec_notes || 0}</td>
-                      </tr>
-                    ))}
+                    {classSummaryCfs.map((c) => {
+                      const rowCopyKey = `class-summary-${c.cf}`;
+                      const isRowCopied = copiedId === rowCopyKey;
+                      return (
+                        <tr key={c.cf} className="border-b border-[var(--color-border)] hover:bg-[var(--surface-raised)]/60">
+                          <td className="py-2 px-3 font-bold text-[var(--ink)]">
+                            {c.cf} <span className="text-[10px] font-normal text-[var(--ink-muted)]">({c.regional})</span>
+                          </td>
+                          <td className="py-2 px-2.5 text-center font-mono text-[var(--ink)]">{c.ral || 0}</td>
+                          <td className="py-2 px-2.5 text-center font-mono font-semibold text-emerald-500">{c.ral_classified || 0}</td>
+                          <td className="py-2 px-2.5 text-center font-mono font-semibold text-sky-500">{c.ral_notes || 0}</td>
+                          <td className="py-2 px-2.5 text-center font-mono text-[var(--ink)]">{c.rec || 0}</td>
+                          <td className="py-2 px-2.5 text-center font-mono font-semibold text-emerald-500">{c.rec_classified || 0}</td>
+                          <td className="py-2 px-2.5 text-center font-mono font-semibold text-sky-500">{c.rec_notes || 0}</td>
+                          <td className="py-2 px-2.5 text-right">
+                            <button
+                              type="button"
+                              onClick={() => copyText(rowCopyKey, formatCfClassSummary(c))}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-semibold bg-[var(--surface-raised)] border border-[var(--color-border)] text-[var(--ink)] hover:border-emerald-500/60 transition cursor-pointer"
+                              title={`Copiar resumo de ${c.cf}`}
+                            >
+                              {isRowCopied ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
+                              {isRowCopied ? 'Copiado' : 'Copiar'}
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                   <tfoot>
                     <tr className="bg-[var(--surface-raised)] font-bold text-[var(--ink)] border-t border-[var(--color-border-strong)]">
@@ -4467,6 +4485,7 @@ export default function GrafanaPage() {
                       <td className="py-2 px-2.5 text-center font-mono">{classSummaryCfs.reduce((a, c) => a + (c.rec || 0), 0)}</td>
                       <td className="py-2 px-2.5 text-center font-mono text-emerald-500">{classSummaryCfs.reduce((a, c) => a + (c.rec_classified || 0), 0)}</td>
                       <td className="py-2 px-2.5 text-center font-mono text-sky-500">{classSummaryCfs.reduce((a, c) => a + (c.rec_notes || 0), 0)}</td>
+                      <td className="py-2 px-2.5" />
                     </tr>
                   </tfoot>
                 </table>
