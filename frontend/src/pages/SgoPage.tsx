@@ -399,6 +399,7 @@ export default function SgoPage() {
   // Buscador Google-style (Node -> Endereços.xlsx | Número -> Sanadas)
   const [globalQuery, setGlobalQuery] = useState('');
   const [globalSearching, setGlobalSearching] = useState(false);
+  const [globalActiveTickets, setGlobalActiveTickets] = useState<SgoTicket[]>([]);
   const [globalResult, setGlobalResult] = useState<{
     mode: 'empty' | 'node' | 'cleared';
     query: string;
@@ -576,19 +577,24 @@ export default function SgoPage() {
     const q = globalQuery.trim();
     if (!q) {
       setGlobalResult(null);
+      setGlobalActiveTickets([]);
       setGlobalSearching(false);
       return;
     }
     const timer = window.setTimeout(async () => {
       setGlobalSearching(true);
       try {
-        const res = await api.get<{
-          mode: 'empty' | 'node' | 'cleared';
-          query: string;
-          addresses: { node: string; endereco: string; numero_ref: string }[];
-          cleared: SgoClearedTicket[];
-        }>('/api/sgo/search', { q });
+        const [res, activeRes] = await Promise.all([
+          api.get<{
+            mode: 'empty' | 'node' | 'cleared';
+            query: string;
+            addresses: { node: string; endereco: string; numero_ref: string }[];
+            cleared: SgoClearedTicket[];
+          }>('/api/sgo/search', { q }),
+          api.get<{ tickets: SgoTicket[] }>('/api/sgo/tickets', { search: q }),
+        ]);
         setGlobalResult(res);
+        setGlobalActiveTickets((activeRes.tickets || []).slice(0, 30));
       } catch (err) {
         console.error('Erro no buscador SGO:', err);
       } finally {
@@ -1573,7 +1579,7 @@ export default function SgoPage() {
             type="text"
             value={globalQuery}
             onChange={(e) => setGlobalQuery(e.target.value)}
-            placeholder="Pesquisar Node (ex: IPNG) na base de endereços ou número do ticket nas sanadas..."
+            placeholder="Pesquisar Node, incidente, cidade ou endereço (Abertas, Sanadas e Endereços)..."
             className="w-full h-11 pl-11 pr-10 rounded-full bg-[#090C13]/95 border border-white/15 focus:border-sky-500/60 focus:outline-none text-sm text-white placeholder:text-slate-400 shadow-lg transition"
           />
           {globalQuery && (
@@ -1582,6 +1588,7 @@ export default function SgoPage() {
               onClick={() => {
                 setGlobalQuery('');
                 setGlobalResult(null);
+                setGlobalActiveTickets([]);
               }}
               className="absolute right-3 p-1 rounded-full text-slate-400 hover:text-white hover:bg-white/10 transition cursor-pointer"
               title="Limpar pesquisa"
@@ -1592,10 +1599,58 @@ export default function SgoPage() {
         </div>
 
         {globalQuery.trim() && (
-          <div className="rounded-2xl bg-[#090C13]/95 border border-white/15 shadow-2xl p-4 space-y-3">
+          <div className="rounded-2xl bg-[#090C13]/95 border border-white/15 shadow-2xl p-4 space-y-4">
             {globalSearching ? (
-              <div className="text-xs text-slate-400 py-2 text-center">Pesquisando...</div>
-            ) : globalResult?.mode === 'node' ? (
+              <div className="text-xs text-slate-400 py-2 text-center">Pesquisando nas Abertas, Sanadas e Endereços...</div>
+            ) : (
+              <>
+                {globalActiveTickets.length > 0 && (
+                  <div className="space-y-2">
+                    <div className="text-[11px] font-bold uppercase tracking-wider text-emerald-400">
+                      Tickets encontrados nas Abertas ({globalActiveTickets.length})
+                    </div>
+                    <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+                      {globalActiveTickets.map((item) => (
+                        <button
+                          key={`sgo-open-${item.id}`}
+                          type="button"
+                          onClick={() => {
+                            handleSelectQueue(item.cf, item.queue_type);
+                            setDetailTicketId(item.id);
+                          }}
+                          className="w-full text-left rounded-xl bg-white/[0.03] hover:bg-white/[0.07] border border-emerald-500/30 p-3 space-y-1.5 transition cursor-pointer"
+                        >
+                          <div className="flex items-center justify-between gap-2 flex-wrap">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 text-[10px] font-bold uppercase">
+                                ABERTA
+                              </span>
+                              <span className="text-xs font-mono font-extrabold text-white">
+                                {item.incident_number}
+                              </span>
+                              <span className="px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-300 text-[10px] font-bold">
+                                {item.cf} · {item.queue_type}
+                              </span>
+                              <span className="text-[11px] text-slate-300 font-semibold">
+                                {item.city || '-'} {item.node_name ? `· ${item.node_name}` : ''}
+                              </span>
+                            </div>
+                            <span className="text-[10px] font-mono text-emerald-300">
+                              {item.sla_label || item.inicio_raw || '-'}
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-slate-300 flex flex-wrap gap-x-4 gap-y-1">
+                            <span>Início: <strong>{item.inicio_raw || '-'}</strong></span>
+                            <span>Status: <strong>{item.status_andamento || 'Sem classificação'}</strong></span>
+                            {item.responsible_name && <span>Responsável: <strong>{item.responsible_name}</strong></span>}
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {globalResult?.mode === 'node' ? (
               globalResult.addresses.length === 0 ? (
                 <div className="text-xs text-slate-400 py-2 text-center">
                   Nenhum endereço encontrado para o node <strong className="text-white">{globalResult.query}</strong>.
@@ -1693,6 +1748,8 @@ export default function SgoPage() {
                 </div>
               )
             ) : null}
+              </>
+            )}
           </div>
         )}
       </div>

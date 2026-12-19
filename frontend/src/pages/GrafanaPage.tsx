@@ -420,6 +420,7 @@ export default function GrafanaPage() {
   // Buscador estilo Google para Sanadas
   const [globalClearedQuery, setGlobalClearedQuery] = useState('');
   const [globalClearedLoading, setGlobalClearedLoading] = useState(false);
+  const [globalActiveResults, setGlobalActiveResults] = useState<GrafanaTicket[] | null>(null);
   const [globalClearedResults, setGlobalClearedResults] = useState<ClearedTicket[] | null>(null);
 
   // Export menu
@@ -573,6 +574,7 @@ export default function GrafanaPage() {
   useEffect(() => {
     const q = globalClearedQuery.trim();
     if (!q) {
+      setGlobalActiveResults(null);
       setGlobalClearedResults(null);
       setGlobalClearedLoading(false);
       return;
@@ -580,10 +582,14 @@ export default function GrafanaPage() {
     const timer = window.setTimeout(async () => {
       setGlobalClearedLoading(true);
       try {
-        const data = await api.get<{ cleared: ClearedTicket[] }>('/api/grafana/cleared', { search: q, limit: 30 });
-        setGlobalClearedResults(data.cleared || []);
+        const [activeData, clearedData] = await Promise.all([
+          api.get<{ tickets: GrafanaTicket[] }>('/api/grafana/tickets', { search: q }),
+          api.get<{ cleared: ClearedTicket[] }>('/api/grafana/cleared', { search: q, limit: 30 }),
+        ]);
+        setGlobalActiveResults((activeData.tickets || []).slice(0, 30));
+        setGlobalClearedResults(clearedData.cleared || []);
       } catch (err) {
-        console.error('Erro ao buscar sanadas no Grafana:', err);
+        console.error('Erro ao buscar tickets no Grafana:', err);
       } finally {
         setGlobalClearedLoading(false);
       }
@@ -1568,7 +1574,7 @@ export default function GrafanaPage() {
             type="text"
             value={globalClearedQuery}
             onChange={(e) => setGlobalClearedQuery(e.target.value)}
-            placeholder="Pesquisar número de RAL, REC, designação ou endereço nas Sanadas..."
+            placeholder="Pesquisar número de RAL, REC, WFC, designação ou endereço (Abertas e Sanadas)..."
             className="w-full h-11 pl-11 pr-10 rounded-full bg-[#090C13]/95 border border-white/15 focus:border-amber-500/60 focus:outline-none text-sm text-white placeholder:text-slate-400 shadow-lg transition"
           />
           {globalClearedQuery && (
@@ -1576,6 +1582,7 @@ export default function GrafanaPage() {
               type="button"
               onClick={() => {
                 setGlobalClearedQuery('');
+                setGlobalActiveResults(null);
                 setGlobalClearedResults(null);
               }}
               className="absolute right-3 p-1 rounded-full text-slate-400 hover:text-white hover:bg-white/10 transition cursor-pointer"
@@ -1587,58 +1594,115 @@ export default function GrafanaPage() {
         </div>
 
         {globalClearedQuery.trim() && (
-          <div className="rounded-2xl bg-[#090C13]/95 border border-white/15 shadow-2xl p-4 space-y-3">
+          <div className="rounded-2xl bg-[#090C13]/95 border border-white/15 shadow-2xl p-4 space-y-4">
             {globalClearedLoading ? (
-              <div className="text-xs text-slate-400 py-2 text-center">Pesquisando nas Sanadas...</div>
-            ) : !globalClearedResults || globalClearedResults.length === 0 ? (
+              <div className="text-xs text-slate-400 py-2 text-center">Pesquisando nas Abertas e Sanadas...</div>
+            ) : (!globalActiveResults || globalActiveResults.length === 0) && (!globalClearedResults || globalClearedResults.length === 0) ? (
               <div className="text-xs text-slate-400 py-2 text-center">
-                Nenhum ticket encontrado nas Sanadas para <strong className="text-white">{globalClearedQuery}</strong>.
+                Nenhum ticket encontrado nas Abertas ou Sanadas para <strong className="text-white">{globalClearedQuery}</strong>.
               </div>
             ) : (
-              <div className="space-y-2">
-                <div className="text-[11px] font-bold uppercase tracking-wider text-amber-300">
-                  Tickets encontrados nas Sanadas ({globalClearedResults.length})
-                </div>
-                <div className="space-y-2 max-h-80 overflow-y-auto pr-1">
-                  {globalClearedResults.map((item) => (
-                    <div
-                      key={item.id}
-                      className="rounded-xl bg-white/[0.03] border border-amber-500/25 p-3 space-y-1.5"
-                    >
-                      <div className="flex items-center justify-between gap-2 flex-wrap">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className="text-xs font-mono font-extrabold text-white">
-                            {item.ticket_type}-{item.ticket_number}
-                          </span>
-                          <span className="px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-300 text-[10px] font-bold">
-                            {item.cf}
-                          </span>
-                          {item.is_qualidade && (
-                            <span className="px-2 py-0.5 rounded bg-purple-500/15 text-purple-300 text-[10px] font-bold">
-                              QUA
-                            </span>
-                          )}
-                          <span className="text-[11px] text-slate-300 font-semibold">{item.designation || '-'}</span>
-                        </div>
-                        <span className="text-[10px] font-mono text-amber-300">
-                          Sanado em: {item.cleared_at || '-'}
-                        </span>
-                      </div>
-                      <div className="text-[11px] text-slate-300 flex flex-wrap gap-x-4 gap-y-1">
-                        <span>Abertura: <strong>{item.abertura_raw || '-'}</strong></span>
-                        <span>Status: <strong>{item.status_andamento || 'Sem classificação'}</strong></span>
-                        {item.responsible_name && <span>Responsável: <strong>{item.responsible_name}</strong></span>}
-                        {item.distancia && <span>DIST: <strong>{item.distancia}</strong></span>}
-                      </div>
-                      {(item.endereco || item.referencia) && (
-                        <div className="text-[11px] text-emerald-300">
-                          🗺 {item.endereco || '-'} {item.referencia ? `· REF: ${item.referencia}` : ''}
-                        </div>
-                      )}
+              <>
+                {globalActiveResults && globalActiveResults.length > 0 && (
+                  <div className="space-y-2">
+                    <div className="text-[11px] font-bold uppercase tracking-wider text-emerald-400">
+                      Tickets encontrados nas Abertas ({globalActiveResults.length})
                     </div>
-                  ))}
-                </div>
-              </div>
+                    <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+                      {globalActiveResults.map((item) => (
+                        <button
+                          key={`open-${item.id}`}
+                          type="button"
+                          onClick={() => {
+                            handleSelectQueue(item.cf, item.is_qualidade ? 'QUALIDADE' : item.ticket_type);
+                            setDetailTicketId(item.id);
+                          }}
+                          className="w-full text-left rounded-xl bg-white/[0.03] hover:bg-white/[0.07] border border-emerald-500/30 p-3 space-y-1.5 transition cursor-pointer"
+                        >
+                          <div className="flex items-center justify-between gap-2 flex-wrap">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 text-[10px] font-bold uppercase">
+                                ABERTA
+                              </span>
+                              <span className="text-xs font-mono font-extrabold text-white">
+                                {item.ticket_type}-{item.ticket_number}
+                              </span>
+                              <span className="px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-300 text-[10px] font-bold">
+                                {item.cf}
+                              </span>
+                              {item.is_qualidade && (
+                                <span className="px-2 py-0.5 rounded bg-purple-500/15 text-purple-300 text-[10px] font-bold">
+                                  QUA
+                                </span>
+                              )}
+                              <span className="text-[11px] text-slate-300 font-semibold">{item.designation || '-'}</span>
+                            </div>
+                            <span className="text-[10px] font-mono text-emerald-300">
+                              {item.sla_label || item.abertura_raw || '-'}
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-slate-300 flex flex-wrap gap-x-4 gap-y-1">
+                            <span>Abertura: <strong>{item.abertura_raw || '-'}</strong></span>
+                            <span>Status: <strong>{item.status_andamento || 'Sem classificação'}</strong></span>
+                            {item.responsible_name && <span>Responsável: <strong>{item.responsible_name}</strong></span>}
+                            {item.infra_wfc_number && <span>WFC: <strong>{item.infra_wfc_number}</strong></span>}
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {globalClearedResults && globalClearedResults.length > 0 && (
+                  <div className="space-y-2">
+                    <div className="text-[11px] font-bold uppercase tracking-wider text-amber-300">
+                      Tickets encontrados nas Sanadas ({globalClearedResults.length})
+                    </div>
+                    <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+                      {globalClearedResults.map((item) => (
+                        <div
+                          key={`cleared-${item.id}`}
+                          className="rounded-xl bg-white/[0.03] border border-amber-500/25 p-3 space-y-1.5"
+                        >
+                          <div className="flex items-center justify-between gap-2 flex-wrap">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[10px] font-bold uppercase">
+                                SANADA
+                              </span>
+                              <span className="text-xs font-mono font-extrabold text-white">
+                                {item.ticket_type}-{item.ticket_number}
+                              </span>
+                              <span className="px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-300 text-[10px] font-bold">
+                                {item.cf}
+                              </span>
+                              {item.is_qualidade && (
+                                <span className="px-2 py-0.5 rounded bg-purple-500/15 text-purple-300 text-[10px] font-bold">
+                                  QUA
+                                </span>
+                              )}
+                              <span className="text-[11px] text-slate-300 font-semibold">{item.designation || '-'}</span>
+                            </div>
+                            <span className="text-[10px] font-mono text-amber-300">
+                              Sanado em: {item.cleared_at || '-'}
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-slate-300 flex flex-wrap gap-x-4 gap-y-1">
+                            <span>Abertura: <strong>{item.abertura_raw || '-'}</strong></span>
+                            <span>Status: <strong>{item.status_andamento || 'Sem classificação'}</strong></span>
+                            {item.responsible_name && <span>Responsável: <strong>{item.responsible_name}</strong></span>}
+                            {item.distancia && <span>DIST: <strong>{item.distancia}</strong></span>}
+                          </div>
+                          {(item.endereco || item.referencia) && (
+                            <div className="text-[11px] text-emerald-300">
+                              🗺 {item.endereco || '-'} {item.referencia ? `· REF: ${item.referencia}` : ''}
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </>
             )}
           </div>
         )}
