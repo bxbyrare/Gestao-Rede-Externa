@@ -4377,22 +4377,22 @@ export default function GrafanaPage() {
           onClick={() => setShowClassSummary(false)}
         >
           <div
-            className="w-full max-w-3xl bg-[#0B0F19] border border-white/15 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[88vh]"
+            className="w-full max-w-3xl bg-[var(--surface)] text-[var(--ink)] border border-[var(--color-border-strong)] rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[88vh]"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="px-5 py-4 border-b border-white/10 flex items-center justify-between bg-white/[0.02]">
+            <div className="px-5 py-4 border-b border-[var(--color-border)] flex items-center justify-between bg-[var(--surface-raised)]">
               <div className="flex items-center gap-2.5">
-                <ClipboardList className="w-5 h-5 text-emerald-400" />
+                <ClipboardList className="w-5 h-5 text-emerald-500" />
                 <div>
-                  <h2 className="text-sm font-bold text-white">Resumo Classificação — RAL e REC</h2>
-                  <p className="text-[11px] text-slate-400">
+                  <h2 className="text-sm font-bold text-[var(--ink)]">Resumo Classificação — RAL e REC</h2>
+                  <p className="text-[11px] text-[var(--ink-muted)]">
                     Total ativo, classificadas e tickets com notas por CF
                   </p>
                 </div>
               </div>
               <button
                 onClick={() => setShowClassSummary(false)}
-                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 transition"
+                className="p-1.5 rounded-lg text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-black/10 transition"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -4413,8 +4413,8 @@ export default function GrafanaPage() {
                       onClick={() => setClassSummaryScope(opt.id)}
                       className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition ${
                         classSummaryScope === opt.id
-                          ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-300'
-                          : 'bg-white/5 border-white/10 text-slate-300 hover:bg-white/10'
+                          ? 'bg-emerald-600 border-emerald-600 text-white'
+                          : 'bg-[var(--surface-raised)] border-[var(--color-border)] text-[var(--ink)] hover:opacity-80'
                       }`}
                     >
                       {opt.label}
@@ -4430,10 +4430,10 @@ export default function GrafanaPage() {
                 </button>
               </div>
 
-              <div className="overflow-x-auto border border-white/10 rounded-xl">
+              <div className="overflow-x-auto border border-[var(--color-border)] rounded-xl">
                 <table className="w-full text-left border-collapse text-xs">
                   <thead>
-                    <tr className="bg-white/[0.04] text-slate-300 border-b border-white/10 text-[11px] uppercase">
+                    <tr className="bg-[var(--surface-raised)] text-[var(--ink)] border-b border-[var(--color-border)] text-[11px] uppercase">
                       <th className="py-2 px-3">CF</th>
                       <th className="py-2 px-2.5 text-center">RAL</th>
                       <th className="py-2 px-2.5 text-center">RAL Classif.</th>
@@ -4445,47 +4445,47 @@ export default function GrafanaPage() {
                   </thead>
                   <tbody>
                     {classSummaryCfs.map((c) => (
-                      <tr key={c.cf} className="border-b border-white/5 hover:bg-white/[0.03]">
-                        <td className="py-2 px-3 font-bold text-white">
-                          {c.cf} <span className="text-[10px] font-normal text-slate-400">({c.regional})</span>
+                      <tr key={c.cf} className="border-b border-[var(--color-border)] hover:bg-[var(--surface-raised)]/60">
+                        <td className="py-2 px-3 font-bold text-[var(--ink)]">
+                          {c.cf} <span className="text-[10px] font-normal text-[var(--ink-muted)]">({c.regional})</span>
                         </td>
-                        <td className="py-2 px-2.5 text-center font-mono text-slate-200">{c.ral || 0}</td>
-                        <td className="py-2 px-2.5 text-center font-mono text-emerald-300">{c.ral_classified || 0}</td>
-                        <td className="py-2 px-2.5 text-center font-mono text-sky-300">{c.ral_notes || 0}</td>
-                        <td className="py-2 px-2.5 text-center font-mono text-slate-200">{c.rec || 0}</td>
-                        <td className="py-2 px-2.5 text-center font-mono text-emerald-300">{c.rec_classified || 0}</td>
-                        <td className="py-2 px-2.5 text-center font-mono text-sky-300">{c.rec_notes || 0}</td>
+                        <td className="py-2 px-2.5 text-center font-mono text-[var(--ink)]">{c.ral || 0}</td>
+                        <td className="py-2 px-2.5 text-center font-mono font-semibold text-emerald-500">{c.ral_classified || 0}</td>
+                        <td className="py-2 px-2.5 text-center font-mono font-semibold text-sky-500">{c.ral_notes || 0}</td>
+                        <td className="py-2 px-2.5 text-center font-mono text-[var(--ink)]">{c.rec || 0}</td>
+                        <td className="py-2 px-2.5 text-center font-mono font-semibold text-emerald-500">{c.rec_classified || 0}</td>
+                        <td className="py-2 px-2.5 text-center font-mono font-semibold text-sky-500">{c.rec_notes || 0}</td>
                       </tr>
                     ))}
                   </tbody>
                   <tfoot>
-                    <tr className="bg-white/[0.05] font-bold text-white border-t border-white/15">
+                    <tr className="bg-[var(--surface-raised)] font-bold text-[var(--ink)] border-t border-[var(--color-border-strong)]">
                       <td className="py-2 px-3">TOTAL</td>
                       <td className="py-2 px-2.5 text-center font-mono">{classSummaryCfs.reduce((a, c) => a + (c.ral || 0), 0)}</td>
-                      <td className="py-2 px-2.5 text-center font-mono text-emerald-300">{classSummaryCfs.reduce((a, c) => a + (c.ral_classified || 0), 0)}</td>
-                      <td className="py-2 px-2.5 text-center font-mono text-sky-300">{classSummaryCfs.reduce((a, c) => a + (c.ral_notes || 0), 0)}</td>
+                      <td className="py-2 px-2.5 text-center font-mono text-emerald-500">{classSummaryCfs.reduce((a, c) => a + (c.ral_classified || 0), 0)}</td>
+                      <td className="py-2 px-2.5 text-center font-mono text-sky-500">{classSummaryCfs.reduce((a, c) => a + (c.ral_notes || 0), 0)}</td>
                       <td className="py-2 px-2.5 text-center font-mono">{classSummaryCfs.reduce((a, c) => a + (c.rec || 0), 0)}</td>
-                      <td className="py-2 px-2.5 text-center font-mono text-emerald-300">{classSummaryCfs.reduce((a, c) => a + (c.rec_classified || 0), 0)}</td>
-                      <td className="py-2 px-2.5 text-center font-mono text-sky-300">{classSummaryCfs.reduce((a, c) => a + (c.rec_notes || 0), 0)}</td>
+                      <td className="py-2 px-2.5 text-center font-mono text-emerald-500">{classSummaryCfs.reduce((a, c) => a + (c.rec_classified || 0), 0)}</td>
+                      <td className="py-2 px-2.5 text-center font-mono text-sky-500">{classSummaryCfs.reduce((a, c) => a + (c.rec_notes || 0), 0)}</td>
                     </tr>
                   </tfoot>
                 </table>
               </div>
 
               <div>
-                <div className="text-[11px] font-semibold text-slate-400 uppercase mb-1.5">
+                <div className="text-[11px] font-semibold text-[var(--ink-muted)] uppercase mb-1.5">
                   Pré-visualização para WhatsApp
                 </div>
-                <pre className="p-3 rounded-xl bg-black/40 border border-white/10 text-[11px] text-slate-200 font-mono whitespace-pre-wrap max-h-48 overflow-y-auto">
+                <pre className="p-3 rounded-xl bg-[var(--surface-raised)] border border-[var(--color-border)] text-[11px] text-[var(--ink)] font-mono whitespace-pre-wrap max-h-48 overflow-y-auto">
                   {classSummaryText}
                 </pre>
               </div>
             </div>
 
-            <div className="px-5 py-3 border-t border-white/10 bg-white/[0.02] flex justify-end">
+            <div className="px-5 py-3 border-t border-[var(--color-border)] bg-[var(--surface-raised)] flex justify-end">
               <button
                 onClick={() => setShowClassSummary(false)}
-                className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-300 hover:bg-white/10 transition"
+                className="px-4 py-2 rounded-xl text-xs font-semibold text-[var(--ink)] border border-[var(--color-border)] hover:opacity-80 transition"
               >
                 Fechar
               </button>
