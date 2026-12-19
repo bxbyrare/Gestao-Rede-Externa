@@ -1509,12 +1509,6 @@ export default function GrafanaPage() {
                 Modo Manual Ativo ({syncMeta.manual_updated_by || 'Operador'} · {syncMeta.manual_updated_at || ''})
               </span>
             )}
-            {syncMeta.github_is_stale && (
-              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-red-500/15 border border-red-400/40 text-red-200 font-semibold">
-                <AlertTriangle className="w-3 h-3" />
-                GitHub sem atualização há {Math.floor((syncMeta.github_stale_minutes || 0) / 60)}h {(syncMeta.github_stale_minutes || 0) % 60}min
-              </span>
-            )}
             {syncMeta.status === 'error' && (
               <span className="text-red-400 inline-flex items-center gap-1">
                 <AlertTriangle className="w-3.5 h-3.5" /> Falha na última leitura CSV
