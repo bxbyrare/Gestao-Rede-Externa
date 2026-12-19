@@ -1113,8 +1113,18 @@ export default function GrafanaPage() {
 
   const classSummaryText = useMemo(() => {
     const blocks = classSummaryCfs.map(formatCfClassSummary);
-    return `Resumo Classificação :\n\n${blocks.join('\n\n')}`;
-  }, [classSummaryCfs]);
+    const scopeSuffix =
+      classSummaryScope === 'INTERIOR'
+        ? ' - Grafana - Interior'
+        : classSummaryScope === 'CAPITAL'
+        ? ' - Grafana - Capital'
+        : classSummaryScope === 'ES'
+        ? ' - Grafana - ES'
+        : classSummaryScope === 'visible' && isMyAreasFiltered
+        ? ' - Grafana - Minhas Áreas'
+        : ' - Grafana';
+    return `Resumo Classificação${scopeSuffix} :\n\n${blocks.join('\n\n')}`;
+  }, [classSummaryCfs, classSummaryScope, isMyAreasFiltered]);
 
   const visibleTotals = useMemo<Record<string, RegionalTotals>>(() => {
     if (!isMyAreasFiltered) return totals;
