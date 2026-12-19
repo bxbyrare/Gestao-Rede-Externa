@@ -29,7 +29,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../api/client';
-import { useAuth } from '../state/AuthContext';
+import { isCoordenadorOuSupervisorClaro, useAuth } from '../state/AuthContext';
 import { formatAreaSummary } from '../utils/areaSummary';
 
 interface SyncMeta {
@@ -375,6 +375,7 @@ export default function GrafanaPage() {
   }, [myAreasStorageKey, myAreasActiveKey]);
 
   const [loading, setLoading] = useState(true);
+  const canManageBase = isCoordenadorOuSupervisorClaro(currentUser);
   const [totals, setTotals] = useState<Record<string, RegionalTotals>>({
     ALL: { ral: 0, rec: 0, qualidade: 0 },
     ES: { ral: 0, rec: 0, qualidade: 0 },
@@ -1542,14 +1543,16 @@ export default function GrafanaPage() {
             )}
           </button>
 
-          <button
-            onClick={openManualUploadModal}
-            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/40 text-amber-200 transition"
-            title="Subir manualmente as bases RAL (separa RAL e QUA) e/ou REC"
-          >
-            <Upload className="w-3.5 h-3.5" />
-            Atualizar Base Manual
-          </button>
+          {canManageBase && (
+            <button
+              onClick={openManualUploadModal}
+              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/40 text-amber-200 transition"
+              title="Subir manualmente as bases RAL (separa RAL e QUA) e/ou REC"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              Atualizar Base Manual
+            </button>
+          )}
 
           <button
             onClick={() => setShowClassSummary(true)}
@@ -1560,61 +1563,65 @@ export default function GrafanaPage() {
             Resumo Classificação
           </button>
 
-          <button
-            onClick={() => {
-              setShowCleared(true);
-              fetchCleared();
-            }}
-            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold bg-white/5 hover:bg-white/10 border border-white/10 text-slate-200 transition"
-          >
-            <Archive className="w-3.5 h-3.5 text-amber-400" />
-            Sanadas
-            <span className="px-1.5 py-0.5 rounded-md bg-amber-500/20 text-amber-300 text-[10px]">
-              {clearedTotal}
-            </span>
-          </button>
+          {canManageBase && (
+            <>
+              <button
+                onClick={() => {
+                  setShowCleared(true);
+                  fetchCleared();
+                }}
+                className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold bg-white/5 hover:bg-white/10 border border-white/10 text-slate-200 transition"
+              >
+                <Archive className="w-3.5 h-3.5 text-amber-400" />
+                Sanadas
+                <span className="px-1.5 py-0.5 rounded-md bg-amber-500/20 text-amber-300 text-[10px]">
+                  {clearedTotal}
+                </span>
+              </button>
 
-          <div className="relative" ref={exportMenuRef}>
-            <button
-              onClick={() => setShowExportMenu((v) => !v)}
-              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold bg-[#e20613] hover:bg-[#c80510] text-white transition shadow-lg shadow-[#e20613]/20"
-            >
-              <Download className="w-3.5 h-3.5" />
-              Exportar CSV
-              <ChevronDown className="w-3.5 h-3.5" />
-            </button>
-
-            {showExportMenu && (
-              <div className="absolute right-0 mt-2 w-60 rounded-xl bg-[#10141d] border border-white/15 shadow-2xl p-1.5 z-50">
+              <div className="relative" ref={exportMenuRef}>
                 <button
-                  onClick={() => handleExportCsv('active')}
-                  className="w-full text-left px-3 py-2 rounded-lg text-xs text-slate-200 hover:bg-white/10 transition"
+                  onClick={() => setShowExportMenu((v) => !v)}
+                  className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold bg-[#e20613] hover:bg-[#c80510] text-white transition shadow-lg shadow-[#e20613]/20"
                 >
-                  Base Ativa Completa (RAL + REC)
+                  <Download className="w-3.5 h-3.5" />
+                  Exportar CSV
+                  <ChevronDown className="w-3.5 h-3.5" />
                 </button>
-                {selectedCf && (
-                  <button
-                    onClick={() => handleExportCsv('filtered')}
-                    className="w-full text-left px-3 py-2 rounded-lg text-xs text-emerald-300 hover:bg-white/10 transition"
-                  >
-                    Exportar Parcial ({selectedCf} · {selectedQueue})
-                  </button>
+
+                {showExportMenu && (
+                  <div className="absolute right-0 mt-2 w-60 rounded-xl bg-[#10141d] border border-white/15 shadow-2xl p-1.5 z-50">
+                    <button
+                      onClick={() => handleExportCsv('active')}
+                      className="w-full text-left px-3 py-2 rounded-lg text-xs text-slate-200 hover:bg-white/10 transition"
+                    >
+                      Base Ativa Completa (RAL + REC)
+                    </button>
+                    {selectedCf && (
+                      <button
+                        onClick={() => handleExportCsv('filtered')}
+                        className="w-full text-left px-3 py-2 rounded-lg text-xs text-emerald-300 hover:bg-white/10 transition"
+                      >
+                        Exportar Parcial ({selectedCf} · {selectedQueue})
+                      </button>
+                    )}
+                    <button
+                      onClick={() => handleExportCsv('cleared')}
+                      className="w-full text-left px-3 py-2 rounded-lg text-xs text-amber-300 hover:bg-white/10 transition"
+                    >
+                      Base Apartada (Falhas Sanadas)
+                    </button>
+                    <button
+                      onClick={() => handleExportCsv('all')}
+                      className="w-full text-left px-3 py-2 rounded-lg text-xs text-slate-300 hover:bg-white/10 transition border-t border-white/10 mt-1 pt-2"
+                    >
+                      Tudo (Ativas + Sanadas)
+                    </button>
+                  </div>
                 )}
-                <button
-                  onClick={() => handleExportCsv('cleared')}
-                  className="w-full text-left px-3 py-2 rounded-lg text-xs text-amber-300 hover:bg-white/10 transition"
-                >
-                  Base Apartada (Falhas Sanadas)
-                </button>
-                <button
-                  onClick={() => handleExportCsv('all')}
-                  className="w-full text-left px-3 py-2 rounded-lg text-xs text-slate-300 hover:bg-white/10 transition border-t border-white/10 mt-1 pt-2"
-                >
-                  Tudo (Ativas + Sanadas)
-                </button>
               </div>
-            )}
-          </div>
+            </>
+          )}
         </div>
       </div>
 

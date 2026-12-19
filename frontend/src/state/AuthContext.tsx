@@ -277,6 +277,15 @@ export function isCoordenadorClaro(user: User | null): boolean {
   return role === 'coordenador' && company === 'claro';
 }
 
+export function isCoordenadorOuSupervisorClaro(user: User | null): boolean {
+  if (!user) return false;
+  if (isMasterCoordenador(user)) return true;
+  const role = (user.role || '').trim().toLowerCase();
+  if (['administrador', 'admin'].includes(role)) return true;
+  const company = (user.company || '').trim().toLowerCase();
+  return ['coordenador', 'supervisor'].includes(role) && company === 'claro';
+}
+
 export function hasPermission(user: User | null, perm: string): boolean {
   if (!user) return false;
   if (isMasterCoordenador(user)) return true;

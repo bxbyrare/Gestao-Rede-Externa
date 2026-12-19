@@ -27,7 +27,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../api/client';
-import { useAuth } from '../state/AuthContext';
+import { isCoordenadorOuSupervisorClaro, useAuth } from '../state/AuthContext';
 import { formatAreaSummary } from '../utils/areaSummary';
 
 export type SgoQueueType = 'FO' | 'MDU' | 'GPON' | 'HFC' | 'HFC_MDU';
@@ -357,6 +357,7 @@ export default function SgoPage() {
   }, [myAreasStorageKey, myAreasActiveKey]);
 
   const [loading, setLoading] = useState(true);
+  const canManageBase = isCoordenadorOuSupervisorClaro(currentUser);
   const [totals, setTotals] = useState<Record<string, SgoTotals>>({
     ALL: { fo: 0, mdu: 0, gpon: 0, hfc: 0 },
     INTERIOR: { fo: 0, mdu: 0, gpon: 0, hfc: 0 },
@@ -1573,58 +1574,62 @@ export default function SgoPage() {
             {uploadingEnderecos ? 'Enviando...' : 'Subir Endereços'}
           </button>
 
-          <button
-            onClick={() => {
-              setShowCleared(true);
-              fetchCleared();
-            }}
-            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/30 text-amber-300 transition cursor-pointer"
-          >
-            <Archive className="w-3.5 h-3.5" />
-            Sanadas ({clearedTotal})
-          </button>
+          {canManageBase && (
+            <>
+              <button
+                onClick={() => {
+                  setShowCleared(true);
+                  fetchCleared();
+                }}
+                className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/30 text-amber-300 transition cursor-pointer"
+              >
+                <Archive className="w-3.5 h-3.5" />
+                Sanadas ({clearedTotal})
+              </button>
 
-          <div className="relative" ref={exportMenuRef}>
-            <button
-              onClick={() => setShowExportMenu((v) => !v)}
-              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold bg-white/5 hover:bg-white/10 border border-white/10 text-slate-200 transition cursor-pointer"
-            >
-              <Download className="w-3.5 h-3.5" />
-              Exportar CSV
-              <ChevronDown className="w-3.5 h-3.5" />
-            </button>
-
-            {showExportMenu && (
-              <div className="absolute right-0 mt-2 w-60 rounded-xl bg-[#10141d] border border-white/15 shadow-2xl p-1.5 z-50">
+              <div className="relative" ref={exportMenuRef}>
                 <button
-                  onClick={() => handleExportCsv('active')}
-                  className="w-full text-left px-3 py-2 rounded-lg text-xs text-slate-200 hover:bg-white/10 transition cursor-pointer"
+                  onClick={() => setShowExportMenu((v) => !v)}
+                  className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold bg-white/5 hover:bg-white/10 border border-white/10 text-slate-200 transition cursor-pointer"
                 >
-                  Base SGO Ativa Completa
+                  <Download className="w-3.5 h-3.5" />
+                  Exportar CSV
+                  <ChevronDown className="w-3.5 h-3.5" />
                 </button>
-                {selectedCf && (
-                  <button
-                    onClick={() => handleExportCsv('filtered')}
-                    className="w-full text-left px-3 py-2 rounded-lg text-xs text-emerald-300 hover:bg-white/10 transition cursor-pointer"
-                  >
-                    Exportar Parcial ({selectedCf} · {selectedQueue})
-                  </button>
+
+                {showExportMenu && (
+                  <div className="absolute right-0 mt-2 w-60 rounded-xl bg-[#10141d] border border-white/15 shadow-2xl p-1.5 z-50">
+                    <button
+                      onClick={() => handleExportCsv('active')}
+                      className="w-full text-left px-3 py-2 rounded-lg text-xs text-slate-200 hover:bg-white/10 transition cursor-pointer"
+                    >
+                      Base SGO Ativa Completa
+                    </button>
+                    {selectedCf && (
+                      <button
+                        onClick={() => handleExportCsv('filtered')}
+                        className="w-full text-left px-3 py-2 rounded-lg text-xs text-emerald-300 hover:bg-white/10 transition cursor-pointer"
+                      >
+                        Exportar Parcial ({selectedCf} · {selectedQueue})
+                      </button>
+                    )}
+                    <button
+                      onClick={() => handleExportCsv('cleared')}
+                      className="w-full text-left px-3 py-2 rounded-lg text-xs text-amber-300 hover:bg-white/10 transition cursor-pointer"
+                    >
+                      Base Apartada (Falhas Sanadas)
+                    </button>
+                    <button
+                      onClick={() => handleExportCsv('all')}
+                      className="w-full text-left px-3 py-2 rounded-lg text-xs text-slate-300 hover:bg-white/10 transition border-t border-white/10 mt-1 pt-2 cursor-pointer"
+                    >
+                      Tudo (Ativas + Sanadas)
+                    </button>
+                  </div>
                 )}
-                <button
-                  onClick={() => handleExportCsv('cleared')}
-                  className="w-full text-left px-3 py-2 rounded-lg text-xs text-amber-300 hover:bg-white/10 transition cursor-pointer"
-                >
-                  Base Apartada (Falhas Sanadas)
-                </button>
-                <button
-                  onClick={() => handleExportCsv('all')}
-                  className="w-full text-left px-3 py-2 rounded-lg text-xs text-slate-300 hover:bg-white/10 transition border-t border-white/10 mt-1 pt-2 cursor-pointer"
-                >
-                  Tudo (Ativas + Sanadas)
-                </button>
               </div>
-            )}
-          </div>
+            </>
+          )}
         </div>
       </div>
 
