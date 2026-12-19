@@ -3230,6 +3230,9 @@ def init_db():
             cur.execute("ALTER TABLE grafana_tickets ADD COLUMN IF NOT EXISTS infra_acionada BOOLEAN DEFAULT FALSE;")
             cur.execute("ALTER TABLE grafana_tickets ADD COLUMN IF NOT EXISTS infra_acionada_at TIMESTAMP;")
             cur.execute("ALTER TABLE grafana_tickets ADD COLUMN IF NOT EXISTS infra_wfc_number VARCHAR(80) DEFAULT '';")
+            cur.execute("ALTER TABLE grafana_tickets ADD COLUMN IF NOT EXISTS responsible_items JSONB DEFAULT '[]'::jsonb;")
+            cur.execute("ALTER TABLE grafana_tickets ALTER COLUMN responsible_name TYPE TEXT;")
+            cur.execute("ALTER TABLE grafana_cleared_tickets ALTER COLUMN responsible_name TYPE TEXT;")
         except Exception:
             conn.rollback()
         cur.execute("""
@@ -20141,7 +20144,8 @@ def api_grafana_tickets():
             SELECT id, ticket_key, ticket_type, ticket_number, cf, regional, cf_exec_raw,
                    designation, tipo_ral, is_qualidade, cliente, anorm, abertura_raw, abertura_dt,
                    duracao_raw, resp_code, tecnico_csv, anatel, prejuizo,
-                   status_andamento, responsible_user_id, responsible_name,
+                   status_andamento, responsible_user_id, responsible_tech_id, responsible_name,
+                   COALESCE(responsible_items, '[]'::jsonb) AS responsible_items,
                    COALESCE(distancia, '') AS distancia, COALESCE(referencia, '') AS referencia,
                    COALESCE(endereco, '') AS endereco,
                    COALESCE(infra_acionada, FALSE) AS infra_acionada,
@@ -20202,6 +20206,11 @@ def api_grafana_tickets():
                 "status_andamento": r["status_andamento"] or "Sem classificação",
                 "responsible_user_id": r["responsible_user_id"],
                 "responsible_name": r["responsible_name"] or "",
+                "responsibles": (
+                    r.get("responsible_items")
+                    if isinstance(r.get("responsible_items"), list) and r.get("responsible_items")
+                    else ([{"name": r["responsible_name"], "user_id": r["responsible_user_id"], "tech_id": r.get("responsible_tech_id")}] if r.get("responsible_name") else [])
+                ),
                 "distancia": r.get("distancia") or "",
                 "referencia": r.get("referencia") or "",
                 "endereco": r.get("endereco") or "",
@@ -20392,41 +20401,48 @@ def api_grafana_update_cleared_dist_ref(cleared_id):
         print("[GRAFANA CLEARED DIST-REF ERROR]", e)
         return jsonify({"error": "Falha ao salvar DIST / REF / Endereço no histórico."}), 500
 
-@app.route('/api/grafana/tickets/<int:ticket_id>/responsible', methods=['PUT'])
-@login_required
-def api_grafana_update_responsible(ticket_id):
-    data = request.get_json(silent=True) or {}
-    target_tech_id = data.get("tech_id")
-    target_uid = data.get("user_id")
-    try:
-        conn = get_db()
-        cur = conn.cursor()
-        resp_name = None
-        clean_uid = None
-        clean_tech_id = None
+def _resolve_responsible_list(cur, data):
+    """Resolve até 3 técnicos/usuários responsáveis a partir de `responsibles` ou `tech_id`/`user_id` legado."""
+    raw_list = data.get("responsibles")
+    if isinstance(raw_list, list):
+        candidates = raw_list[:3]
+    elif data.get("tech_id") not in (None, "") or data.get("user_id") not in (None, ""):
+        candidates = [{"tech_id": data.get("tech_id"), "user_id": data.get("user_id"), "name": data.get("name")}]
+    else:
+        candidates = []
 
-        if target_tech_id is not None and str(target_tech_id).strip() != "":
+    resolved = []
+    seen = set()
+    for item in candidates:
+        if not isinstance(item, dict):
+            continue
+        t_id = item.get("tech_id")
+        u_id = item.get("user_id")
+        clean_tid = None
+        clean_uid = None
+        r_name = ""
+
+        if t_id not in (None, ""):
             try:
-                clean_tech_id = int(target_tech_id)
+                clean_tid = int(t_id)
             except (TypeError, ValueError):
-                cur.close()
-                return jsonify({"error": "ID da pessoa inválido."}), 400
-            cur.execute("SELECT id, name FROM technicians WHERE id = %s;", (clean_tech_id,))
+                continue
+            cur.execute("""
+                SELECT t.id AS tech_id, t.name, u.id AS user_id
+                FROM technicians t
+                LEFT JOIN users u ON u.tech_id = t.id
+                WHERE t.id = %s;
+            """, (clean_tid,))
             trow = cur.fetchone()
             if not trow:
-                cur.close()
-                return jsonify({"error": "Pessoa não encontrada na base de Pessoas."}), 404
-            resp_name = format_person_name(trow["name"])
-            cur.execute("SELECT id FROM users WHERE tech_id = %s LIMIT 1;", (clean_tech_id,))
-            linked_u = cur.fetchone()
-            if linked_u:
-                clean_uid = linked_u["id"]
-        elif target_uid is not None and str(target_uid).strip() != "":
+                continue
+            clean_uid = trow.get("user_id")
+            r_name = format_person_name((trow.get("name") or "").strip())
+        elif u_id not in (None, ""):
             try:
-                clean_uid = int(target_uid)
+                clean_uid = int(u_id)
             except (TypeError, ValueError):
-                cur.close()
-                return jsonify({"error": "ID de responsável inválido."}), 400
+                continue
             cur.execute("""
                 SELECT u.id, u.username, u.tech_id, t.name AS tech_name
                 FROM users u
@@ -20435,18 +20451,51 @@ def api_grafana_update_responsible(ticket_id):
             """, (clean_uid,))
             urow = cur.fetchone()
             if not urow:
-                cur.close()
-                return jsonify({"error": "Usuário responsável não encontrado."}), 404
-            clean_tech_id = urow.get("tech_id")
-            raw_display = urow.get("tech_name") or (urow.get("username") or "").replace(".", " ")
-            resp_name = format_person_name(raw_display)
+                continue
+            clean_tid = urow.get("tech_id")
+            r_name = format_person_name((urow.get("tech_name") or (urow.get("username") or "").replace(".", " ")).strip())
+        elif (item.get("name") or "").strip():
+            r_name = format_person_name(str(item.get("name")).strip())
+
+        if not r_name:
+            continue
+        dedup_key = (clean_tid, clean_uid, r_name.lower())
+        if dedup_key in seen:
+            continue
+        seen.add(dedup_key)
+        resolved.append({
+            "tech_id": clean_tid,
+            "user_id": clean_uid,
+            "name": r_name,
+        })
+        if len(resolved) >= 3:
+            break
+
+    joined_name = " / ".join(r["name"] for r in resolved) if resolved else ""
+    first_uid = resolved[0]["user_id"] if resolved else None
+    first_tid = resolved[0]["tech_id"] if resolved else None
+    return resolved, joined_name, first_uid, first_tid
+
+
+@app.route('/api/grafana/tickets/<int:ticket_id>/responsible', methods=['PUT'])
+@login_required
+def api_grafana_update_responsible(ticket_id):
+    data = request.get_json(silent=True) or {}
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        resolved, resp_name, clean_uid, clean_tech_id = _resolve_responsible_list(cur, data)
 
         cur.execute("""
             UPDATE grafana_tickets
-            SET responsible_user_id = %s, responsible_tech_id = %s, responsible_name = %s, updated_at = CURRENT_TIMESTAMP
+            SET responsible_user_id = %s,
+                responsible_tech_id = %s,
+                responsible_name = %s,
+                responsible_items = %s::jsonb,
+                updated_at = CURRENT_TIMESTAMP
             WHERE id = %s
             RETURNING id, ticket_number, responsible_user_id, responsible_tech_id, responsible_name;
-        """, (clean_uid, clean_tech_id, resp_name, ticket_id))
+        """, (clean_uid, clean_tech_id, resp_name or None, json.dumps(resolved, ensure_ascii=False), ticket_id))
         updated = cur.fetchone()
         if not updated:
             cur.close()
@@ -20459,6 +20508,7 @@ def api_grafana_update_responsible(ticket_id):
             "responsible_user_id": updated["responsible_user_id"],
             "responsible_tech_id": updated["responsible_tech_id"],
             "responsible_name": updated["responsible_name"] or "",
+            "responsibles": resolved,
         })
     except Exception as e:
         print("[GRAFANA RESPONSIBLE ERROR]", e)
@@ -20952,6 +21002,12 @@ def _ensure_sgo_tables_ready(cur):
     if _SGO_TABLES_READY:
         return
     if _ensure_sgo_tables_ddl(cur):
+        try:
+            cur.execute("ALTER TABLE sgo_tickets ADD COLUMN IF NOT EXISTS responsible_items JSONB DEFAULT '[]'::jsonb;")
+            cur.execute("ALTER TABLE sgo_tickets ALTER COLUMN responsible_name TYPE TEXT;")
+            cur.execute("ALTER TABLE sgo_cleared_tickets ALTER COLUMN responsible_name TYPE TEXT;")
+        except Exception:
+            pass
         _SGO_TABLES_READY = True
 
 
@@ -22114,6 +22170,7 @@ def api_sgo_tickets():
                    COALESCE(inicio_raw, '') AS inicio_raw, inicio_dt,
                    COALESCE(status_andamento, 'Sem classificação') AS status_andamento,
                    responsible_user_id, COALESCE(responsible_name, '') AS responsible_name,
+                   COALESCE(responsible_items, '[]'::jsonb) AS responsible_items,
                    COALESCE(distancia, '') AS distancia, COALESCE(referencia, '') AS referencia,
                    COALESCE(endereco, '') AS endereco,
                    is_new, first_seen_at
@@ -22174,6 +22231,11 @@ def api_sgo_tickets():
                 "status_andamento": r["status_andamento"] or "Sem classificação",
                 "responsible_user_id": r["responsible_user_id"],
                 "responsible_name": r["responsible_name"] or "",
+                "responsibles": (
+                    r.get("responsible_items")
+                    if isinstance(r.get("responsible_items"), list) and r.get("responsible_items")
+                    else ([{"name": r["responsible_name"], "user_id": r["responsible_user_id"], "tech_id": None}] if r.get("responsible_name") else [])
+                ),
                 "distancia": r["distancia"] or "",
                 "referencia": ref_val,
                 "endereco": endereco_val,
@@ -22462,48 +22524,21 @@ def api_sgo_update_cleared_dist_ref(cleared_id):
 @login_required
 def api_sgo_update_responsible(ticket_id):
     data = request.get_json(silent=True) or {}
-    tech_id = data.get("tech_id")
-    user_id = data.get("user_id")
     try:
         conn = get_db()
         cur = conn.cursor()
         _ensure_sgo_tables_ready(cur)
-
-        resp_uid = None
-        resp_name = ""
-        if tech_id:
-            cur.execute("""
-                SELECT t.id AS tech_id, t.name, u.id AS user_id
-                FROM technicians t
-                LEFT JOIN users u ON u.tech_id = t.id
-                WHERE t.id = %s;
-            """, (int(tech_id),))
-            trow = cur.fetchone()
-            if not trow:
-                cur.close()
-                return jsonify({"error": "Colaborador não encontrado."}), 404
-            resp_uid = trow.get("user_id")
-            resp_name = format_person_name((trow.get("name") or "").strip())
-        elif user_id:
-            cur.execute("""
-                SELECT u.id, u.username, u.name, t.name AS tech_name
-                FROM users u
-                LEFT JOIN technicians t ON u.tech_id = t.id
-                WHERE u.id = %s;
-            """, (int(user_id),))
-            urow = cur.fetchone()
-            if not urow:
-                cur.close()
-                return jsonify({"error": "Usuário não encontrado."}), 404
-            resp_uid = urow["id"]
-            resp_name = format_person_name((urow.get("tech_name") or urow.get("name") or urow["username"]).strip())
+        resolved, resp_name, resp_uid, _ = _resolve_responsible_list(cur, data)
 
         cur.execute("""
             UPDATE sgo_tickets
-            SET responsible_user_id = %s, responsible_name = %s, updated_at = CURRENT_TIMESTAMP
+            SET responsible_user_id = %s,
+                responsible_name = %s,
+                responsible_items = %s::jsonb,
+                updated_at = CURRENT_TIMESTAMP
             WHERE id = %s
             RETURNING id, incident_number, responsible_user_id, responsible_name;
-        """, (resp_uid, resp_name, ticket_id))
+        """, (resp_uid, resp_name, json.dumps(resolved, ensure_ascii=False), ticket_id))
         updated = cur.fetchone()
         if not updated:
             cur.close()
@@ -22515,6 +22550,7 @@ def api_sgo_update_responsible(ticket_id):
             "success": True,
             "responsible_user_id": updated["responsible_user_id"],
             "responsible_name": updated["responsible_name"] or "",
+            "responsibles": resolved,
         })
     except Exception as e:
         print("[SGO RESPONSIBLE ERROR]", e)
