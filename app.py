@@ -19679,6 +19679,8 @@ def api_grafana_dashboard():
 
         cur.execute("SELECT last_sync_at, last_sync_status, last_sync_error FROM grafana_sync_meta WHERE id = 1;")
         meta = cur.fetchone() or {}
+        cur.execute("SELECT ticket_key, COUNT(*) AS cnt FROM grafana_ticket_notes GROUP BY ticket_key;")
+        notes_count_map = {nr["ticket_key"]: int(nr["cnt"] or 0) for nr in (cur.fetchall() or [])}
         cur.close()
 
         cf_map = {}
@@ -19695,6 +19697,10 @@ def api_grafana_dashboard():
                 "new_qualidade": 0,
                 "overdue_ral": 0,
                 "overdue_rec": 0,
+                "ral_classified": 0,
+                "ral_notes": 0,
+                "rec_classified": 0,
+                "rec_notes": 0,
             }
 
         totals = {
@@ -19715,6 +19721,9 @@ def api_grafana_dashboard():
                 continue
             is_qual = bool(r.get("is_qualidade")) or (r.get("tipo_ral") or "").strip().upper() == "QUALIDADE"
             is_new = bool(r.get("is_new"))
+            st_val = (r.get("status_andamento") or "").strip()
+            is_classified = bool(st_val and st_val.lower() != "sem classificação")
+            has_note = notes_count_map.get(r.get("ticket_key"), 0) > 0
             sla = _grafana_compute_sla(ttype, r.get("abertura_dt"), now_brt)
 
             if cf in cf_map:
@@ -19728,6 +19737,10 @@ def api_grafana_dashboard():
                             cf_map[cf]["new_qualidade"] += 1
                     else:
                         cf_map[cf]["ral"] += 1
+                        if is_classified:
+                            cf_map[cf]["ral_classified"] += 1
+                        if has_note:
+                            cf_map[cf]["ral_notes"] += 1
                         totals["ALL"]["ral"] += 1
                         if reg in totals:
                             totals[reg]["ral"] += 1
@@ -19750,6 +19763,10 @@ def api_grafana_dashboard():
                         })
                 else:
                     cf_map[cf]["rec"] += 1
+                    if is_classified:
+                        cf_map[cf]["rec_classified"] += 1
+                    if has_note:
+                        cf_map[cf]["rec_notes"] += 1
                     totals["ALL"]["rec"] += 1
                     if reg in totals:
                         totals[reg]["rec"] += 1

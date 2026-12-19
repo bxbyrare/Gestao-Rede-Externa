@@ -58,6 +58,10 @@ interface CfSummary {
   ral: number;
   rec: number;
   qualidade: number;
+  ral_classified?: number;
+  ral_notes?: number;
+  rec_classified?: number;
+  rec_notes?: number;
   new_ral: number;
   new_rec: number;
   new_qualidade: number;
@@ -447,6 +451,8 @@ export default function GrafanaPage() {
 
   // Manual base upload modal
   const [showManualUpload, setShowManualUpload] = useState(false);
+  const [showClassSummary, setShowClassSummary] = useState(false);
+  const [classSummaryScope, setClassSummaryScope] = useState<'visible' | 'all' | 'INTERIOR' | 'CAPITAL' | 'ES'>('visible');
   const [manualRalFile, setManualRalFile] = useState<File | null>(null);
   const [manualRecFile, setManualRecFile] = useState<File | null>(null);
   const [manualUploading, setManualUploading] = useState(false);
@@ -1085,6 +1091,29 @@ export default function GrafanaPage() {
     return cfs.filter((c) => myAreaSet.has(c.cf));
   }, [cfs, isMyAreasFiltered, myAreaSet]);
 
+  const classSummaryCfs = useMemo(() => {
+    if (classSummaryScope === 'visible') return visibleCfs;
+    if (classSummaryScope === 'all') return cfs;
+    return cfs.filter((c) => c.regional === classSummaryScope);
+  }, [cfs, visibleCfs, classSummaryScope]);
+
+  const classSummaryText = useMemo(() => {
+    const blocks = classSummaryCfs.map((c) => {
+      const ral = c.ral || 0;
+      const ralCls = c.ral_classified || 0;
+      const ralNotes = c.ral_notes || 0;
+      const rec = c.rec || 0;
+      const recCls = c.rec_classified || 0;
+      const recNotes = c.rec_notes || 0;
+      return [
+        c.cf,
+        `RAL = ${ral} , Classificadas = ${ralCls} , Notas = ${ralNotes}`,
+        `REC = ${rec} , Classificadas = ${recCls} , Notas = ${recNotes}`,
+      ].join('\n');
+    });
+    return `Resumo Classificação :\n\n${blocks.join('\n\n')}`;
+  }, [classSummaryCfs]);
+
   const visibleTotals = useMemo<Record<string, RegionalTotals>>(() => {
     if (!isMyAreasFiltered) return totals;
     const base: Record<string, RegionalTotals> = {
@@ -1366,6 +1395,15 @@ export default function GrafanaPage() {
           >
             <Upload className="w-3.5 h-3.5" />
             Atualizar Base Manual
+          </button>
+
+          <button
+            onClick={() => setShowClassSummary(true)}
+            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold bg-white/5 hover:bg-white/10 border border-white/10 text-slate-200 transition"
+            title="Visualizar e copiar resumo simples de classificações de RAL e REC"
+          >
+            <ClipboardList className="w-3.5 h-3.5 text-emerald-400" />
+            Resumo Classificação
           </button>
 
           <button
@@ -4306,6 +4344,130 @@ export default function GrafanaPage() {
               >
                 <Upload className="w-3.5 h-3.5" />
                 {manualUploading ? 'Processando...' : 'Aplicar Base Manual'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Resumo Classificação (RAL e REC) */}
+      {showClassSummary && (
+        <div
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setShowClassSummary(false)}
+        >
+          <div
+            className="w-full max-w-3xl bg-[#0B0F19] border border-white/15 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[88vh]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-4 border-b border-white/10 flex items-center justify-between bg-white/[0.02]">
+              <div className="flex items-center gap-2.5">
+                <ClipboardList className="w-5 h-5 text-emerald-400" />
+                <div>
+                  <h2 className="text-sm font-bold text-white">Resumo Classificação — RAL e REC</h2>
+                  <p className="text-[11px] text-slate-400">
+                    Total ativo, classificadas e tickets com notas por CF
+                  </p>
+                </div>
+              </div>
+              <button
+                onClick={() => setShowClassSummary(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 transition"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 overflow-y-auto">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {([
+                    { id: 'visible', label: isMyAreasFiltered ? 'Minhas Áreas' : 'Todas em Tela' },
+                    { id: 'all', label: 'Todas (16)' },
+                    { id: 'INTERIOR', label: 'Interior' },
+                    { id: 'CAPITAL', label: 'Capital' },
+                    { id: 'ES', label: 'ES' },
+                  ] as const).map((opt) => (
+                    <button
+                      key={opt.id}
+                      onClick={() => setClassSummaryScope(opt.id)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition ${
+                        classSummaryScope === opt.id
+                          ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-300'
+                          : 'bg-white/5 border-white/10 text-slate-300 hover:bg-white/10'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+                <button
+                  onClick={() => copyText('class-summary', classSummaryText)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-bold bg-emerald-600 hover:bg-emerald-500 text-white transition"
+                >
+                  {copiedId === 'class-summary' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                  {copiedId === 'class-summary' ? 'Copiado!' : 'Copiar Resumo'}
+                </button>
+              </div>
+
+              <div className="overflow-x-auto border border-white/10 rounded-xl">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="bg-white/[0.04] text-slate-300 border-b border-white/10 text-[11px] uppercase">
+                      <th className="py-2 px-3">CF</th>
+                      <th className="py-2 px-2.5 text-center">RAL</th>
+                      <th className="py-2 px-2.5 text-center">RAL Classif.</th>
+                      <th className="py-2 px-2.5 text-center">RAL Notas</th>
+                      <th className="py-2 px-2.5 text-center">REC</th>
+                      <th className="py-2 px-2.5 text-center">REC Classif.</th>
+                      <th className="py-2 px-2.5 text-center">REC Notas</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {classSummaryCfs.map((c) => (
+                      <tr key={c.cf} className="border-b border-white/5 hover:bg-white/[0.03]">
+                        <td className="py-2 px-3 font-bold text-white">
+                          {c.cf} <span className="text-[10px] font-normal text-slate-400">({c.regional})</span>
+                        </td>
+                        <td className="py-2 px-2.5 text-center font-mono text-slate-200">{c.ral || 0}</td>
+                        <td className="py-2 px-2.5 text-center font-mono text-emerald-300">{c.ral_classified || 0}</td>
+                        <td className="py-2 px-2.5 text-center font-mono text-sky-300">{c.ral_notes || 0}</td>
+                        <td className="py-2 px-2.5 text-center font-mono text-slate-200">{c.rec || 0}</td>
+                        <td className="py-2 px-2.5 text-center font-mono text-emerald-300">{c.rec_classified || 0}</td>
+                        <td className="py-2 px-2.5 text-center font-mono text-sky-300">{c.rec_notes || 0}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                  <tfoot>
+                    <tr className="bg-white/[0.05] font-bold text-white border-t border-white/15">
+                      <td className="py-2 px-3">TOTAL</td>
+                      <td className="py-2 px-2.5 text-center font-mono">{classSummaryCfs.reduce((a, c) => a + (c.ral || 0), 0)}</td>
+                      <td className="py-2 px-2.5 text-center font-mono text-emerald-300">{classSummaryCfs.reduce((a, c) => a + (c.ral_classified || 0), 0)}</td>
+                      <td className="py-2 px-2.5 text-center font-mono text-sky-300">{classSummaryCfs.reduce((a, c) => a + (c.ral_notes || 0), 0)}</td>
+                      <td className="py-2 px-2.5 text-center font-mono">{classSummaryCfs.reduce((a, c) => a + (c.rec || 0), 0)}</td>
+                      <td className="py-2 px-2.5 text-center font-mono text-emerald-300">{classSummaryCfs.reduce((a, c) => a + (c.rec_classified || 0), 0)}</td>
+                      <td className="py-2 px-2.5 text-center font-mono text-sky-300">{classSummaryCfs.reduce((a, c) => a + (c.rec_notes || 0), 0)}</td>
+                    </tr>
+                  </tfoot>
+                </table>
+              </div>
+
+              <div>
+                <div className="text-[11px] font-semibold text-slate-400 uppercase mb-1.5">
+                  Pré-visualização para WhatsApp
+                </div>
+                <pre className="p-3 rounded-xl bg-black/40 border border-white/10 text-[11px] text-slate-200 font-mono whitespace-pre-wrap max-h-48 overflow-y-auto">
+                  {classSummaryText}
+                </pre>
+              </div>
+            </div>
+
+            <div className="px-5 py-3 border-t border-white/10 bg-white/[0.02] flex justify-end">
+              <button
+                onClick={() => setShowClassSummary(false)}
+                className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-300 hover:bg-white/10 transition"
+              >
+                Fechar
               </button>
             </div>
           </div>
