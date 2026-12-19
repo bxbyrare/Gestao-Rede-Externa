@@ -19126,6 +19126,7 @@ def _ensure_grafana_sync_meta_cols(cur):
         "ALTER TABLE grafana_sync_meta ADD COLUMN IF NOT EXISTS manual_override_active BOOLEAN DEFAULT FALSE;",
         "ALTER TABLE grafana_sync_meta ADD COLUMN IF NOT EXISTS manual_updated_at TIMESTAMP;",
         "ALTER TABLE grafana_sync_meta ADD COLUMN IF NOT EXISTS manual_updated_by VARCHAR(150);",
+        "ALTER TABLE grafana_sync_meta ADD COLUMN IF NOT EXISTS last_sync_by VARCHAR(150);",
         "ALTER TABLE grafana_sync_meta ADD COLUMN IF NOT EXISTS stale_alert_sent_at TIMESTAMP;",
     ]:
         cur.execute(col_sql)
@@ -19783,7 +19784,14 @@ def api_grafana_dashboard():
         """)
         cleared_total = (cur.fetchone() or {}).get("c", 0)
 
-        cur.execute("SELECT last_sync_at, last_sync_status, last_sync_error FROM grafana_sync_meta WHERE id = 1;")
+        _ensure_grafana_sync_meta_cols(cur)
+        cur.execute("""
+            SELECT last_sync_at, last_sync_status, last_sync_error,
+                   manual_override_active, manual_updated_at, manual_updated_by,
+                   last_sync_by, github_last_changed_at
+            FROM grafana_sync_meta
+            WHERE id = 1;
+        """)
         meta = cur.fetchone() or {}
         cur.execute("SELECT ticket_key, COUNT(*) AS cnt FROM grafana_ticket_notes GROUP BY ticket_key;")
         notes_count_map = {nr["ticket_key"]: int(nr["cnt"] or 0) for nr in (cur.fetchall() or [])}
@@ -19938,6 +19946,7 @@ def api_grafana_dashboard():
             "cleared_total": cleared_total,
             "sync": {
                 "last_sync_at": last_sync_iso,
+                "last_sync_by": meta.get("last_sync_by") or meta.get("manual_updated_by") or "",
                 "status": meta.get("last_sync_status") or "pending",
                 "error": meta.get("last_sync_error"),
                 "interval_seconds": GRAFANA_SYNC_INTERVAL_SECONDS,
@@ -20021,9 +20030,9 @@ def api_grafana_manual_upload():
             INSERT INTO grafana_sync_meta (
                 id, last_sync_at, last_sync_status, last_sync_error,
                 ral_count, rec_count, qualidade_count, new_count, cleared_count,
-                manual_override_active, manual_updated_at, manual_updated_by
+                manual_override_active, manual_updated_at, manual_updated_by, last_sync_by
             )
-            VALUES (1, %s, 'manual_override', NULL, %s, %s, %s, %s, %s, TRUE, %s, %s)
+            VALUES (1, %s, 'manual_override', NULL, %s, %s, %s, %s, %s, TRUE, %s, %s, %s)
             ON CONFLICT (id) DO UPDATE SET
                 last_sync_at = EXCLUDED.last_sync_at,
                 last_sync_status = 'manual_override',
@@ -20035,12 +20044,13 @@ def api_grafana_manual_upload():
                 cleared_count = grafana_sync_meta.cleared_count + EXCLUDED.cleared_count,
                 manual_override_active = TRUE,
                 manual_updated_at = EXCLUDED.manual_updated_at,
-                manual_updated_by = EXCLUDED.manual_updated_by;
+                manual_updated_by = EXCLUDED.manual_updated_by,
+                last_sync_by = EXCLUDED.last_sync_by;
         """, (
             now_brt,
             batch_res["ral_count"], batch_res["rec_count"], batch_res["qualidade_count"],
             batch_res["new_active"], batch_res["cleared_now"],
-            now_brt, uploader,
+            now_brt, uploader, uploader,
         ))
         conn.commit()
 

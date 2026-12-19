@@ -34,6 +34,7 @@ import { formatAreaSummary } from '../utils/areaSummary';
 
 interface SyncMeta {
   last_sync_at: string | null;
+  last_sync_by?: string | null;
   status: string;
   error: string | null;
   interval_seconds: number;
@@ -1409,12 +1410,23 @@ export default function GrafanaPage() {
                 syncMeta.manual_updated_at ||
                 ''
               ).match(/\b(\d{2}:\d{2})/)?.[1] || '00:00'}
+              {(syncMeta.manual_updated_by || syncMeta.last_sync_by) && (
+                <span className="font-sans font-semibold opacity-90">
+                  · por {syncMeta.manual_updated_by || syncMeta.last_sync_by}
+                </span>
+              )}
             </span>
           </div>
           <p className="text-xs text-slate-400 mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1">
             <span className="inline-flex items-center gap-1">
               <Clock className="w-3.5 h-3.5 text-slate-400" />
-              Última sincronização: <strong className="text-slate-200">{syncMeta.last_sync_at || 'Aguardando...'}</strong>
+              Última sincronização:{' '}
+              <strong className="text-slate-200">{syncMeta.last_sync_at || 'Aguardando...'}</strong>
+              {(syncMeta.last_sync_by || syncMeta.manual_updated_by) && (
+                <span className="text-slate-300">
+                  ({syncMeta.last_sync_by || syncMeta.manual_updated_by})
+                </span>
+              )}
             </span>
             {syncMeta.manual_updated_at && (
               <>
