@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
   BarChart3,
   CheckCircle2,
   ChevronDown,
@@ -1580,7 +1583,7 @@ const FIGURA1_CANONICAL_AREAS: { cluster: string; code: string; areaCompleta: st
   { cluster: 'Interior', code: 'LGS', areaCompleta: 'LAGOS', areaKey: 'LGS' },
   { cluster: 'Interior', code: 'NOF', areaCompleta: 'NORTE FLUMINENSE', areaKey: 'NOF' },
   { cluster: 'Interior', code: 'BXD', areaCompleta: 'BAIXADA FLUMINENSE', areaKey: 'BXD' },
-  { cluster: 'Interior', code: 'SEF', areaCompleta: 'SERRANA', areaKey: 'SEF' },
+  { cluster: 'Interior', code: 'SEF', areaCompleta: 'SERRA FLUMINENSE', areaKey: 'SEF' },
   { cluster: 'Interior', code: 'SUF', areaCompleta: 'SUL FLUMINENSE', areaKey: 'SUF' },
   { cluster: 'Capital', code: 'NO1', areaCompleta: 'NORTE 1', areaKey: 'NO1' },
   { cluster: 'Capital', code: 'NO2', areaCompleta: 'NORTE 2', areaKey: 'NO2' },
@@ -1640,6 +1643,19 @@ function DimensionamentoTab({ canEdit }: { canEdit: boolean }) {
   const [showRal, setShowRal] = useState(true);
   const [showRec, setShowRec] = useState(true);
   const [showHfc, setShowHfc] = useState(true);
+
+  type DimSortKey = 'regional' | 'displayArea' | 'ral' | 'rec' | 'hfc' | 'gpon' | 'total' | 'colab' | 'media';
+  const [sortKey, setSortKey] = useState<DimSortKey>('media');
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
+
+  function handleToggleSort(key: DimSortKey) {
+    if (sortKey === key) {
+      setSortDir((d) => (d === 'desc' ? 'asc' : 'desc'));
+    } else {
+      setSortKey(key);
+      setSortDir(key === 'regional' || key === 'displayArea' ? 'asc' : 'desc');
+    }
+  }
 
   const PT_MONTHS = ['jan', 'fev', 'mar', 'abr', 'mai', 'jun', 'jul', 'ago', 'set', 'out', 'nov', 'dez'] as const;
 
@@ -1795,8 +1811,25 @@ function DimensionamentoTab({ canEdit }: { canEdit: boolean }) {
       }
     }
 
-    return Array.from(byArea.values());
-  }, [data, scopeFilter, areaFilter, activeMonthsSet, showRal, showRec, showHfc, colabDraft]);
+    return Array.from(byArea.values())
+      .map((item) => {
+        const total = item.ral + item.rec + item.hfc + item.gpon;
+        const media = item.colab > 0 && total > 0 ? total / item.colab : -1;
+        return { ...item, total, media };
+      })
+      .sort((a, b) => {
+        const mul = sortDir === 'asc' ? 1 : -1;
+        if (sortKey === 'regional' || sortKey === 'displayArea') {
+          return a[sortKey].localeCompare(b[sortKey], 'pt-BR') * mul;
+        }
+        const av = a[sortKey];
+        const bv = b[sortKey];
+        if (av === bv) return a.displayArea.localeCompare(b.displayArea, 'pt-BR');
+        if (av < 0 && bv >= 0) return 1;
+        if (bv < 0 && av >= 0) return -1;
+        return (av - bv) * mul;
+      });
+  }, [data, scopeFilter, areaFilter, activeMonthsSet, showRal, showRec, showHfc, colabDraft, sortKey, sortDir]);
 
   const grandTotals = useMemo(() => {
     return filteredSummary.reduce(
@@ -2051,7 +2084,7 @@ function DimensionamentoTab({ canEdit }: { canEdit: boolean }) {
               className="border-white/10 hover:border-emerald-500/40 text-slate-200 text-xs"
             >
               <Download className="w-3.5 h-3.5 mr-1.5 text-emerald-400" />
-              Baixar CSV
+              Baixar Cálculo (.csv)
             </Button>
           </div>
         </div>
@@ -2194,15 +2227,37 @@ function DimensionamentoTab({ canEdit }: { canEdit: boolean }) {
           <table className="w-full text-xs text-left border-collapse">
             <thead>
               <tr className="bg-white/[0.04] text-slate-300 border-b border-white/10">
-                <th className="py-2.5 px-4 font-bold">Cluster</th>
-                <th className="py-2.5 px-3 font-bold">Areas</th>
-                {showRal && <th className="py-2.5 px-3 text-center font-bold text-red-300">RAL</th>}
-                {showRec && <th className="py-2.5 px-3 text-center font-bold text-sky-300">REC</th>}
-                {showHfc && <th className="py-2.5 px-3 text-center font-bold text-amber-300">HFC</th>}
-                {showHfc && <th className="py-2.5 px-3 text-center font-bold text-purple-300">GPON</th>}
-                <th className="py-2.5 px-3 text-center font-bold">Total</th>
-                <th className="py-2.5 px-3 text-center font-bold">Equipes</th>
-                <th className="py-2.5 px-3 text-center font-bold">Média/Técnico</th>
+                {(
+                  [
+                    { key: 'regional', label: 'Cluster', align: 'left', color: '' },
+                    { key: 'displayArea', label: 'Areas', align: 'left', color: '' },
+                    ...(showRal ? [{ key: 'ral' as DimSortKey, label: 'RAL', align: 'center', color: 'text-red-300' }] : []),
+                    ...(showRec ? [{ key: 'rec' as DimSortKey, label: 'REC', align: 'center', color: 'text-sky-300' }] : []),
+                    ...(showHfc ? [{ key: 'hfc' as DimSortKey, label: 'HFC', align: 'center', color: 'text-amber-300' }] : []),
+                    ...(showHfc ? [{ key: 'gpon' as DimSortKey, label: 'GPON', align: 'center', color: 'text-purple-300' }] : []),
+                    { key: 'total', label: 'Total', align: 'center', color: '' },
+                    { key: 'colab', label: 'Equipes', align: 'center', color: '' },
+                    { key: 'media', label: 'Média/Técnico', align: 'center', color: 'text-emerald-300' },
+                  ] as { key: DimSortKey; label: string; align: 'left' | 'center'; color: string }[]
+                ).map((col) => {
+                  const active = sortKey === col.key;
+                  const Icon = active ? (sortDir === 'asc' ? ArrowUp : ArrowDown) : ArrowUpDown;
+                  return (
+                    <th key={col.key} className={`py-2.5 px-3 font-bold whitespace-nowrap ${col.color}`}>
+                      <button
+                        type="button"
+                        onClick={() => handleToggleSort(col.key)}
+                        className={`inline-flex items-center gap-1 hover:text-white transition cursor-pointer ${
+                          col.align === 'center' ? 'justify-center w-full' : ''
+                        }`}
+                        title="Ordenar por maior, menor ou ordem alfabética"
+                      >
+                        <span>{col.label}</span>
+                        <Icon className={`w-3 h-3 ${active ? 'text-red-400' : 'opacity-45'}`} />
+                      </button>
+                    </th>
+                  );
+                })}
               </tr>
             </thead>
             <tbody className="divide-y divide-white/5">
@@ -2215,37 +2270,37 @@ function DimensionamentoTab({ canEdit }: { canEdit: boolean }) {
               ) : (
                 filteredSummary.map((r) => {
                   const isGponRj = r.area === 'GPON_RJ';
-                  const rowTot = r.ral + r.rec + r.hfc + r.gpon;
-                  const ratio = r.colab > 0 && rowTot > 0 ? (rowTot / r.colab).toFixed(2).replace('.', ',') : '';
+                  const rowTot = r.total;
+                  const ratio = r.media >= 0 ? r.media.toFixed(2).replace('.', ',') : '-';
                   return (
                     <tr key={r.area} className="hover:bg-white/[0.03]">
-                      <td className="py-2 px-4 font-semibold text-slate-300 whitespace-nowrap">{r.regional}</td>
+                      <td className="py-2 px-3 font-semibold text-slate-300 whitespace-nowrap">{r.regional}</td>
                       <td className="py-2 px-3 font-bold text-slate-100 whitespace-nowrap">{r.displayArea}</td>
                       {showRal && (
                         <td className="py-2 px-3 text-center font-mono text-red-300">
-                          {isGponRj ? '' : r.ral > 0 ? r.ral : ''}
+                          {isGponRj ? '-' : r.ral > 0 ? r.ral : '-'}
                         </td>
                       )}
                       {showRec && (
                         <td className="py-2 px-3 text-center font-mono text-sky-300">
-                          {isGponRj ? '' : r.rec > 0 ? r.rec : ''}
+                          {isGponRj ? '-' : r.rec > 0 ? r.rec : '-'}
                         </td>
                       )}
                       {showHfc && (
                         <td className="py-2 px-3 text-center font-mono text-amber-300">
-                          {isGponRj ? '' : r.hfc > 0 ? r.hfc : ''}
+                          {isGponRj ? '-' : r.hfc > 0 ? r.hfc : '-'}
                         </td>
                       )}
                       {showHfc && (
                         <td className="py-2 px-3 text-center font-mono text-purple-300">
-                          {r.gpon > 0 ? r.gpon : ''}
+                          {r.gpon > 0 ? r.gpon : '-'}
                         </td>
                       )}
                       <td className="py-2 px-3 text-center font-mono font-bold text-white">
-                        {rowTot > 0 ? rowTot : ''}
+                        {rowTot > 0 ? rowTot : '-'}
                       </td>
                       <td className="py-2 px-3 text-center font-mono text-slate-200">
-                        {r.colab > 0 ? r.colab.toLocaleString('pt-BR') : ''}
+                        {r.colab > 0 ? r.colab.toLocaleString('pt-BR') : '-'}
                       </td>
                       <td className="py-2 px-3 text-center font-mono text-emerald-300">{ratio}</td>
                     </tr>
@@ -2254,19 +2309,19 @@ function DimensionamentoTab({ canEdit }: { canEdit: boolean }) {
               )}
               {filteredSummary.length > 0 && (
                 <tr className="bg-white/[0.05] border-t border-white/15 font-extrabold">
-                  <td className="py-2.5 px-4 text-white" colSpan={2}>
+                  <td className="py-2.5 px-3 text-white" colSpan={2}>
                     Total Geral
                   </td>
-                  {showRal && <td className="py-2.5 px-3 text-center font-mono text-red-300">{grandTotals.ral}</td>}
-                  {showRec && <td className="py-2.5 px-3 text-center font-mono text-sky-300">{grandTotals.rec}</td>}
-                  {showHfc && <td className="py-2.5 px-3 text-center font-mono text-amber-300">{grandTotals.hfc}</td>}
-                  {showHfc && <td className="py-2.5 px-3 text-center font-mono text-purple-300">{grandTotals.gpon}</td>}
-                  <td className="py-2.5 px-3 text-center font-mono text-emerald-400">{grandTotals.total}</td>
+                  {showRal && <td className="py-2.5 px-3 text-center font-mono text-red-300">{grandTotals.ral > 0 ? grandTotals.ral : '-'}</td>}
+                  {showRec && <td className="py-2.5 px-3 text-center font-mono text-sky-300">{grandTotals.rec > 0 ? grandTotals.rec : '-'}</td>}
+                  {showHfc && <td className="py-2.5 px-3 text-center font-mono text-amber-300">{grandTotals.hfc > 0 ? grandTotals.hfc : '-'}</td>}
+                  {showHfc && <td className="py-2.5 px-3 text-center font-mono text-purple-300">{grandTotals.gpon > 0 ? grandTotals.gpon : '-'}</td>}
+                  <td className="py-2.5 px-3 text-center font-mono text-emerald-400">{grandTotals.total > 0 ? grandTotals.total : '-'}</td>
                   <td className="py-2.5 px-3 text-center font-mono text-white">
-                    {grandTotals.colab.toLocaleString('pt-BR')}
+                    {grandTotals.colab > 0 ? grandTotals.colab.toLocaleString('pt-BR') : '-'}
                   </td>
                   <td className="py-2.5 px-3 text-center font-mono text-emerald-300">
-                    {grandTotals.colab > 0 ? (grandTotals.total / grandTotals.colab).toFixed(2).replace('.', ',') : ''}
+                    {grandTotals.colab > 0 && grandTotals.total > 0 ? (grandTotals.total / grandTotals.colab).toFixed(2).replace('.', ',') : '-'}
                   </td>
                 </tr>
               )}

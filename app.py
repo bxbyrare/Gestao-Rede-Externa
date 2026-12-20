@@ -24313,7 +24313,7 @@ _DIM_CANONICAL_ROWS = [
     ("Interior", "LGS", "LAGOS"),
     ("Interior", "NOF", "NORTE FLUMINENSE"),
     ("Interior", "BXD", "BAIXADA FLUMINENSE"),
-    ("Interior", "SEF", "SERRANA"),
+    ("Interior", "SEF", "SERRA FLUMINENSE"),
     ("Interior", "SUF", "SUL FLUMINENSE"),
     ("Capital", "NO1", "NORTE 1"),
     ("Capital", "NO2", "NORTE 2"),
@@ -24340,6 +24340,7 @@ _DIM_AREA_SYNONYMS = {
     "SEF": "SEF",
     "SERRANA": "SEF",
     "SERRA FLUMINENSE": "SEF",
+    "SERRA FLUNINENSE": "SEF",
     "SUF": "SUF",
     "SUL FLUMINENSE": "SUF",
     "NO1": "NO1",
@@ -24790,8 +24791,18 @@ def api_export_dimensionamento_csv():
         _ensure_base_de_dados_tables(cur)
         _ensure_dimensionamento_tables(cur)
         agg = _dim_aggregate_from_db(cur)
-        cur.execute("SELECT area, qtd_colaboradores FROM dimensionamento_colaboradores;")
-        colab_map = {str(r['area']).upper(): float(r['qtd_colaboradores'] or 0) for r in cur.fetchall()}
+        cur.execute("""
+            SELECT area,
+                   COALESCE(supervisor, 0) AS supervisor,
+                   COALESCE(ponto_focal, 0) AS ponto_focal,
+                   COALESCE(tec_proprio_uni, 0) AS tec_proprio_uni,
+                   COALESCE(tec_proprio_madrugada, 0) AS tec_proprio_madrugada,
+                   COALESCE(equipe_parceira_dupla, 0) AS equipe_parceira_dupla,
+                   COALESCE(equipe_parceira_madrugada, 0) AS equipe_parceira_madrugada,
+                   COALESCE(qtd_colaboradores, 0) AS qtd_colaboradores
+            FROM dimensionamento_colaboradores;
+        """)
+        colab_map = {str(r['area']).upper(): r for r in cur.fetchall()}
         cur.close()
         conn.close()
 
@@ -24806,7 +24817,7 @@ def api_export_dimensionamento_csv():
                 continue
             if scope == 'ES' and uf != 'ES':
                 continue
-            if scope == 'CAPITAL' and reg != 'Capital':
+            if scope == 'CAPITAL' and reg not in ('Capital', 'GPON_RJ'):
                 continue
             if scope == 'INTERIOR' and reg != 'Interior':
                 continue
@@ -24817,28 +24828,46 @@ def api_export_dimensionamento_csv():
             summary_by_area[a]["hfc"] += vals["hfc"] if inc_hfc else 0
             summary_by_area[a]["gpon"] += vals.get("gpon", 0) if inc_hfc else 0
 
+        export_rows = []
+        for a, row in summary_by_area.items():
+            cm = colab_map.get(a, {})
+            colab = float(cm.get("qtd_colaboradores") or 0)
+            tot = row["ral"] + row["rec"] + row["hfc"] + row["gpon"]
+            media = (tot / colab) if (colab > 0 and tot > 0) else 0.0
+            export_rows.append((media, a, row, cm, colab, tot))
+
+        export_rows.sort(key=lambda x: (-x[0], x[1]))
+
         output = io.StringIO()
         output.write('\ufeff')
         writer = safe_csv_writer(output, delimiter=';')
-        writer.writerow(["Cluster", "Areas", "RAL", "REC", "HFC", "GPON", "Total", "Equipes", "Média/Técnico"])
-        for a in sorted(summary_by_area.keys()):
-            row = summary_by_area[a]
-            colab = colab_map.get(a, 0)
-            tot = row["ral"] + row["rec"] + row["hfc"] + row["gpon"]
-            media = round(tot / colab, 2) if colab > 0 else ""
+        writer.writerow([
+            "Cluster", "Areas", "RAL", "REC", "HFC", "GPON", "Total", "Equipes", "Média/Técnico",
+            "Supervisor", "Ponto Focal", "Tec_Proprio (Uni)", "Tec_Proprio - Madrugada",
+            "Equipe Parceira (Dupla)", "Equipe Parceira - Madrugada"
+        ])
+        for media, a, row, cm, colab, tot in export_rows:
             disp_area = "RJ" if a == "GPON_RJ" else a
+            is_gpon_rj = (a == "GPON_RJ")
             writer.writerow([
-                row["regional"], disp_area,
-                "" if a == "GPON_RJ" else (row["ral"] if inc_ral and row["ral"] > 0 else ""),
-                "" if a == "GPON_RJ" else (row["rec"] if inc_rec and row["rec"] > 0 else ""),
-                "" if a == "GPON_RJ" else (row["hfc"] if inc_hfc and row["hfc"] > 0 else ""),
-                row["gpon"] if inc_hfc and row["gpon"] > 0 else "",
-                tot if tot > 0 else "",
-                colab if colab > 0 else "",
-                media,
+                row["regional"],
+                disp_area,
+                "-" if (is_gpon_rj or not inc_ral or row["ral"] <= 0) else row["ral"],
+                "-" if (is_gpon_rj or not inc_rec or row["rec"] <= 0) else row["rec"],
+                "-" if (is_gpon_rj or not inc_hfc or row["hfc"] <= 0) else row["hfc"],
+                "-" if (not inc_hfc or row["gpon"] <= 0) else row["gpon"],
+                "-" if tot <= 0 else tot,
+                "-" if colab <= 0 else str(round(colab, 2)).replace('.', ','),
+                "-" if (colab <= 0 or tot <= 0) else f"{media:.2f}".replace('.', ','),
+                cm.get("supervisor", 0),
+                cm.get("ponto_focal", 0),
+                cm.get("tec_proprio_uni", 0),
+                cm.get("tec_proprio_madrugada", 0),
+                cm.get("equipe_parceira_dupla", 0),
+                cm.get("equipe_parceira_madrugada", 0),
             ])
 
-        filename = f"dimensionamento_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}.csv"
+        filename = f"dimensionamento_calculo_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}.csv"
         return Response(
             output.getvalue().encode('utf-8-sig'),
             mimetype="text/csv",
