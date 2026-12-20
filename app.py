@@ -24250,7 +24250,8 @@ def _dim_norm(val):
 
 _DIM_EXCLUDED_AREAS = {
     '', '#n/a', '#na', 'n/a', 'na', '0', 'null', 'none', '-',
-    'norce_ce', 'norce ce', 'serra_es', 'serra es', 'swap',
+    'norce_ce', 'norce ce', 'norce_es', 'norce es',
+    'serra_es', 'serra es', 'sul 3', 'sul_3', 'sul3', 'swap',
 }
 
 
@@ -24522,7 +24523,7 @@ def _dim_aggregate_from_db(cur):
     meta_rows = {r['slot_key']: r for r in cur.fetchall()}
 
     cache_key_obj = [
-        "v3",
+        "v4",
         [
             [
                 k,
