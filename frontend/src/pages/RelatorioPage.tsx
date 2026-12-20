@@ -1555,7 +1555,7 @@ interface DimBaseMeta {
 
 interface DimAreaInfo {
   area: string;
-  regional: 'Capital' | 'Interior' | 'ES';
+  regional: 'Capital' | 'Interior' | 'ES' | 'GPON_RJ';
   uf: 'RJ' | 'ES';
   supervisor: number;
   ponto_focal: number;
@@ -1576,21 +1576,21 @@ interface DimColabDraft {
 }
 
 const FIGURA1_CANONICAL_AREAS: { cluster: string; code: string; areaCompleta: string; areaKey: string }[] = [
-  { cluster: 'Interior', code: 'MTP', areaCompleta: 'METROPOLITANA', areaKey: 'METROPOLITANA' },
-  { cluster: 'Interior', code: 'LGS', areaCompleta: 'LAGOS', areaKey: 'LAGOS' },
-  { cluster: 'Interior', code: 'NOF', areaCompleta: 'NORTE FLUMINENSE', areaKey: 'NORTE FLUMINENSE' },
-  { cluster: 'Interior', code: 'BXD', areaCompleta: 'BAIXADA FLUMINENSE', areaKey: 'BAIXADA FLUMINENSE' },
-  { cluster: 'Interior', code: 'SEF', areaCompleta: 'SERRANA', areaKey: 'SERRA FLUMINENSE' },
-  { cluster: 'Interior', code: 'SUF', areaCompleta: 'SUL FLUMINENSE', areaKey: 'SUL FLUMINENSE' },
-  { cluster: 'Capital', code: 'NO1', areaCompleta: 'NORTE 1', areaKey: 'NORTE 1 RJ' },
-  { cluster: 'Capital', code: 'NO2', areaCompleta: 'NORTE 2', areaKey: 'NORTE 2 RJ' },
-  { cluster: 'Capital', code: 'NO3', areaCompleta: 'NORTE 3', areaKey: 'NORTE 3 RJ' },
-  { cluster: 'Capital', code: 'CZS', areaCompleta: 'SUL 1', areaKey: 'SUL 1 RJ' },
-  { cluster: 'Capital', code: 'SUL2', areaCompleta: 'SUL 2', areaKey: 'SUL 2 RJ' },
-  { cluster: 'Capital', code: 'OE1', areaCompleta: 'OESTE', areaKey: 'OESTE RJ' },
-  { cluster: 'ES', code: 'NO_ES', areaCompleta: 'NORTE_ES', areaKey: 'NORTE ES' },
-  { cluster: 'ES', code: 'MTP_ES', areaCompleta: 'METROPOLITANA_ES', areaKey: 'MTP SUL ES' },
-  { cluster: 'ES', code: 'SUL_ES', areaCompleta: 'SUL_ES', areaKey: 'SUL ES' },
+  { cluster: 'Interior', code: 'MTP', areaCompleta: 'METROPOLITANA', areaKey: 'MTP' },
+  { cluster: 'Interior', code: 'LGS', areaCompleta: 'LAGOS', areaKey: 'LGS' },
+  { cluster: 'Interior', code: 'NOF', areaCompleta: 'NORTE FLUMINENSE', areaKey: 'NOF' },
+  { cluster: 'Interior', code: 'BXD', areaCompleta: 'BAIXADA FLUMINENSE', areaKey: 'BXD' },
+  { cluster: 'Interior', code: 'SEF', areaCompleta: 'SERRANA', areaKey: 'SEF' },
+  { cluster: 'Interior', code: 'SUF', areaCompleta: 'SUL FLUMINENSE', areaKey: 'SUF' },
+  { cluster: 'Capital', code: 'NO1', areaCompleta: 'NORTE 1', areaKey: 'NO1' },
+  { cluster: 'Capital', code: 'NO2', areaCompleta: 'NORTE 2', areaKey: 'NO2' },
+  { cluster: 'Capital', code: 'NO3', areaCompleta: 'NORTE 3', areaKey: 'NO3' },
+  { cluster: 'Capital', code: 'CZS', areaCompleta: 'SUL 1', areaKey: 'CZS' },
+  { cluster: 'Capital', code: 'SUL2', areaCompleta: 'SUL 2', areaKey: 'SUL2' },
+  { cluster: 'Capital', code: 'OE1', areaCompleta: 'OESTE', areaKey: 'OE1' },
+  { cluster: 'ES', code: 'NO_ES', areaCompleta: 'NORTE_ES', areaKey: 'NO_ES' },
+  { cluster: 'ES', code: 'MTP_ES', areaCompleta: 'METROPOLITANA_ES', areaKey: 'MTP_ES' },
+  { cluster: 'ES', code: 'SUL_ES', areaCompleta: 'SUL_ES', areaKey: 'SUL_ES' },
   { cluster: 'GPON_RJ', code: 'RJ', areaCompleta: 'GPON', areaKey: 'GPON_RJ' },
 ];
 
@@ -1606,12 +1606,13 @@ function computeColabTotal(d?: DimColabDraft): number {
 
 interface DimRecord {
   area: string;
-  regional: 'Capital' | 'Interior' | 'ES';
+  regional: 'Capital' | 'Interior' | 'ES' | 'GPON_RJ';
   uf: 'RJ' | 'ES';
   mes: string;
   ral: number;
   rec: number;
   hfc: number;
+  gpon?: number;
 }
 
 interface DimResponse {
@@ -1710,23 +1711,25 @@ function DimensionamentoTab({ canEdit }: { canEdit: boolean }) {
     if (!data) return [];
     const byArea = new Map<
       string,
-      { area: string; regional: string; uf: string; colab: number; ral: number; rec: number; hfc: number }
+      { area: string; displayArea: string; regional: string; uf: string; colab: number; ral: number; rec: number; hfc: number; gpon: number }
     >();
 
     for (const a of data.areas || []) {
       if (scopeFilter === 'RJ' && a.uf !== 'RJ') continue;
       if (scopeFilter === 'ES' && a.uf !== 'ES') continue;
-      if (scopeFilter === 'CAPITAL' && a.regional !== 'Capital') continue;
+      if (scopeFilter === 'CAPITAL' && a.regional !== 'Capital' && a.regional !== 'GPON_RJ') continue;
       if (scopeFilter === 'INTERIOR' && a.regional !== 'Interior') continue;
       if (areaFilter && a.area !== areaFilter) continue;
       byArea.set(a.area, {
         area: a.area,
+        displayArea: a.area === 'GPON_RJ' ? 'RJ' : a.area,
         regional: a.regional,
         uf: a.uf,
         colab: colabDraft[a.area] ? computeColabTotal(colabDraft[a.area]) : Number(a.qtd_colaboradores ?? 0),
         ral: 0,
         rec: 0,
         hfc: 0,
+        gpon: 0,
       });
     }
 
@@ -1736,24 +1739,26 @@ function DimensionamentoTab({ canEdit }: { canEdit: boolean }) {
       if (!entry) continue;
       if (showRal) entry.ral += rec.ral;
       if (showRec) entry.rec += rec.rec;
-      if (showHfc) entry.hfc += rec.hfc;
+      if (showHfc) {
+        entry.hfc += rec.hfc;
+        entry.gpon += rec.gpon || 0;
+      }
     }
 
-    return Array.from(byArea.values())
-      .filter((r) => r.ral > 0 || r.rec > 0 || r.hfc > 0 || r.colab > 0)
-      .sort((a, b) => a.area.localeCompare(b.area, 'pt-BR'));
+    return Array.from(byArea.values());
   }, [data, scopeFilter, areaFilter, mesFilter, showRal, showRec, showHfc, colabDraft]);
 
   const grandTotals = useMemo(() => {
     return filteredSummary.reduce(
       (acc, r) => ({
-        colab: acc.colab + r.colab,
+        colab: Number((acc.colab + r.colab).toFixed(2)),
         ral: acc.ral + r.ral,
         rec: acc.rec + r.rec,
         hfc: acc.hfc + r.hfc,
-        total: acc.total + r.ral + r.rec + r.hfc,
+        gpon: acc.gpon + r.gpon,
+        total: acc.total + r.ral + r.rec + r.hfc + r.gpon,
       }),
-      { colab: 0, ral: 0, rec: 0, hfc: 0, total: 0 }
+      { colab: 0, ral: 0, rec: 0, hfc: 0, gpon: 0, total: 0 }
     );
   }, [filteredSummary]);
 
@@ -2075,15 +2080,15 @@ function DimensionamentoTab({ canEdit }: { canEdit: boolean }) {
           <table className="w-full text-xs text-left border-collapse">
             <thead>
               <tr className="bg-white/[0.04] text-slate-300 border-b border-white/10">
-                <th className="py-2.5 px-4 font-bold">Área (SubCluster)</th>
-                <th className="py-2.5 px-3 font-bold">UF</th>
-                <th className="py-2.5 px-3 font-bold">Regional</th>
-                <th className="py-2.5 px-3 text-center font-bold">Colaboradores</th>
+                <th className="py-2.5 px-4 font-bold">Cluster</th>
+                <th className="py-2.5 px-3 font-bold">Areas</th>
                 {showRal && <th className="py-2.5 px-3 text-center font-bold text-red-300">RAL</th>}
                 {showRec && <th className="py-2.5 px-3 text-center font-bold text-sky-300">REC</th>}
                 {showHfc && <th className="py-2.5 px-3 text-center font-bold text-amber-300">HFC</th>}
+                {showHfc && <th className="py-2.5 px-3 text-center font-bold text-purple-300">GPON</th>}
                 <th className="py-2.5 px-3 text-center font-bold">Total</th>
-                <th className="py-2.5 px-3 text-center font-bold">Acion./Colab.</th>
+                <th className="py-2.5 px-3 text-center font-bold">Equipes</th>
+                <th className="py-2.5 px-3 text-center font-bold">Média/Técnico</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-white/5">
@@ -2095,30 +2100,39 @@ function DimensionamentoTab({ canEdit }: { canEdit: boolean }) {
                 </tr>
               ) : (
                 filteredSummary.map((r) => {
-                  const rowTot = r.ral + r.rec + r.hfc;
-                  const ratio = r.colab > 0 ? (rowTot / r.colab).toFixed(1) : '-';
+                  const isGponRj = r.area === 'GPON_RJ';
+                  const rowTot = r.ral + r.rec + r.hfc + r.gpon;
+                  const ratio = r.colab > 0 && rowTot > 0 ? (rowTot / r.colab).toFixed(2).replace('.', ',') : '';
                   return (
                     <tr key={r.area} className="hover:bg-white/[0.03]">
-                      <td className="py-2 px-4 font-bold text-slate-100 whitespace-nowrap">{r.area}</td>
-                      <td className="py-2 px-3 font-mono text-slate-300">{r.uf}</td>
-                      <td className="py-2 px-3 text-slate-400">{r.regional}</td>
-                      <td className="py-2 px-3 text-center font-mono text-white">{r.colab}</td>
+                      <td className="py-2 px-4 font-semibold text-slate-300 whitespace-nowrap">{r.regional}</td>
+                      <td className="py-2 px-3 font-bold text-slate-100 whitespace-nowrap">{r.displayArea}</td>
                       {showRal && (
                         <td className="py-2 px-3 text-center font-mono text-red-300">
-                          {r.ral > 0 ? r.ral : ''}
+                          {isGponRj ? '' : r.ral > 0 ? r.ral : ''}
                         </td>
                       )}
                       {showRec && (
                         <td className="py-2 px-3 text-center font-mono text-sky-300">
-                          {r.rec > 0 ? r.rec : ''}
+                          {isGponRj ? '' : r.rec > 0 ? r.rec : ''}
                         </td>
                       )}
                       {showHfc && (
                         <td className="py-2 px-3 text-center font-mono text-amber-300">
-                          {r.hfc > 0 ? r.hfc : ''}
+                          {isGponRj ? '' : r.hfc > 0 ? r.hfc : ''}
                         </td>
                       )}
-                      <td className="py-2 px-3 text-center font-mono font-bold text-white">{rowTot}</td>
+                      {showHfc && (
+                        <td className="py-2 px-3 text-center font-mono text-purple-300">
+                          {r.gpon > 0 ? r.gpon : ''}
+                        </td>
+                      )}
+                      <td className="py-2 px-3 text-center font-mono font-bold text-white">
+                        {rowTot > 0 ? rowTot : ''}
+                      </td>
+                      <td className="py-2 px-3 text-center font-mono text-slate-200">
+                        {r.colab > 0 ? r.colab.toLocaleString('pt-BR') : ''}
+                      </td>
                       <td className="py-2 px-3 text-center font-mono text-emerald-300">{ratio}</td>
                     </tr>
                   );
@@ -2126,16 +2140,19 @@ function DimensionamentoTab({ canEdit }: { canEdit: boolean }) {
               )}
               {filteredSummary.length > 0 && (
                 <tr className="bg-white/[0.05] border-t border-white/15 font-extrabold">
-                  <td className="py-2.5 px-4 text-white" colSpan={3}>
+                  <td className="py-2.5 px-4 text-white" colSpan={2}>
                     Total Geral
                   </td>
-                  <td className="py-2.5 px-3 text-center font-mono text-white">{grandTotals.colab}</td>
                   {showRal && <td className="py-2.5 px-3 text-center font-mono text-red-300">{grandTotals.ral}</td>}
                   {showRec && <td className="py-2.5 px-3 text-center font-mono text-sky-300">{grandTotals.rec}</td>}
                   {showHfc && <td className="py-2.5 px-3 text-center font-mono text-amber-300">{grandTotals.hfc}</td>}
+                  {showHfc && <td className="py-2.5 px-3 text-center font-mono text-purple-300">{grandTotals.gpon}</td>}
                   <td className="py-2.5 px-3 text-center font-mono text-emerald-400">{grandTotals.total}</td>
+                  <td className="py-2.5 px-3 text-center font-mono text-white">
+                    {grandTotals.colab.toLocaleString('pt-BR')}
+                  </td>
                   <td className="py-2.5 px-3 text-center font-mono text-emerald-300">
-                    {grandTotals.colab > 0 ? (grandTotals.total / grandTotals.colab).toFixed(1) : '-'}
+                    {grandTotals.colab > 0 ? (grandTotals.total / grandTotals.colab).toFixed(2).replace('.', ',') : ''}
                   </td>
                 </tr>
               )}

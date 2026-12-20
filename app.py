@@ -24216,14 +24216,90 @@ def _dim_is_na(val):
     return n in ('', 'na', 'n/a', 'null', 'none', '-')
 
 
-def _dim_classify_area(area_raw):
+_DIM_CANONICAL_ROWS = [
+    ("Interior", "MTP", "METROPOLITANA"),
+    ("Interior", "LGS", "LAGOS"),
+    ("Interior", "NOF", "NORTE FLUMINENSE"),
+    ("Interior", "BXD", "BAIXADA FLUMINENSE"),
+    ("Interior", "SEF", "SERRANA"),
+    ("Interior", "SUF", "SUL FLUMINENSE"),
+    ("Capital", "NO1", "NORTE 1"),
+    ("Capital", "NO2", "NORTE 2"),
+    ("Capital", "NO3", "NORTE 3"),
+    ("Capital", "CZS", "SUL 1"),
+    ("Capital", "SUL2", "SUL 2"),
+    ("Capital", "OE1", "OESTE"),
+    ("ES", "NO_ES", "NORTE_ES"),
+    ("ES", "MTP_ES", "METROPOLITANA_ES"),
+    ("ES", "SUL_ES", "SUL_ES"),
+    ("GPON_RJ", "RJ", "GPON"),
+]
+
+_DIM_AREA_SYNONYMS = {
+    "MTP": "MTP",
+    "METROPOLITANA": "MTP",
+    "LGS": "LGS",
+    "LAGOS": "LGS",
+    "REGIAO DOS LAGOS": "LGS",
+    "NOF": "NOF",
+    "NORTE FLUMINENSE": "NOF",
+    "BXD": "BXD",
+    "BAIXADA FLUMINENSE": "BXD",
+    "SEF": "SEF",
+    "SERRANA": "SEF",
+    "SERRA FLUMINENSE": "SEF",
+    "SUF": "SUF",
+    "SUL FLUMINENSE": "SUF",
+    "NO1": "NO1",
+    "NORTE 1": "NO1",
+    "NORTE 1 RJ": "NO1",
+    "NO2": "NO2",
+    "NORTE 2": "NO2",
+    "NORTE 2 RJ": "NO2",
+    "NO3": "NO3",
+    "NORTE 3": "NO3",
+    "NORTE 3 RJ": "NO3",
+    "CZS": "CZS",
+    "SUL 1": "CZS",
+    "SUL 1 RJ": "CZS",
+    "SUL2": "SUL2",
+    "SUL 2": "SUL2",
+    "SUL 2 RJ": "SUL2",
+    "OE1": "OE1",
+    "OESTE": "OE1",
+    "OESTE RJ": "OE1",
+    "NO ES": "NO_ES",
+    "NORTE ES": "NO_ES",
+    "MTP ES": "MTP_ES",
+    "METROPOLITANA ES": "MTP_ES",
+    "MTP SUL ES": "MTP_ES",
+    "MTP NORTE ES": "MTP_ES",
+    "SUL ES": "SUL_ES",
+    "GPON": "GPON_RJ",
+    "GPON RJ": "GPON_RJ",
+    "RJ": "GPON_RJ",
+}
+
+
+def _dim_canonical_code(area_raw):
+    n = _dim_norm(area_raw).upper()
+    if n in _DIM_AREA_SYNONYMS:
+        return _DIM_AREA_SYNONYMS[n]
     up = str(area_raw or '').strip().upper()
-    if up in _DIM_ES_AREAS or re.search(r'\bES\b', up) or 'ESPIRITO SANTO' in up:
+    return up
+
+
+def _dim_classify_area(area_raw):
+    code = _dim_canonical_code(area_raw)
+    for cluster, c_code, _ in _DIM_CANONICAL_ROWS:
+        if code == c_code or (code == "GPON_RJ" and cluster == "GPON_RJ"):
+            uf = "ES" if cluster == "ES" else "RJ"
+            return (cluster, uf)
+    up = str(area_raw or '').strip().upper()
+    if re.search(r'\bES\b', up) or 'ESPIRITO SANTO' in up:
         return ('ES', 'ES')
-    if up in _DIM_CAPITAL_AREAS or re.search(r'\bRJ\b', up) or 'CAPITAL' in up:
+    if re.search(r'\bRJ\b', up) or 'CAPITAL' in up:
         return ('Capital', 'RJ')
-    if up in _DIM_INTERIOR_AREAS or 'FLUMINENSE' in up or up == 'LAGOS' or up == 'METROPOLITANA' or 'INTERIOR' in up:
-        return ('Interior', 'RJ')
     return ('Interior', 'RJ')
 
 
@@ -24299,22 +24375,22 @@ def _dim_aggregate_from_db(cur):
         return _DIM_CACHE["data"]
 
     bases_meta = {}
-    counts = {}  # (area_upper, mes_label) -> {"ral": int, "rec": int, "hfc": int}
+    counts = {}  # (area_code, mes_label) -> {"ral": int, "rec": int, "hfc": int, "gpon": int}
     months_set = set()
     areas_set = set()
 
     def _add_count(area_str, mes_str, kind):
-        area_clean = str(area_str or '').strip().upper()
-        if _dim_is_na(area_clean):
+        area_code = _dim_canonical_code(area_str)
+        if _dim_is_na(area_code):
             return
         mes_clean = str(mes_str or '').strip()
         if _dim_is_na(mes_clean):
             mes_clean = 'Sem Mês'
-        areas_set.add(area_clean)
+        areas_set.add(area_code)
         months_set.add(mes_clean)
-        key = (area_clean, mes_clean)
+        key = (area_code, mes_clean)
         if key not in counts:
-            counts[key] = {"ral": 0, "rec": 0, "hfc": 0}
+            counts[key] = {"ral": 0, "rec": 0, "hfc": 0, "gpon": 0}
         counts[key][kind] += 1
 
     for slot_key, kind in (('relatorio_ral', 'ral'), ('relatorio_rec', 'rec'), ('relatorio_hfc', 'hfc')):
@@ -24352,18 +24428,22 @@ def _dim_aggregate_from_db(cur):
 
             if kind == 'hfc':
                 regional, _ = _dim_classify_area(area_val)
+                parte_val = row[idx_parte] if (idx_parte is not None and idx_parte < len(row)) else ''
+                p_norm = _dim_norm(parte_val)
                 if regional == 'Capital' and idx_parte is not None:
-                    parte_val = row[idx_parte] if idx_parte < len(row) else ''
                     if _dim_is_na(parte_val):
                         continue
-                    p_norm = _dim_norm(parte_val)
                     if 'gpon' in p_norm:
-                        _add_count('GPON_RJ', mes_val, 'hfc')
+                        _add_count('GPON_RJ', mes_val, 'gpon')
                         continue
                     elif 'hfc' in p_norm:
                         _add_count(area_val, mes_val, 'hfc')
                         continue
                     else:
+                        continue
+                else:
+                    if idx_parte is not None and not _dim_is_na(parte_val) and 'gpon' in p_norm:
+                        _add_count(area_val, mes_val, 'gpon')
                         continue
             _add_count(area_val, mes_val, kind)
 
@@ -24406,9 +24486,10 @@ def api_get_dimensionamento():
         conn.close()
 
         colab_map = {}
-        all_areas_set = set(agg["areas"]) | _DIM_CAPITAL_AREAS | _DIM_INTERIOR_AREAS | _DIM_ES_AREAS
+        canonical_codes = [c[1] if c[0] != "GPON_RJ" else "GPON_RJ" for c in _DIM_CANONICAL_ROWS]
+        all_areas_set = set(agg["areas"]) | set(canonical_codes)
         for cr in colab_rows:
-            a_up = str(cr['area'] or '').strip().upper()
+            a_up = _dim_canonical_code(cr['area'])
             if a_up:
                 all_areas_set.add(a_up)
                 colab_map[a_up] = {
@@ -24421,8 +24502,9 @@ def api_get_dimensionamento():
                     "qtd_colaboradores": float(cr.get('qtd_colaboradores') or 0),
                 }
 
+        ordered_codes = list(canonical_codes) + sorted(a for a in all_areas_set if a not in canonical_codes)
         areas_list = []
-        for a in sorted(all_areas_set):
+        for a in ordered_codes:
             reg, uf = _dim_classify_area(a)
             cm = colab_map.get(a, {})
             areas_list.append({
@@ -24449,6 +24531,7 @@ def api_get_dimensionamento():
                 "ral": vals["ral"],
                 "rec": vals["rec"],
                 "hfc": vals["hfc"],
+                "gpon": vals.get("gpon", 0),
             })
 
         return jsonify({
@@ -24562,25 +24645,31 @@ def api_export_dimensionamento_csv():
             if scope == 'INTERIOR' and reg != 'Interior':
                 continue
             if a not in summary_by_area:
-                summary_by_area[a] = {"area": a, "regional": reg, "uf": uf, "ral": 0, "rec": 0, "hfc": 0}
+                summary_by_area[a] = {"area": a, "regional": reg, "uf": uf, "ral": 0, "rec": 0, "hfc": 0, "gpon": 0}
             summary_by_area[a]["ral"] += vals["ral"] if inc_ral else 0
             summary_by_area[a]["rec"] += vals["rec"] if inc_rec else 0
             summary_by_area[a]["hfc"] += vals["hfc"] if inc_hfc else 0
+            summary_by_area[a]["gpon"] += vals.get("gpon", 0) if inc_hfc else 0
 
         output = io.StringIO()
         output.write('\ufeff')
         writer = safe_csv_writer(output, delimiter=';')
-        writer.writerow(["Área (SubCluster)", "UF", "Regional", "Colaboradores", "RAL", "REC", "HFC", "Total Acionamentos"])
+        writer.writerow(["Cluster", "Areas", "RAL", "REC", "HFC", "GPON", "Total", "Equipes", "Média/Técnico"])
         for a in sorted(summary_by_area.keys()):
             row = summary_by_area[a]
             colab = colab_map.get(a, 0)
-            tot = row["ral"] + row["rec"] + row["hfc"]
+            tot = row["ral"] + row["rec"] + row["hfc"] + row["gpon"]
+            media = round(tot / colab, 2) if colab > 0 else ""
+            disp_area = "RJ" if a == "GPON_RJ" else a
             writer.writerow([
-                a, row["uf"], row["regional"], colab,
-                row["ral"] if inc_ral else "",
-                row["rec"] if inc_rec else "",
-                row["hfc"] if inc_hfc else "",
-                tot,
+                row["regional"], disp_area,
+                "" if a == "GPON_RJ" else (row["ral"] if inc_ral and row["ral"] > 0 else ""),
+                "" if a == "GPON_RJ" else (row["rec"] if inc_rec and row["rec"] > 0 else ""),
+                "" if a == "GPON_RJ" else (row["hfc"] if inc_hfc and row["hfc"] > 0 else ""),
+                row["gpon"] if inc_hfc and row["gpon"] > 0 else "",
+                tot if tot > 0 else "",
+                colab if colab > 0 else "",
+                media,
             ])
 
         filename = f"dimensionamento_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}.csv"
