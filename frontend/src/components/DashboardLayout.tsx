@@ -59,6 +59,7 @@ const NAV_ITEMS = [
 ];
 
 const GESTAO_ITEMS = [
+  { to: '/infra-presenca', label: 'Infra - Presença', icon: ClipboardCheck },
   { to: '/pessoas', label: 'Pessoas', icon: Users },
   { to: '/veiculos', label: 'Veículos', icon: Truck },
   { to: '/auditoria', label: 'Auditoria', icon: ShieldCheck },

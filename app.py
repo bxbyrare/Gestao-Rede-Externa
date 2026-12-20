@@ -3961,6 +3961,14 @@ def _resolve_required_permission(path, method):
     if p.startswith('/api/base-de-dados/') and method == 'DELETE':
         return 'base_de_dados.delete'
 
+    # Gestão -> Infra - Presença
+    if p == '/api/infra-presenca' and method == 'POST':
+        return 'escala.create'
+    if p.startswith('/api/infra-presenca/') and method in ('PUT', 'POST'):
+        return 'escala.edit'
+    if p.startswith('/api/infra-presenca/') and method == 'DELETE':
+        return 'escala.delete'
+
     return None
 
 @app.before_request
@@ -24890,6 +24898,341 @@ def api_export_dimensionamento_csv():
     except Exception as e:
         print("Error exporting dimensionamento:", e)
         return jsonify({"error": "Erro ao exportar Dimensionamento."}), 500
+
+
+# --------------------------------------------------------------------------
+# GESTÃO -> INFRA - PRESENÇA API ENDPOINTS
+# --------------------------------------------------------------------------
+_INFRA_PRESENCA_SEED = [
+    ("PAULO VITOR SANTANA DA ROCHA (PREVENTIVA)\nMARCELO SALDANHA DA SILVA MENEZES (PREVENTIVA)", "Preventiva", "Metropolitana", "1", "Manha", "PRESENTE", "não", ""),
+    ("SIDNEI MATHEUS MORAES (PREVEN- COAXIAL)\nPAULO CESAR ( PREVEN- COAXIAL)", "Coaxial", "Metropolitana", "2", "Manha", "PRESENTE", "não", ""),
+    ("JOSE ROBERTO MACIEL DA CONCEICAO (EMERGENCIAL)\nEDUARDO VINICIUS OLIVEIRA DE AZEVEDO (EMERGENCIAL)", "Emergencial", "Metropolitana", "3", "Manha", "PRESENTE", "não", ""),
+    ("HUMBERTO PEREIRA TEIXEIRA (EMERGENCIAL 14:00HS)\nRODRIGO DA CONCEICAO ANTUNES (EMERGENCIAL 14:HS)", "Emergencial", "Metropolitana", "4", "Tarde - 14hs", "PRESENTE", "sim", ""),
+    ("LUIZ CLAUDIO PINHEIRO FREITAS (EMERGENCIAL NOITE)\nJOÃO DIOGO DE OLIVEIRA JÚNIOR (EMERGENCIAL NOITE)", "Emergencial", "Metropolitana", "5", "Noite - 22hs", "PRESENTE", "sim", ""),
+    ("Rodrigo lisboa dos santos (EMERGENCIAL NOITE)\nMICHEL CARLOS SOTERO JÚNIOR (EMERGENCIAL NOITE)", "Emergencial", "Metropolitana", "6", "Noite - 22hs", "PRESENTE", "sim", ""),
+    ("Natanael Couto dos Santos\nRoberto Xavier de Oliveira", "Hibrido", "BAIXADA", "1", "Manha", "PRESENTE - PARCIAL", "", ""),
+    ("Amilton Botelho Silva\nRobson da Silva\nValdinei Gomes da Costa", "Coaxial", "BAIXADA", "2", "Manha", "FOLGA", "", ""),
+    ("Cláudio Roberto Nunes da Silva\nJorge Alex Blese dos Santos", "Hibrido", "BAIXADA", "3", "Manha", "FÉRIAS", "", ""),
+    ("André dos Santos Barros\nVictor Moreira da Silva", "Hibrido", "BAIXADA", "4", "Tarde", "FALTA", "", ""),
+    ("Aguinaldo de Jesus Santos\nAnderson Evaristo da Silva", "Hibrido", "BAIXADA", "5", "Tarde", "", "", ""),
+    ("Decio Batista\nPaulo Gabriel", "Hibrido", "BAIXADA", "6", "Noite", "", "", ""),
+    ("Breno Guedes\nAltair dos Santos Lima", "Hibrido", "BAIXADA", "7", "Noite", "", "", ""),
+    ("Jorge Luiz Pinheiro Freitas\nMoabe Correa Leal", "Manha", "Lagos", "1", "Manha", "", "", ""),
+    ("Jeferson de Souza Marcelino\nWallace Boa Morte dos Santos", "Targe", "Lagos", "2", "Tarde", "", "", ""),
+    ("Osmar Motta de Souza", "Extra", "Lagos", "0,5", "Manha", "", "", ""),
+    ("Antonio Carlos da Silva Tarquino Bastos\nCaludio Luis Clasovario", "Manha", "Petropolis", "1", "Manha", "", "", ""),
+    ("Juan Carlos\nLuis Carlos da Silva", "Manha", "Petropolis", "2", "Manha", "", "", ""),
+    ("AgiMarcos Dos Santos Oliveira\nLuis Antonio Pereira Junior", "", "VRD", "", "", "", "", ""),
+    ("Edmar Rosa Antonio\nIsais da Silva", "", "VRD", "", "", "", "", ""),
+    ("Vinicius da silva Barreto\nWillian de Oliveira Santos", "", "Campos", "", "", "", "", ""),
+    ("Pedro Olimpio da silva Junior\nElton Campos Azeredo da Penha", "", "Campos", "", "", "", "", ""),
+    ("Leandro Meira Silveira\nLucas", "", "Macaé", "", "", "", "", ""),
+    ("Jose Animateia Meier Mesquita\nJosimar Santos Palma", "", "Macae", "", "", "", "", ""),
+    ("Wilkson Oliveira dos Santos", "Vistoriador", "Sul Fluminense", "", "", "", "", "Vistoriador - Dutra - Baixada"),
+    ("William Antônio da Rosa Marcirio", "Vistoriador", "Baixada Fluminense", "", "", "", "", "Vistoriador - Dutra - SUF"),
+    ("Vanderson de Moraes Medeiros\nCarlos Mendes", "Limpa Fio", "Lagos", "", "", "", "", "Equipe Limpa Fio - Lagos"),
+    ("Marcos Vinicius - 4 colaboradore", "Lançamento", "Sul Fluminense", "", "", "", "", "Petropolis"),
+    ("Renato Rosa - 3 colaboradores\n+ 1 do RTO", "Lançamento", "Serra Fluminense", "", "", "", "", "Petropolis"),
+]
+
+_INFRA_PRESENCA_READY = False
+
+
+def _ensure_infra_presenca_table(cur):
+    global _INFRA_PRESENCA_READY
+    if not _INFRA_PRESENCA_READY:
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS infra_presenca_rows (
+                id SERIAL PRIMARY KEY,
+                sort_order INT NOT NULL DEFAULT 0,
+                nome TEXT NOT NULL DEFAULT '',
+                atividade VARCHAR(120) DEFAULT '',
+                regiao VARCHAR(120) DEFAULT '',
+                equipe VARCHAR(40) DEFAULT '',
+                horario VARCHAR(80) DEFAULT '',
+                situacao VARCHAR(80) DEFAULT '',
+                toa VARCHAR(30) DEFAULT '',
+                observacao TEXT DEFAULT '',
+                updated_by VARCHAR(150) DEFAULT '',
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            );
+        """)
+        _INFRA_PRESENCA_READY = True
+    cur.execute("SELECT COUNT(*) AS c FROM infra_presenca_rows;")
+    cnt = int((cur.fetchone() or {}).get("c") or 0)
+    if cnt == 0:
+        from psycopg2.extras import execute_values
+        seed_vals = [
+            (idx + 1, nome, ativ, reg, eq, hor, sit, toa, obs, "Sistema")
+            for idx, (nome, ativ, reg, eq, hor, sit, toa, obs) in enumerate(_INFRA_PRESENCA_SEED)
+        ]
+        execute_values(cur, """
+            INSERT INTO infra_presenca_rows (
+                sort_order, nome, atividade, regiao, equipe, horario, situacao, toa, observacao, updated_by
+            ) VALUES %s;
+        """, seed_vals)
+
+
+@app.route('/api/infra-presenca', methods=['GET'])
+@login_required
+def api_get_infra_presenca():
+    conn = None
+    cur = None
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        _ensure_infra_presenca_table(cur)
+        conn.commit()
+        cur.execute("""
+            SELECT id, sort_order, nome, atividade, regiao, equipe, horario, situacao, toa, observacao,
+                   updated_by, updated_at
+            FROM infra_presenca_rows
+            ORDER BY sort_order ASC, id ASC;
+        """)
+        rows = []
+        for r in cur.fetchall():
+            rows.append({
+                "id": r["id"],
+                "sort_order": r["sort_order"],
+                "nome": r["nome"] or "",
+                "atividade": r["atividade"] or "",
+                "regiao": r["regiao"] or "",
+                "equipe": r["equipe"] or "",
+                "horario": r["horario"] or "",
+                "situacao": r["situacao"] or "",
+                "toa": r["toa"] or "",
+                "observacao": r["observacao"] or "",
+                "updated_by": r["updated_by"] or "",
+                "updated_at": r["updated_at"].strftime("%d/%m/%Y %H:%M") if r.get("updated_at") else "",
+            })
+        return jsonify({"rows": rows})
+    except Exception as e:
+        print("[INFRA PRESENCA GET ERROR]", e)
+        return jsonify({"error": "Falha ao carregar Infra - Presença."}), 500
+    finally:
+        if cur:
+            try: cur.close()
+            except Exception: pass
+        if conn:
+            try: conn.close()
+            except Exception: pass
+
+
+@app.route('/api/infra-presenca', methods=['POST'])
+@login_required
+def api_create_infra_presenca():
+    data = request.get_json(silent=True) or {}
+    conn = None
+    cur = None
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        _ensure_infra_presenca_table(cur)
+        cur.execute("SELECT COALESCE(MAX(sort_order), 0) + 1 AS next_ord FROM infra_presenca_rows;")
+        next_ord = int((cur.fetchone() or {}).get("next_ord") or 1)
+        updater = str(session.get("user_name") or session.get("username") or "Operador")[:150]
+        cur.execute("""
+            INSERT INTO infra_presenca_rows (
+                sort_order, nome, atividade, regiao, equipe, horario, situacao, toa, observacao, updated_by, updated_at
+            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, CURRENT_TIMESTAMP)
+            RETURNING id, sort_order, nome, atividade, regiao, equipe, horario, situacao, toa, observacao, updated_by, updated_at;
+        """, (
+            next_ord,
+            str(data.get("nome") or "").strip(),
+            str(data.get("atividade") or "").strip()[:120],
+            str(data.get("regiao") or "").strip()[:120],
+            str(data.get("equipe") or "").strip()[:40],
+            str(data.get("horario") or "").strip()[:80],
+            str(data.get("situacao") or "").strip()[:80],
+            str(data.get("toa") or "").strip()[:30],
+            str(data.get("observacao") or "").strip(),
+            updater,
+        ))
+        r = cur.fetchone()
+        conn.commit()
+        log_action(session.get("user_id"), session.get("username"), f"Infra-Presença: adicionou equipe #{r['id']}")
+        return jsonify({
+            "success": True,
+            "row": {
+                "id": r["id"],
+                "sort_order": r["sort_order"],
+                "nome": r["nome"] or "",
+                "atividade": r["atividade"] or "",
+                "regiao": r["regiao"] or "",
+                "equipe": r["equipe"] or "",
+                "horario": r["horario"] or "",
+                "situacao": r["situacao"] or "",
+                "toa": r["toa"] or "",
+                "observacao": r["observacao"] or "",
+                "updated_by": r["updated_by"] or "",
+                "updated_at": r["updated_at"].strftime("%d/%m/%Y %H:%M") if r.get("updated_at") else "",
+            },
+        }), 201
+    except Exception as e:
+        if conn:
+            try: conn.rollback()
+            except Exception: pass
+        print("[INFRA PRESENCA CREATE ERROR]", e)
+        return jsonify({"error": "Falha ao adicionar registro."}), 500
+    finally:
+        if cur:
+            try: cur.close()
+            except Exception: pass
+        if conn:
+            try: conn.close()
+            except Exception: pass
+
+
+@app.route('/api/infra-presenca/<int:row_id>', methods=['PUT'])
+@login_required
+def api_update_infra_presenca(row_id):
+    data = request.get_json(silent=True) or {}
+    conn = None
+    cur = None
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        _ensure_infra_presenca_table(cur)
+        updater = str(session.get("user_name") or session.get("username") or "Operador")[:150]
+        cur.execute("""
+            UPDATE infra_presenca_rows
+            SET nome = %s,
+                atividade = %s,
+                regiao = %s,
+                equipe = %s,
+                horario = %s,
+                situacao = %s,
+                toa = %s,
+                observacao = %s,
+                updated_by = %s,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE id = %s
+            RETURNING id, sort_order, nome, atividade, regiao, equipe, horario, situacao, toa, observacao, updated_by, updated_at;
+        """, (
+            str(data.get("nome") or "").strip(),
+            str(data.get("atividade") or "").strip()[:120],
+            str(data.get("regiao") or "").strip()[:120],
+            str(data.get("equipe") or "").strip()[:40],
+            str(data.get("horario") or "").strip()[:80],
+            str(data.get("situacao") or "").strip()[:80],
+            str(data.get("toa") or "").strip()[:30],
+            str(data.get("observacao") or "").strip(),
+            updater,
+            row_id,
+        ))
+        r = cur.fetchone()
+        if not r:
+            return jsonify({"error": "Registro não encontrado."}), 404
+        conn.commit()
+        return jsonify({
+            "success": True,
+            "row": {
+                "id": r["id"],
+                "sort_order": r["sort_order"],
+                "nome": r["nome"] or "",
+                "atividade": r["atividade"] or "",
+                "regiao": r["regiao"] or "",
+                "equipe": r["equipe"] or "",
+                "horario": r["horario"] or "",
+                "situacao": r["situacao"] or "",
+                "toa": r["toa"] or "",
+                "observacao": r["observacao"] or "",
+                "updated_by": r["updated_by"] or "",
+                "updated_at": r["updated_at"].strftime("%d/%m/%Y %H:%M") if r.get("updated_at") else "",
+            },
+        })
+    except Exception as e:
+        if conn:
+            try: conn.rollback()
+            except Exception: pass
+        print("[INFRA PRESENCA UPDATE ERROR]", e)
+        return jsonify({"error": "Falha ao atualizar registro."}), 500
+    finally:
+        if cur:
+            try: cur.close()
+            except Exception: pass
+        if conn:
+            try: conn.close()
+            except Exception: pass
+
+
+@app.route('/api/infra-presenca/<int:row_id>', methods=['DELETE'])
+@login_required
+def api_delete_infra_presenca(row_id):
+    conn = None
+    cur = None
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        _ensure_infra_presenca_table(cur)
+        cur.execute("DELETE FROM infra_presenca_rows WHERE id = %s RETURNING id;", (row_id,))
+        deleted = cur.fetchone()
+        if not deleted:
+            return jsonify({"error": "Registro não encontrado."}), 404
+        conn.commit()
+        log_action(session.get("user_id"), session.get("username"), f"Infra-Presença: removeu equipe #{row_id}")
+        return jsonify({"success": True})
+    except Exception as e:
+        if conn:
+            try: conn.rollback()
+            except Exception: pass
+        print("[INFRA PRESENCA DELETE ERROR]", e)
+        return jsonify({"error": "Falha ao remover registro."}), 500
+    finally:
+        if cur:
+            try: cur.close()
+            except Exception: pass
+        if conn:
+            try: conn.close()
+            except Exception: pass
+
+
+@app.route('/api/infra-presenca/export', methods=['GET'])
+@login_required
+def api_export_infra_presenca():
+    conn = None
+    cur = None
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        _ensure_infra_presenca_table(cur)
+        conn.commit()
+        cur.execute("""
+            SELECT nome, atividade, regiao, equipe, horario, situacao, toa, observacao
+            FROM infra_presenca_rows
+            ORDER BY sort_order ASC, id ASC;
+        """)
+        rows = cur.fetchall()
+        out = io.StringIO()
+        writer = csv.writer(out, delimiter=';')
+        writer.writerow(['NOME', 'Atividade', 'Região', 'EQUIPE', 'Horário', 'Situação', 'TOA', 'Observação'])
+        for r in rows:
+            writer.writerow([
+                (r['nome'] or '').replace('\n', ' / '),
+                r['atividade'] or '',
+                r['regiao'] or '',
+                r['equipe'] or '',
+                r['horario'] or '',
+                r['situacao'] or '',
+                r['toa'] or '',
+                r['observacao'] or '',
+            ])
+        csv_bytes = out.getvalue().encode('utf-8-sig')
+        return Response(
+            csv_bytes,
+            mimetype='text/csv; charset=utf-8',
+            headers={'Content-Disposition': 'attachment; filename="infra_presenca.csv"'},
+        )
+    except Exception as e:
+        print("[INFRA PRESENCA EXPORT ERROR]", e)
+        return jsonify({"error": "Falha ao exportar Infra - Presença."}), 500
+    finally:
+        if cur:
+            try: cur.close()
+            except Exception: pass
+        if conn:
+            try: conn.close()
+            except Exception: pass
 
 
 if __name__ == '__main__':
