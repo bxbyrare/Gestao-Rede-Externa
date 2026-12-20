@@ -358,6 +358,24 @@ export default function GrafanaPage() {
   const myAreasActiveKey = useMemo(() => `${myAreasStorageKey}_active`, [myAreasStorageKey]);
 
   const [myAreas, setMyAreas] = useState<string[]>([]);
+  const [headerCollapsed, setHeaderCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('grafana_header_collapsed') === '1';
+    } catch {
+      return false;
+    }
+  });
+  function toggleHeaderCollapsed() {
+    setHeaderCollapsed((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('grafana_header_collapsed', next ? '1' : '0');
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }
   const [myAreasActive, setMyAreasActive] = useState<boolean>(false);
   const [showMyAreasModal, setShowMyAreasModal] = useState<boolean>(false);
   const [draftMyAreas, setDraftMyAreas] = useState<string[]>([]);
@@ -754,11 +772,40 @@ export default function GrafanaPage() {
 
   async function handleUpdateStatus(ticketId: number, statusVal: string) {
     setOpenStatusFor(null);
+    const prevTicket = tickets.find((t) => t.id === ticketId);
     try {
       await api.put(`/api/grafana/tickets/${ticketId}/status`, { status_andamento: statusVal });
       setTickets((prev) =>
         prev.map((t) => (t.id === ticketId ? { ...t, status_andamento: statusVal } : t))
       );
+      if (prevTicket && !prevTicket.is_qualidade) {
+        const wasCls = Boolean(
+          prevTicket.status_andamento &&
+          prevTicket.status_andamento.trim() !== '' &&
+          prevTicket.status_andamento.trim().toLowerCase() !== 'sem classificação'
+        );
+        const nowCls = Boolean(
+          statusVal &&
+          statusVal.trim() !== '' &&
+          statusVal.trim().toLowerCase() !== 'sem classificação'
+        );
+        const delta = (nowCls ? 1 : 0) - (wasCls ? 1 : 0);
+        if (delta !== 0) {
+          setCfs((prev) =>
+            prev.map((c) => {
+              if (c.cf !== prevTicket.cf) return c;
+              if (prevTicket.ticket_type === 'RAL') {
+                return { ...c, ral_classified: Math.max(0, (c.ral_classified || 0) + delta) };
+              }
+              if (prevTicket.ticket_type === 'REC') {
+                return { ...c, rec_classified: Math.max(0, (c.rec_classified || 0) + delta) };
+              }
+              return c;
+            })
+          );
+        }
+      }
+      fetchDashboard(true);
     } catch (err) {
       console.error('Erro ao atualizar status:', err);
     }
@@ -1462,79 +1509,91 @@ export default function GrafanaPage() {
         </div>
       )}
       {/* Header Bar */}
-      <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 bg-[#090C13]/90 border border-white/10 rounded-2xl p-5 backdrop-blur-xl">
+      <div
+        className={`flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 bg-[#090C13]/90 border border-white/10 rounded-2xl backdrop-blur-xl transition-all ${
+          headerCollapsed ? 'px-4 py-3' : 'p-5'
+        }`}
+      >
         <div>
           <div className="flex flex-wrap items-center gap-2.5">
             <span className="inline-flex h-2.5 w-2.5 rounded-full bg-emerald-400 animate-pulse" />
             <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-white">
               Grafana · COP REDE
             </h1>
-            <span className="text-[11px] font-semibold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-white/5 border border-white/10 text-slate-300">
-              RAL 6h · REC 4h
-            </span>
-            <span
-              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 text-xs font-extrabold font-mono shadow-sm"
-              title={
-                syncMeta.manual_updated_at
-                  ? `Última carga manual: ${syncMeta.manual_updated_at} por ${syncMeta.manual_updated_by || 'Operador'}`
-                  : syncMeta.last_sync_at
-                  ? `Última sincronização: ${syncMeta.last_sync_at}`
-                  : 'Aguardando carga da base Grafana'
-              }
-            >
-              <Clock className="w-3.5 h-3.5 text-emerald-400" />
-              Atualizado em{' '}
-              {(
-                (syncMeta.manual_override_active ? syncMeta.manual_updated_at : null) ||
-                syncMeta.last_sync_at ||
-                syncMeta.manual_updated_at ||
-                ''
-              ).match(/\b(\d{2}:\d{2})/)?.[1] || '00:00'}
-              {(syncMeta.manual_updated_by || syncMeta.last_sync_by) && (
-                <span className="font-sans font-semibold opacity-90">
-                  · por {syncMeta.manual_updated_by || syncMeta.last_sync_by}
-                </span>
-              )}
-            </span>
-          </div>
-          <p className="text-xs text-slate-400 mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1">
-            <span className="inline-flex items-center gap-1">
-              <Clock className="w-3.5 h-3.5 text-slate-400" />
-              Última sincronização:{' '}
-              <strong className="text-slate-200">{syncMeta.last_sync_at || 'Aguardando...'}</strong>
-              {(syncMeta.last_sync_by || syncMeta.manual_updated_by) && (
-                <span className="text-slate-300">
-                  ({syncMeta.last_sync_by || syncMeta.manual_updated_by})
-                </span>
-              )}
-            </span>
-            {syncMeta.manual_updated_at && (
+            {!headerCollapsed && (
               <>
-                <span className="text-slate-500">•</span>
-                <span>
-                  Base manual enviada em <strong className="text-slate-200">{syncMeta.manual_updated_at}</strong>
-                  {syncMeta.manual_updated_by ? ` (${syncMeta.manual_updated_by})` : ''}
+                <span className="text-[11px] font-semibold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-white/5 border border-white/10 text-slate-300">
+                  RAL 6h · REC 4h
+                </span>
+                <span
+                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 text-xs font-extrabold font-mono shadow-sm"
+                  title={
+                    syncMeta.manual_updated_at
+                      ? `Última carga manual: ${syncMeta.manual_updated_at} por ${syncMeta.manual_updated_by || 'Operador'}`
+                      : syncMeta.last_sync_at
+                      ? `Última sincronização: ${syncMeta.last_sync_at}`
+                      : 'Aguardando carga da base Grafana'
+                  }
+                >
+                  <Clock className="w-3.5 h-3.5 text-emerald-400" />
+                  Atualizado em{' '}
+                  {(
+                    (syncMeta.manual_override_active ? syncMeta.manual_updated_at : null) ||
+                    syncMeta.last_sync_at ||
+                    syncMeta.manual_updated_at ||
+                    ''
+                  ).match(/\b(\d{2}:\d{2})/)?.[1] || '00:00'}
+                  {(syncMeta.manual_updated_by || syncMeta.last_sync_by) && (
+                    <span className="font-sans font-semibold opacity-90">
+                      · por {syncMeta.manual_updated_by || syncMeta.last_sync_by}
+                    </span>
+                  )}
                 </span>
               </>
             )}
-            <span className="text-slate-500">•</span>
-            <GrafanaCountdownBadge syncSeconds={syncSeconds} syncTick={syncTick} onRefresh={handleAutoRefresh} />
-            {syncMeta.manual_override_active && (
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-amber-500/15 border border-amber-400/40 text-amber-200 font-semibold">
-                <Database className="w-3 h-3" />
-                Modo Manual Ativo ({syncMeta.manual_updated_by || 'Operador'} · {syncMeta.manual_updated_at || ''})
+          </div>
+          {!headerCollapsed && (
+            <p className="text-xs text-slate-400 mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1">
+              <span className="inline-flex items-center gap-1">
+                <Clock className="w-3.5 h-3.5 text-slate-400" />
+                Última sincronização:{' '}
+                <strong className="text-slate-200">{syncMeta.last_sync_at || 'Aguardando...'}</strong>
+                {(syncMeta.last_sync_by || syncMeta.manual_updated_by) && (
+                  <span className="text-slate-300">
+                    ({syncMeta.last_sync_by || syncMeta.manual_updated_by})
+                  </span>
+                )}
               </span>
-            )}
-            {syncMeta.status === 'error' && (
-              <span className="text-red-400 inline-flex items-center gap-1">
-                <AlertTriangle className="w-3.5 h-3.5" /> Falha na última leitura CSV
-              </span>
-            )}
-          </p>
+              {syncMeta.manual_updated_at && (
+                <>
+                  <span className="text-slate-500">•</span>
+                  <span>
+                    Base manual enviada em <strong className="text-slate-200">{syncMeta.manual_updated_at}</strong>
+                    {syncMeta.manual_updated_by ? ` (${syncMeta.manual_updated_by})` : ''}
+                  </span>
+                </>
+              )}
+              <span className="text-slate-500">•</span>
+              <GrafanaCountdownBadge syncSeconds={syncSeconds} syncTick={syncTick} onRefresh={handleAutoRefresh} />
+              {syncMeta.manual_override_active && (
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-amber-500/15 border border-amber-400/40 text-amber-200 font-semibold">
+                  <Database className="w-3 h-3" />
+                  Modo Manual Ativo ({syncMeta.manual_updated_by || 'Operador'} · {syncMeta.manual_updated_at || ''})
+                </span>
+              )}
+              {syncMeta.status === 'error' && (
+                <span className="text-red-400 inline-flex items-center gap-1">
+                  <AlertTriangle className="w-3.5 h-3.5" /> Falha na última leitura CSV
+                </span>
+              )}
+            </p>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
-          <button
+          {!headerCollapsed && (
+            <>
+              <button
             onClick={openMyAreasSelector}
             className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold border transition ${
               isMyAreasFiltered
@@ -1656,6 +1715,24 @@ export default function GrafanaPage() {
               </div>
             </>
           )}
+            </>
+          )}
+          <button
+            type="button"
+            onClick={toggleHeaderCollapsed}
+            aria-expanded={!headerCollapsed}
+            title={headerCollapsed ? 'Expandir parte superior' : 'Encolher parte superior'}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-white/5 hover:bg-white/10 border border-white/10 text-slate-300 hover:text-white transition cursor-pointer"
+          >
+            {headerCollapsed ? (
+              <>
+                <ChevronDown className="w-3.5 h-3.5" />
+                <span>Expandir</span>
+              </>
+            ) : (
+              <ChevronUp className="w-3.5 h-3.5" />
+            )}
+          </button>
         </div>
       </div>
 
