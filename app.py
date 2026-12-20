@@ -3467,6 +3467,22 @@ def init_db():
             """)
             cur.execute("CREATE INDEX IF NOT EXISTS idx_wfc_rows_upload ON wfc_rows(upload_id, row_index);")
             cur.execute("CREATE INDEX IF NOT EXISTS idx_wfc_rows_uf_date ON wfc_rows(upload_id, uf, ref_date);")
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS base_de_dados_files (
+                    slot_key VARCHAR(64) PRIMARY KEY,
+                    category VARCHAR(32) NOT NULL,
+                    label VARCHAR(64) NOT NULL,
+                    year INT,
+                    month INT,
+                    filename VARCHAR(255) NOT NULL,
+                    content_type VARCHAR(150) NOT NULL DEFAULT 'application/octet-stream',
+                    file_size BIGINT NOT NULL DEFAULT 0,
+                    file_data BYTEA NOT NULL,
+                    uploaded_by INT REFERENCES users(id) ON DELETE SET NULL,
+                    uploaded_by_name VARCHAR(150) DEFAULT '',
+                    uploaded_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                );
+            """)
         except Exception as e_idx:
             print("Warning creating performance indexes:", e_idx)
             conn.rollback()
@@ -3613,6 +3629,7 @@ ALL_PERMISSIONS = [
     'grafana.create', 'grafana.edit', 'grafana.delete',
     'sgo.create', 'sgo.edit', 'sgo.delete',
     'relatorio.create', 'relatorio.edit', 'relatorio.delete',
+    'base_de_dados.create', 'base_de_dados.edit', 'base_de_dados.delete',
 ]
 
 def is_coordenador_role(username, role):
@@ -3901,6 +3918,14 @@ def _resolve_required_permission(path, method):
         return 'relatorio.edit'
     if p.startswith('/api/relatorio/wfc') and method == 'DELETE':
         return 'relatorio.delete'
+
+    # Base de Dados (Relatórios HFC/RAL/REC e Indicadores SLA 2025-2027)
+    if p == '/api/base-de-dados/upload' and method == 'POST':
+        return 'base_de_dados.create'
+    if p.startswith('/api/base-de-dados/') and method in ('PUT', 'POST'):
+        return 'base_de_dados.edit'
+    if p.startswith('/api/base-de-dados/') and method == 'DELETE':
+        return 'base_de_dados.delete'
 
     return None
 
@@ -12821,6 +12846,92 @@ def api_update_buscador_distance(record_id):
         print("Backend error log:", e)
         return jsonify({"error": "Erro interno ao processar a requisição."}), 500
 
+def _sync_buscador_topic_from_file(cur, topic, filepath, filename, updated_by):
+    """Faz parse de planilha do Buscador e atualiza fault_searcher_records/logs preservando edições."""
+    parsed_records = parse_fault_searcher_file(filepath, topic)
+    if not parsed_records:
+        return 0
+
+    cur.execute("""
+        SELECT col1, col2, col3, col4, col5, COALESCE(ref_val, '-') AS ref_val, col6, col7, col8, col9, is_edited
+        FROM fault_searcher_records
+        WHERE topic = %s;
+    """, (topic,))
+    existing_rows = cur.fetchall()
+
+    existing_map = {}
+    for r in existing_rows:
+        key = str(r['col2'] or '').strip()
+        if key:
+            existing_map[key] = dict(r)
+
+    final_records = []
+    processed_keys = set()
+
+    for row in parsed_records:
+        t_val, c1, c2, c3, c4, c5, c_ref, c6, c7, c8, c9 = row
+        key = str(c2 or '').strip()
+
+        if key and key in existing_map:
+            ex = existing_map[key]
+            processed_keys.add(key)
+            if ex.get('is_edited') or (ex.get('col5') and not c5):
+                final_c5 = ex['col5']
+                is_ed = True
+            else:
+                final_c5 = c5
+                is_ed = bool(c5 and c5 != '-' and c5 != '')
+
+            if ex.get('is_edited') or (ex.get('ref_val') and ex['ref_val'] != '-' and not c_ref):
+                final_ref = ex['ref_val']
+            else:
+                final_ref = c_ref or '-'
+
+            final_records.append((
+                t_val[:20], (c1 or '')[:255], (c2 or '')[:255], (c3 or '')[:255],
+                (c4 or '')[:255], (final_c5 or '')[:255], (final_ref or '-')[:255],
+                c6 or '', (c7 or '')[:100], (c8 or '')[:255], (c9 or '')[:100], is_ed
+            ))
+        else:
+            if key:
+                processed_keys.add(key)
+            is_ed = bool(c5 and c5 != '-' and c5 != '')
+            final_records.append((
+                t_val[:20], (c1 or '')[:255], (c2 or '')[:255], (c3 or '')[:255],
+                (c4 or '')[:255], (c5 or '')[:255], (c_ref or '-')[:255],
+                c6 or '', (c7 or '')[:100], (c8 or '')[:255], (c9 or '')[:100], is_ed
+            ))
+
+    for key, ex in existing_map.items():
+        if key not in processed_keys:
+            final_records.append((
+                topic[:20], (ex['col1'] or '')[:255], (ex['col2'] or '')[:255], (ex['col3'] or '')[:255],
+                (ex['col4'] or '')[:255], (ex['col5'] or '')[:255], (ex['ref_val'] or '-')[:255],
+                ex['col6'] or '', (ex['col7'] or '')[:100], (ex['col8'] or '')[:255], (ex['col9'] or '')[:100],
+                bool(ex.get('is_edited'))
+            ))
+
+    cur.execute("DELETE FROM fault_searcher_records WHERE topic = %s;", (topic,))
+
+    from psycopg2.extras import execute_values
+    execute_values(cur, """
+        INSERT INTO fault_searcher_records (topic, col1, col2, col3, col4, col5, ref_val, col6, col7, col8, col9, is_edited)
+        VALUES %s;
+    """, final_records, page_size=2000)
+
+    cur.execute("""
+        INSERT INTO fault_searcher_logs (topic, last_updated, updated_by, filename, record_count)
+        VALUES (%s, CURRENT_TIMESTAMP, %s, %s, %s)
+        ON CONFLICT (topic) DO UPDATE SET
+            last_updated = CURRENT_TIMESTAMP,
+            updated_by = EXCLUDED.updated_by,
+            filename = EXCLUDED.filename,
+            record_count = EXCLUDED.record_count;
+    """, (topic, (updated_by or 'sistema')[:150], filename[:255], len(final_records)))
+
+    return len(final_records)
+
+
 @app.route('/api/buscador/upload', methods=['POST'])
 @login_required
 @roles_required('Coordenador', 'Supervisor')
@@ -12846,97 +12957,15 @@ def api_upload_buscador_base():
     file.save(temp_path)
 
     try:
-        parsed_records = parse_fault_searcher_file(temp_path, topic)
-        if not parsed_records:
+        conn = get_db()
+        cur = conn.cursor()
+        count = _sync_buscador_topic_from_file(cur, topic, temp_path, filename, session.get('username') or 'sistema')
+        if not count:
+            cur.close()
+            conn.close()
             if os.path.exists(temp_path):
                 os.remove(temp_path)
             return jsonify({"error": "Não foi possível extrair dados válidos da planilha enviada."}), 400
-
-        conn = get_db()
-        cur = conn.cursor()
-
-        # 1. Fetch existing records for this topic from DB (mapped by col2 unique code: RALANO / CHAMADO / TICKET T)
-        cur.execute("""
-            SELECT col1, col2, col3, col4, col5, COALESCE(ref_val, '-') AS ref_val, col6, col7, col8, col9, is_edited
-            FROM fault_searcher_records
-            WHERE topic = %s;
-        """, (topic,))
-        existing_rows = cur.fetchall()
-
-        existing_map = {}
-        for r in existing_rows:
-            key = str(r['col2'] or '').strip()
-            if key:
-                existing_map[key] = dict(r)
-
-        # 2. Merge parsed records with existing DB edits (col5 is Distância, ref_val is REF)
-        final_records = []
-        processed_keys = set()
-
-        for row in parsed_records:
-            t_val, c1, c2, c3, c4, c5, c_ref, c6, c7, c8, c9 = row
-            key = str(c2 or '').strip()
-
-            if key and key in existing_map:
-                ex = existing_map[key]
-                processed_keys.add(key)
-                # Preserve user edited distance and ref, or existing DB distance/ref if new file value is empty
-                if ex.get('is_edited') or (ex.get('col5') and not c5):
-                    final_c5 = ex['col5']
-                    is_ed = True
-                else:
-                    final_c5 = c5
-                    is_ed = bool(c5 and c5 != '-' and c5 != '')
-
-                if ex.get('is_edited') or (ex.get('ref_val') and ex['ref_val'] != '-' and not c_ref):
-                    final_ref = ex['ref_val']
-                else:
-                    final_ref = c_ref or '-'
-
-                final_records.append((
-                    t_val[:20], (c1 or '')[:255], (c2 or '')[:255], (c3 or '')[:255],
-                    (c4 or '')[:255], (final_c5 or '')[:255], (final_ref or '-')[:255],
-                    c6 or '', (c7 or '')[:100], (c8 or '')[:255], (c9 or '')[:100], is_ed
-                ))
-            else:
-                if key:
-                    processed_keys.add(key)
-                is_ed = bool(c5 and c5 != '-' and c5 != '')
-                final_records.append((
-                    t_val[:20], (c1 or '')[:255], (c2 or '')[:255], (c3 or '')[:255],
-                    (c4 or '')[:255], (c5 or '')[:255], (c_ref or '-')[:255],
-                    c6 or '', (c7 or '')[:100], (c8 or '')[:255], (c9 or '')[:100], is_ed
-                ))
-
-        # 3. Retain any historical records in DB that might not be in the new file
-        for key, ex in existing_map.items():
-            if key not in processed_keys:
-                final_records.append((
-                    topic[:20], (ex['col1'] or '')[:255], (ex['col2'] or '')[:255], (ex['col3'] or '')[:255],
-                    (ex['col4'] or '')[:255], (ex['col5'] or '')[:255], (ex['ref_val'] or '-')[:255],
-                    ex['col6'] or '', (ex['col7'] or '')[:100], (ex['col8'] or '')[:255], (ex['col9'] or '')[:100],
-                    bool(ex.get('is_edited'))
-                ))
-
-        # 4. Replace records with merged data
-        cur.execute("DELETE FROM fault_searcher_records WHERE topic = %s;", (topic,))
-
-        from psycopg2.extras import execute_values
-        execute_values(cur, """
-            INSERT INTO fault_searcher_records (topic, col1, col2, col3, col4, col5, ref_val, col6, col7, col8, col9, is_edited)
-            VALUES %s;
-        """, final_records, page_size=2000)
-
-        # 5. Update log timestamp
-        cur.execute("""
-            INSERT INTO fault_searcher_logs (topic, last_updated, updated_by, filename, record_count)
-            VALUES (%s, CURRENT_TIMESTAMP, %s, %s, %s)
-            ON CONFLICT (topic) DO UPDATE SET
-                last_updated = CURRENT_TIMESTAMP,
-                updated_by = EXCLUDED.updated_by,
-                filename = EXCLUDED.filename,
-                record_count = EXCLUDED.record_count;
-        """, (topic, (session.get('username') or 'sistema')[:150], filename[:255], len(final_records)))
 
         conn.commit()
         cur.close()
@@ -12945,12 +12974,12 @@ def api_upload_buscador_base():
         if os.path.exists(temp_path):
             os.remove(temp_path)
 
-        log_action(session['user_id'], session['username'], f"Atualizou a base do Buscador [{topic}] com {len(final_records)} registros mantendo edições (Arquivo: {filename})")
+        log_action(session['user_id'], session['username'], f"Atualizou a base do Buscador [{topic}] com {count} registros mantendo edições (Arquivo: {filename})")
 
         return jsonify({
             "success": True,
-            "message": f"Base [{topic}] atualizada com sucesso! {len(final_records)} registros salvos e edições preservadas.",
-            "record_count": len(final_records)
+            "message": f"Base [{topic}] atualizada com sucesso! {count} registros salvos e edições preservadas.",
+            "record_count": count
         })
     except Exception as e:
         import traceback
@@ -23791,6 +23820,308 @@ def api_export_wfc_csv():
     except Exception as e:
         print("Error exporting WFC CSV:", e)
         return jsonify({"error": "Erro ao exportar base WFC."}), 500
+
+
+# ==============================================================================
+# BASE DE DADOS (Relatórios únicos HFC, RAL, REC + Indicadores SLA 2025/2026/2027)
+# ==============================================================================
+
+_BASE_DE_DADOS_MONTH_ABBR = (
+    'jan', 'fev', 'mar', 'abr', 'mai', 'jun',
+    'jul', 'ago', 'set', 'out', 'nov', 'dez',
+)
+_BASE_DE_DADOS_YEARS = (2025, 2026, 2027)
+_BASE_DE_DADOS_ALLOWED_EXTS = {
+    'xlsx', 'xls', 'xlsm', 'xlsb', 'csv', 'txt', 'ods', 'zip', 'pdf', 'json', 'tsv',
+}
+_BASE_DE_DADOS_MAX_BYTES = 50 * 1024 * 1024  # 50 MB
+
+
+def _build_base_de_dados_slots():
+    slots = {
+        'relatorio_hfc': {'category': 'relatorio', 'label': 'HFC', 'year': None, 'month': None},
+        'relatorio_ral': {'category': 'relatorio', 'label': 'RAL', 'year': None, 'month': None},
+        'relatorio_rec': {'category': 'relatorio', 'label': 'REC', 'year': None, 'month': None},
+    }
+    for yr in _BASE_DE_DADOS_YEARS:
+        yy = str(yr)[-2:]
+        for m_idx, abbr in enumerate(_BASE_DE_DADOS_MONTH_ABBR, start=1):
+            slots[f'sla_{yr}_{m_idx:02d}'] = {
+                'category': 'indicador_sla',
+                'label': f'{abbr}/{yy}',
+                'year': yr,
+                'month': m_idx,
+            }
+    return slots
+
+
+_BASE_DE_DADOS_SLOTS = _build_base_de_dados_slots()
+
+
+def _ensure_base_de_dados_tables(cur):
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS base_de_dados_files (
+            slot_key VARCHAR(64) PRIMARY KEY,
+            category VARCHAR(32) NOT NULL,
+            label VARCHAR(64) NOT NULL,
+            year INT,
+            month INT,
+            filename VARCHAR(255) NOT NULL,
+            content_type VARCHAR(150) NOT NULL DEFAULT 'application/octet-stream',
+            file_size BIGINT NOT NULL DEFAULT 0,
+            file_data BYTEA NOT NULL,
+            uploaded_by INT REFERENCES users(id) ON DELETE SET NULL,
+            uploaded_by_name VARCHAR(150) DEFAULT '',
+            uploaded_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        );
+    """)
+
+
+def _serialize_base_de_dados_row(r):
+    uploaded_at = r.get('uploaded_at')
+    return {
+        'slot_key': r.get('slot_key'),
+        'category': r.get('category'),
+        'label': r.get('label'),
+        'year': r.get('year'),
+        'month': r.get('month'),
+        'filename': r.get('filename'),
+        'content_type': r.get('content_type') or 'application/octet-stream',
+        'file_size': int(r.get('file_size') or 0),
+        'uploaded_by_name': r.get('uploaded_by_name') or '',
+        'uploaded_at': uploaded_at.isoformat() if hasattr(uploaded_at, 'isoformat') else str(uploaded_at or ''),
+    }
+
+
+@app.route('/api/base-de-dados', methods=['GET'], strict_slashes=False)
+@login_required
+def api_list_base_de_dados():
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        _ensure_base_de_dados_tables(cur)
+        cur.execute("""
+            SELECT slot_key, category, label, year, month, filename, content_type,
+                   file_size, uploaded_by_name, uploaded_at
+            FROM base_de_dados_files
+            ORDER BY category ASC, year DESC NULLS LAST, month ASC NULLS LAST;
+        """)
+        rows = cur.fetchall()
+        conn.commit()
+        cur.close()
+        conn.close()
+
+        files_map = {r['slot_key']: _serialize_base_de_dados_row(r) for r in rows}
+        return jsonify({
+            'files': files_map,
+            'years': list(_BASE_DE_DADOS_YEARS),
+        })
+    except Exception as e:
+        print("Error listing base_de_dados:", e)
+        return jsonify({"error": "Erro ao carregar metadados da Base de Dados."}), 500
+
+
+@app.route('/api/base-de-dados/upload', methods=['POST'], strict_slashes=False)
+@login_required
+def api_upload_base_de_dados():
+    try:
+        slot_key = (request.form.get('slot_key') or '').strip()
+        if slot_key not in _BASE_DE_DADOS_SLOTS:
+            return jsonify({"error": "Slot de base de dados inválido."}), 400
+
+        file = request.files.get('file')
+        if not file or not file.filename:
+            return jsonify({"error": "Nenhum arquivo selecionado."}), 400
+
+        raw_name = os.path.basename(file.filename.replace('\\', '/')).strip()
+        ext = raw_name.rsplit('.', 1)[-1].lower() if '.' in raw_name else ''
+        if not ext or ext not in _BASE_DE_DADOS_ALLOWED_EXTS:
+            return jsonify({
+                "error": "Formato não permitido. Envie planilhas ou arquivos (.xlsx, .xls, .xlsm, .xlsb, .csv, .txt, .ods, .zip, .pdf, .json)."
+            }), 400
+
+        raw_bytes = file.read()
+        if not raw_bytes:
+            return jsonify({"error": "O arquivo enviado está vazio."}), 400
+        if len(raw_bytes) > _BASE_DE_DADOS_MAX_BYTES:
+            return jsonify({"error": "O arquivo excede o limite máximo de 50 MB."}), 400
+
+        safe_name = raw_name[:255]
+        content_type = (file.mimetype or 'application/octet-stream')[:150]
+        slot_meta = _BASE_DE_DADOS_SLOTS[slot_key]
+        uploader_name = (session.get('username') or '')[:150]
+
+        conn = get_db()
+        cur = conn.cursor()
+        _ensure_base_de_dados_tables(cur)
+        cur.execute("""
+            INSERT INTO base_de_dados_files (
+                slot_key, category, label, year, month, filename, content_type,
+                file_size, file_data, uploaded_by, uploaded_by_name, uploaded_at
+            )
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, CURRENT_TIMESTAMP)
+            ON CONFLICT (slot_key) DO UPDATE SET
+                category = EXCLUDED.category,
+                label = EXCLUDED.label,
+                year = EXCLUDED.year,
+                month = EXCLUDED.month,
+                filename = EXCLUDED.filename,
+                content_type = EXCLUDED.content_type,
+                file_size = EXCLUDED.file_size,
+                file_data = EXCLUDED.file_data,
+                uploaded_by = EXCLUDED.uploaded_by,
+                uploaded_by_name = EXCLUDED.uploaded_by_name,
+                uploaded_at = CURRENT_TIMESTAMP
+            RETURNING slot_key, category, label, year, month, filename, content_type,
+                      file_size, uploaded_by_name, uploaded_at;
+        """, (
+            slot_key,
+            slot_meta['category'],
+            slot_meta['label'],
+            slot_meta['year'],
+            slot_meta['month'],
+            safe_name,
+            content_type,
+            len(raw_bytes),
+            psycopg2.Binary(raw_bytes),
+            session.get('user_id'),
+            uploader_name,
+        ))
+        saved = cur.fetchone()
+
+        buscador_topic = {
+            'relatorio_ral': 'RAL',
+            'relatorio_rec': 'REC',
+            'relatorio_hfc': 'HFC',
+        }.get(slot_key)
+        buscador_synced = False
+        buscador_count = 0
+
+        if buscador_topic and ext in {'xlsx', 'xlsm', 'xls', 'csv'}:
+            import tempfile
+            tmp_fd, tmp_path = tempfile.mkstemp(suffix=f'.{ext}')
+            try:
+                os.write(tmp_fd, raw_bytes)
+                os.close(tmp_fd)
+                cur.execute("SAVEPOINT sp_buscador_sync;")
+                buscador_count = _sync_buscador_topic_from_file(
+                    cur, buscador_topic, tmp_path, safe_name, uploader_name
+                )
+                if buscador_count > 0:
+                    cur.execute("RELEASE SAVEPOINT sp_buscador_sync;")
+                    buscador_synced = True
+                else:
+                    cur.execute("ROLLBACK TO SAVEPOINT sp_buscador_sync;")
+            except Exception as sync_err:
+                print(f"Warning syncing buscador [{buscador_topic}] from base_de_dados:", sync_err)
+                try:
+                    cur.execute("ROLLBACK TO SAVEPOINT sp_buscador_sync;")
+                except Exception:
+                    pass
+            finally:
+                try:
+                    if os.path.exists(tmp_path):
+                        os.remove(tmp_path)
+                except Exception:
+                    pass
+
+        conn.commit()
+        cur.close()
+        conn.close()
+
+        log_action(
+            session.get('user_id'),
+            session.get('username'),
+            f"Carregou Base de Dados [{slot_meta['label']}]: {safe_name} ({len(raw_bytes)} bytes)"
+            + (f" · Buscador {buscador_topic} atualizado ({buscador_count} registros)" if buscador_synced else "")
+        )
+        return jsonify({
+            "success": True,
+            "file": _serialize_base_de_dados_row(saved),
+            "buscador_synced": buscador_synced,
+            "buscador_topic": buscador_topic,
+            "buscador_count": buscador_count,
+        }), 201
+    except Exception as e:
+        print("Error uploading base_de_dados:", e)
+        traceback.print_exc()
+        return jsonify({"error": "Erro ao salvar arquivo na Base de Dados."}), 500
+
+
+@app.route('/api/base-de-dados/<slot_key>/download', methods=['GET'], strict_slashes=False)
+@login_required
+def api_download_base_de_dados(slot_key):
+    try:
+        if slot_key not in _BASE_DE_DADOS_SLOTS:
+            return jsonify({"error": "Slot de base de dados inválido."}), 404
+
+        conn = get_db()
+        cur = conn.cursor()
+        _ensure_base_de_dados_tables(cur)
+        cur.execute("""
+            SELECT filename, content_type, file_data
+            FROM base_de_dados_files
+            WHERE slot_key = %s;
+        """, (slot_key,))
+        row = cur.fetchone()
+        cur.close()
+        conn.close()
+
+        if not row or row.get('file_data') is None:
+            return jsonify({"error": "Nenhum arquivo carregado para esta base."}), 404
+
+        raw_bytes = bytes(row['file_data'])
+        filename = row.get('filename') or f"{slot_key}.bin"
+        ascii_fallback = secure_filename(filename) or f"{slot_key}.bin"
+        from urllib.parse import quote
+        utf8_quoted = quote(filename)
+        content_type = row.get('content_type') or 'application/octet-stream'
+
+        return Response(
+            raw_bytes,
+            mimetype=content_type,
+            headers={
+                "Content-Disposition": f"attachment; filename=\"{ascii_fallback}\"; filename*=UTF-8''{utf8_quoted}",
+                "Cache-Control": "no-store",
+            },
+        )
+    except Exception as e:
+        print("Error downloading base_de_dados:", e)
+        return jsonify({"error": "Erro ao descarregar arquivo da Base de Dados."}), 500
+
+
+@app.route('/api/base-de-dados/<slot_key>', methods=['DELETE'], strict_slashes=False)
+@login_required
+def api_delete_base_de_dados(slot_key):
+    try:
+        if slot_key not in _BASE_DE_DADOS_SLOTS:
+            return jsonify({"error": "Slot de base de dados inválido."}), 404
+
+        conn = get_db()
+        cur = conn.cursor()
+        _ensure_base_de_dados_tables(cur)
+        cur.execute("""
+            DELETE FROM base_de_dados_files
+            WHERE slot_key = %s
+            RETURNING filename, label;
+        """, (slot_key,))
+        deleted = cur.fetchone()
+        conn.commit()
+        cur.close()
+        conn.close()
+
+        if not deleted:
+            return jsonify({"error": "Nenhum arquivo encontrado neste slot."}), 404
+
+        log_action(
+            session.get('user_id'),
+            session.get('username'),
+            f"Removeu Base de Dados [{deleted.get('label')}]: {deleted.get('filename')}"
+        )
+        return jsonify({"success": True})
+    except Exception as e:
+        print("Error deleting base_de_dados:", e)
+        return jsonify({"error": "Erro ao remover arquivo da Base de Dados."}), 500
 
 
 if __name__ == '__main__':

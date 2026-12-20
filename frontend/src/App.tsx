@@ -20,7 +20,6 @@ const EvaluationsPage = lazy(() => import('./pages/EvaluationsPage'));
 const WorkspacePage = lazy(() => import('./pages/WorkspacePage'));
 const FinancePage = lazy(() => import('./pages/FinancePage'));
 const IndicatorsPage = lazy(() => import('./pages/IndicatorsPage'));
-const RelatorioWfcPage = lazy(() => import('./pages/RelatorioWfcPage'));
 const ProjectsPage = lazy(() => import('./pages/ProjectsPage'));
 const BuscadorPage = lazy(() => import('./pages/BuscadorPage'));
 const AuditoriaPage = lazy(() => import('./pages/AuditoriaPage'));
@@ -30,6 +29,8 @@ const PreventivaPage = lazy(() => import('./pages/PreventivaPage'));
 const FormulariosPage = lazy(() => import('./pages/FormulariosPage'));
 const EscalaPage = lazy(() => import('./pages/EscalaPage'));
 const RotasPage = lazy(() => import('./pages/RotasPage'));
+const RelatorioPage = lazy(() => import('./pages/RelatorioPage'));
+const BaseDeDadosPage = lazy(() => import('./pages/BaseDeDadosPage'));
 const NotificacoesPage = lazy(() => import('./pages/NotificacoesPage'));
 const ProfilePage = lazy(() => import('./pages/ProfilePage'));
 const FormResponderPage = lazy(() => import('./pages/FormResponderPage'));
@@ -136,7 +137,8 @@ export default function App() {
               <Route path="formularios" element={<FormulariosPage />} />
               <Route path="rotas" element={<RotasPage />} />
               <Route path="indicadores" element={<IndicatorsPage />} />
-              <Route path="relatorio/wfc" element={<RelatorioWfcPage />} />
+              <Route path="relatorio" element={<RelatorioPage />} />
+              <Route path="base-de-dados" element={<BaseDeDadosPage />} />
               <Route path="gerenciamento" element={<UsersPage />} />
               <Route path="notificacoes" element={<NotificacoesPage />} />
               <Route path="perfil" element={<ProfilePage />} />

@@ -217,6 +217,15 @@ export const PERMISSION_MODULES: PermissionModuleDef[] = [
     ],
   },
   {
+    id: 'base_de_dados',
+    name: 'Base de Dados',
+    actions: [
+      { key: 'base_de_dados.create', label: 'Adicionar' },
+      { key: 'base_de_dados.edit', label: 'Editar' },
+      { key: 'base_de_dados.delete', label: 'Remover' },
+    ],
+  },
+  {
     id: 'escala',
     name: 'Escala e Sobreaviso',
     actions: [
