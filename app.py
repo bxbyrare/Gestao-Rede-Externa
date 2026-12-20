@@ -3488,11 +3488,27 @@ def init_db():
                     id SERIAL PRIMARY KEY,
                     area VARCHAR(150) NOT NULL UNIQUE,
                     regional VARCHAR(30) DEFAULT '',
-                    qtd_colaboradores INTEGER NOT NULL DEFAULT 0,
+                    supervisor INTEGER NOT NULL DEFAULT 0,
+                    ponto_focal INTEGER NOT NULL DEFAULT 0,
+                    tec_proprio_uni INTEGER NOT NULL DEFAULT 0,
+                    tec_proprio_madrugada INTEGER NOT NULL DEFAULT 0,
+                    equipe_parceira_dupla INTEGER NOT NULL DEFAULT 0,
+                    equipe_parceira_madrugada INTEGER NOT NULL DEFAULT 0,
+                    qtd_colaboradores NUMERIC(10, 2) NOT NULL DEFAULT 0,
                     updated_by VARCHAR(150) DEFAULT '',
                     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 );
             """)
+            for dcol, ddef in [
+                ("supervisor", "INTEGER NOT NULL DEFAULT 0"),
+                ("ponto_focal", "INTEGER NOT NULL DEFAULT 0"),
+                ("tec_proprio_uni", "INTEGER NOT NULL DEFAULT 0"),
+                ("tec_proprio_madrugada", "INTEGER NOT NULL DEFAULT 0"),
+                ("equipe_parceira_dupla", "INTEGER NOT NULL DEFAULT 0"),
+                ("equipe_parceira_madrugada", "INTEGER NOT NULL DEFAULT 0"),
+            ]:
+                cur.execute(f"ALTER TABLE dimensionamento_colaboradores ADD COLUMN IF NOT EXISTS {dcol} {ddef};")
+            cur.execute("ALTER TABLE dimensionamento_colaboradores ALTER COLUMN qtd_colaboradores TYPE NUMERIC(10, 2);")
         except Exception as e_idx:
             print("Warning creating performance indexes:", e_idx)
             conn.rollback()
@@ -24162,11 +24178,27 @@ def _ensure_dimensionamento_tables(cur):
                 id SERIAL PRIMARY KEY,
                 area VARCHAR(150) NOT NULL UNIQUE,
                 regional VARCHAR(30) DEFAULT '',
-                qtd_colaboradores INTEGER NOT NULL DEFAULT 0,
+                supervisor INTEGER NOT NULL DEFAULT 0,
+                ponto_focal INTEGER NOT NULL DEFAULT 0,
+                tec_proprio_uni INTEGER NOT NULL DEFAULT 0,
+                tec_proprio_madrugada INTEGER NOT NULL DEFAULT 0,
+                equipe_parceira_dupla INTEGER NOT NULL DEFAULT 0,
+                equipe_parceira_madrugada INTEGER NOT NULL DEFAULT 0,
+                qtd_colaboradores NUMERIC(10, 2) NOT NULL DEFAULT 0,
                 updated_by VARCHAR(150) DEFAULT '',
                 updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             );
         """)
+        for dcol, ddef in [
+            ("supervisor", "INTEGER NOT NULL DEFAULT 0"),
+            ("ponto_focal", "INTEGER NOT NULL DEFAULT 0"),
+            ("tec_proprio_uni", "INTEGER NOT NULL DEFAULT 0"),
+            ("tec_proprio_madrugada", "INTEGER NOT NULL DEFAULT 0"),
+            ("equipe_parceira_dupla", "INTEGER NOT NULL DEFAULT 0"),
+            ("equipe_parceira_madrugada", "INTEGER NOT NULL DEFAULT 0"),
+        ]:
+            _sgo_exec_ddl_safe(cur, f"ALTER TABLE dimensionamento_colaboradores ADD COLUMN IF NOT EXISTS {dcol} {ddef};")
+        _sgo_exec_ddl_safe(cur, "ALTER TABLE dimensionamento_colaboradores ALTER COLUMN qtd_colaboradores TYPE NUMERIC(10, 2);")
         _DIM_TABLES_READY = True
     except Exception as e:
         print("Warning ensuring dimensionamento_colaboradores table:", e)
@@ -24357,7 +24389,18 @@ def api_get_dimensionamento():
         conn.commit()
 
         agg = _dim_aggregate_from_db(cur)
-        cur.execute("SELECT area, regional, qtd_colaboradores FROM dimensionamento_colaboradores ORDER BY area ASC;")
+        cur.execute("""
+            SELECT area, regional,
+                   COALESCE(supervisor, 0) AS supervisor,
+                   COALESCE(ponto_focal, 0) AS ponto_focal,
+                   COALESCE(tec_proprio_uni, 0) AS tec_proprio_uni,
+                   COALESCE(tec_proprio_madrugada, 0) AS tec_proprio_madrugada,
+                   COALESCE(equipe_parceira_dupla, 0) AS equipe_parceira_dupla,
+                   COALESCE(equipe_parceira_madrugada, 0) AS equipe_parceira_madrugada,
+                   COALESCE(qtd_colaboradores, 0) AS qtd_colaboradores
+            FROM dimensionamento_colaboradores
+            ORDER BY area ASC;
+        """)
         colab_rows = cur.fetchall()
         cur.close()
         conn.close()
@@ -24368,16 +24411,31 @@ def api_get_dimensionamento():
             a_up = str(cr['area'] or '').strip().upper()
             if a_up:
                 all_areas_set.add(a_up)
-                colab_map[a_up] = int(cr.get('qtd_colaboradores') or 0)
+                colab_map[a_up] = {
+                    "supervisor": int(cr.get('supervisor') or 0),
+                    "ponto_focal": int(cr.get('ponto_focal') or 0),
+                    "tec_proprio_uni": int(cr.get('tec_proprio_uni') or 0),
+                    "tec_proprio_madrugada": int(cr.get('tec_proprio_madrugada') or 0),
+                    "equipe_parceira_dupla": int(cr.get('equipe_parceira_dupla') or 0),
+                    "equipe_parceira_madrugada": int(cr.get('equipe_parceira_madrugada') or 0),
+                    "qtd_colaboradores": float(cr.get('qtd_colaboradores') or 0),
+                }
 
         areas_list = []
         for a in sorted(all_areas_set):
             reg, uf = _dim_classify_area(a)
+            cm = colab_map.get(a, {})
             areas_list.append({
                 "area": a,
                 "regional": reg,
                 "uf": uf,
-                "qtd_colaboradores": colab_map.get(a, 0),
+                "supervisor": cm.get("supervisor", 0),
+                "ponto_focal": cm.get("ponto_focal", 0),
+                "tec_proprio_uni": cm.get("tec_proprio_uni", 0),
+                "tec_proprio_madrugada": cm.get("tec_proprio_madrugada", 0),
+                "equipe_parceira_dupla": cm.get("equipe_parceira_dupla", 0),
+                "equipe_parceira_madrugada": cm.get("equipe_parceira_madrugada", 0),
+                "qtd_colaboradores": cm.get("qtd_colaboradores", 0),
             })
 
         records = []
@@ -24425,19 +24483,37 @@ def api_save_dimensionamento_colaboradores():
             if not area or _dim_is_na(area):
                 continue
             reg, _ = _dim_classify_area(area)
-            try:
-                qtd = max(0, int(it.get('qtd_colaboradores') or 0))
-            except (ValueError, TypeError):
-                qtd = 0
+            def _nonneg_int(val):
+                try:
+                    return max(0, int(val or 0))
+                except (ValueError, TypeError):
+                    return 0
+            sup = _nonneg_int(it.get('supervisor'))
+            pf = _nonneg_int(it.get('ponto_focal'))
+            tpu = _nonneg_int(it.get('tec_proprio_uni'))
+            tpm = _nonneg_int(it.get('tec_proprio_madrugada'))
+            epd = _nonneg_int(it.get('equipe_parceira_dupla'))
+            epm = _nonneg_int(it.get('equipe_parceira_madrugada'))
+            total_eq = round(0.5 * (sup + pf + tpu + tpm) + (epd + epm), 2)
             cur.execute("""
-                INSERT INTO dimensionamento_colaboradores (area, regional, qtd_colaboradores, updated_by, updated_at)
-                VALUES (%s, %s, %s, %s, CURRENT_TIMESTAMP)
+                INSERT INTO dimensionamento_colaboradores (
+                    area, regional, supervisor, ponto_focal, tec_proprio_uni,
+                    tec_proprio_madrugada, equipe_parceira_dupla, equipe_parceira_madrugada,
+                    qtd_colaboradores, updated_by, updated_at
+                )
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, CURRENT_TIMESTAMP)
                 ON CONFLICT (area) DO UPDATE SET
                     regional = EXCLUDED.regional,
+                    supervisor = EXCLUDED.supervisor,
+                    ponto_focal = EXCLUDED.ponto_focal,
+                    tec_proprio_uni = EXCLUDED.tec_proprio_uni,
+                    tec_proprio_madrugada = EXCLUDED.tec_proprio_madrugada,
+                    equipe_parceira_dupla = EXCLUDED.equipe_parceira_dupla,
+                    equipe_parceira_madrugada = EXCLUDED.equipe_parceira_madrugada,
                     qtd_colaboradores = EXCLUDED.qtd_colaboradores,
                     updated_by = EXCLUDED.updated_by,
                     updated_at = CURRENT_TIMESTAMP;
-            """, (area, reg, qtd, uploader))
+            """, (area, reg, sup, pf, tpu, tpm, epd, epm, total_eq, uploader))
 
         conn.commit()
         cur.close()
@@ -24466,7 +24542,7 @@ def api_export_dimensionamento_csv():
         _ensure_dimensionamento_tables(cur)
         agg = _dim_aggregate_from_db(cur)
         cur.execute("SELECT area, qtd_colaboradores FROM dimensionamento_colaboradores;")
-        colab_map = {str(r['area']).upper(): int(r['qtd_colaboradores'] or 0) for r in cur.fetchall()}
+        colab_map = {str(r['area']).upper(): float(r['qtd_colaboradores'] or 0) for r in cur.fetchall()}
         cur.close()
         conn.close()
 

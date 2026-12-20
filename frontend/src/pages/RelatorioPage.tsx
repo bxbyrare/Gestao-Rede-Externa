@@ -1557,7 +1557,51 @@ interface DimAreaInfo {
   area: string;
   regional: 'Capital' | 'Interior' | 'ES';
   uf: 'RJ' | 'ES';
+  supervisor: number;
+  ponto_focal: number;
+  tec_proprio_uni: number;
+  tec_proprio_madrugada: number;
+  equipe_parceira_dupla: number;
+  equipe_parceira_madrugada: number;
   qtd_colaboradores: number;
+}
+
+interface DimColabDraft {
+  supervisor: number;
+  ponto_focal: number;
+  tec_proprio_uni: number;
+  tec_proprio_madrugada: number;
+  equipe_parceira_dupla: number;
+  equipe_parceira_madrugada: number;
+}
+
+const FIGURA1_CANONICAL_AREAS: { cluster: string; code: string; areaCompleta: string; areaKey: string }[] = [
+  { cluster: 'Interior', code: 'MTP', areaCompleta: 'METROPOLITANA', areaKey: 'METROPOLITANA' },
+  { cluster: 'Interior', code: 'LGS', areaCompleta: 'LAGOS', areaKey: 'LAGOS' },
+  { cluster: 'Interior', code: 'NOF', areaCompleta: 'NORTE FLUMINENSE', areaKey: 'NORTE FLUMINENSE' },
+  { cluster: 'Interior', code: 'BXD', areaCompleta: 'BAIXADA FLUMINENSE', areaKey: 'BAIXADA FLUMINENSE' },
+  { cluster: 'Interior', code: 'SEF', areaCompleta: 'SERRANA', areaKey: 'SERRA FLUMINENSE' },
+  { cluster: 'Interior', code: 'SUF', areaCompleta: 'SUL FLUMINENSE', areaKey: 'SUL FLUMINENSE' },
+  { cluster: 'Capital', code: 'NO1', areaCompleta: 'NORTE 1', areaKey: 'NORTE 1 RJ' },
+  { cluster: 'Capital', code: 'NO2', areaCompleta: 'NORTE 2', areaKey: 'NORTE 2 RJ' },
+  { cluster: 'Capital', code: 'NO3', areaCompleta: 'NORTE 3', areaKey: 'NORTE 3 RJ' },
+  { cluster: 'Capital', code: 'CZS', areaCompleta: 'SUL 1', areaKey: 'SUL 1 RJ' },
+  { cluster: 'Capital', code: 'SUL2', areaCompleta: 'SUL 2', areaKey: 'SUL 2 RJ' },
+  { cluster: 'Capital', code: 'OE1', areaCompleta: 'OESTE', areaKey: 'OESTE RJ' },
+  { cluster: 'ES', code: 'NO_ES', areaCompleta: 'NORTE_ES', areaKey: 'NORTE ES' },
+  { cluster: 'ES', code: 'MTP_ES', areaCompleta: 'METROPOLITANA_ES', areaKey: 'MTP SUL ES' },
+  { cluster: 'ES', code: 'SUL_ES', areaCompleta: 'SUL_ES', areaKey: 'SUL ES' },
+  { cluster: 'GPON_RJ', code: 'RJ', areaCompleta: 'GPON', areaKey: 'GPON_RJ' },
+];
+
+function computeColabTotal(d?: DimColabDraft): number {
+  if (!d) return 0;
+  return Number(
+    (
+      0.5 * (d.supervisor + d.ponto_focal + d.tec_proprio_uni + d.tec_proprio_madrugada) +
+      (d.equipe_parceira_dupla + d.equipe_parceira_madrugada)
+    ).toFixed(2)
+  );
 }
 
 interface DimRecord {
@@ -1584,7 +1628,7 @@ function DimensionamentoTab({ canEdit }: { canEdit: boolean }) {
 
   // Figura 1 (Retrátil): Quantidade de Colaboradores
   const [colabOpen, setColabOpen] = useState(false);
-  const [colabDraft, setColabDraft] = useState<Record<string, number>>({});
+  const [colabDraft, setColabDraft] = useState<Record<string, DimColabDraft>>({});
   const [savingColab, setSavingColab] = useState(false);
 
   // Filtros
@@ -1602,9 +1646,16 @@ function DimensionamentoTab({ canEdit }: { canEdit: boolean }) {
       .get<DimResponse>('/api/relatorio/dimensionamento')
       .then((res) => {
         setData(res);
-        const draft: Record<string, number> = {};
+        const draft: Record<string, DimColabDraft> = {};
         for (const a of res.areas || []) {
-          draft[a.area] = a.qtd_colaboradores || 0;
+          draft[a.area] = {
+            supervisor: a.supervisor || 0,
+            ponto_focal: a.ponto_focal || 0,
+            tec_proprio_uni: a.tec_proprio_uni || 0,
+            tec_proprio_madrugada: a.tec_proprio_madrugada || 0,
+            equipe_parceira_dupla: a.equipe_parceira_dupla || 0,
+            equipe_parceira_madrugada: a.equipe_parceira_madrugada || 0,
+          };
         }
         setColabDraft(draft);
       })
@@ -1622,11 +1673,26 @@ function DimensionamentoTab({ canEdit }: { canEdit: boolean }) {
     if (!data) return;
     setSavingColab(true);
     try {
-      const items = (data.areas || []).map((a) => ({
-        area: a.area,
-        regional: a.regional,
-        qtd_colaboradores: Math.max(0, Number(colabDraft[a.area] ?? a.qtd_colaboradores ?? 0) || 0),
-      }));
+      const areaKeys = new Set<string>([
+        ...(data.areas || []).map((a) => a.area),
+        ...FIGURA1_CANONICAL_AREAS.map((c) => c.areaKey),
+      ]);
+      const items = Array.from(areaKeys).map((area) => {
+        const d = colabDraft[area] || {
+          supervisor: 0,
+          ponto_focal: 0,
+          tec_proprio_uni: 0,
+          tec_proprio_madrugada: 0,
+          equipe_parceira_dupla: 0,
+          equipe_parceira_madrugada: 0,
+        };
+        const info = (data.areas || []).find((x) => x.area === area);
+        return {
+          area,
+          regional: info?.regional || 'Interior',
+          ...d,
+        };
+      });
       await api.put('/api/relatorio/dimensionamento/colaboradores', { items });
       loadDim();
     } catch (err) {
@@ -1637,7 +1703,7 @@ function DimensionamentoTab({ canEdit }: { canEdit: boolean }) {
   }
 
   const totalColab = useMemo(() => {
-    return Object.values(colabDraft).reduce((acc, v) => acc + (Number(v) || 0), 0);
+    return Object.values(colabDraft).reduce((acc, d) => acc + computeColabTotal(d), 0);
   }, [colabDraft]);
 
   const filteredSummary = useMemo(() => {
@@ -1657,7 +1723,7 @@ function DimensionamentoTab({ canEdit }: { canEdit: boolean }) {
         area: a.area,
         regional: a.regional,
         uf: a.uf,
-        colab: Number(colabDraft[a.area] ?? a.qtd_colaboradores ?? 0),
+        colab: colabDraft[a.area] ? computeColabTotal(colabDraft[a.area]) : Number(a.qtd_colaboradores ?? 0),
         ral: 0,
         rec: 0,
         hfc: 0,
@@ -1778,35 +1844,83 @@ function DimensionamentoTab({ canEdit }: { canEdit: boolean }) {
 
         {colabOpen && (
           <div className="px-5 pb-5 pt-2 border-t border-white/10 space-y-4">
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-              {(data?.areas || []).map((a) => (
-                <div
-                  key={a.area}
-                  className="p-3 rounded-xl bg-[#090D16] border border-white/10 flex items-center justify-between gap-2"
-                >
-                  <div className="min-w-0">
-                    <div className="text-xs font-bold text-slate-200 truncate" title={a.area}>
-                      {a.area}
-                    </div>
-                    <div className="text-[10px] text-slate-500">
-                      {a.uf} · {a.regional}
-                    </div>
-                  </div>
-                  <input
-                    type="number"
-                    min={0}
-                    disabled={!canEdit}
-                    value={colabDraft[a.area] ?? 0}
-                    onChange={(e) =>
-                      setColabDraft((prev) => ({
-                        ...prev,
-                        [a.area]: Math.max(0, parseInt(e.target.value || '0', 10) || 0),
-                      }))
-                    }
-                    className="w-20 h-8 px-2 rounded-lg bg-[#121828] border border-white/15 text-right text-xs font-mono font-bold text-white focus:outline-none focus:border-red-500/60"
-                  />
-                </div>
-              ))}
+            <div className="overflow-x-auto border border-white/10 rounded-xl">
+              <table className="w-full text-xs text-left border-collapse">
+                <thead>
+                  <tr className="bg-amber-400 text-slate-950 font-extrabold border-b border-black/15">
+                    <th className="py-2 px-3 whitespace-nowrap">Cluster</th>
+                    <th className="py-2 px-3 whitespace-nowrap">Areas</th>
+                    <th className="py-2 px-3 whitespace-nowrap">Áreas completa</th>
+                    <th className="py-2 px-2.5 text-center whitespace-nowrap">Supervisor</th>
+                    <th className="py-2 px-2.5 text-center whitespace-nowrap">Ponto Focal</th>
+                    <th className="py-2 px-2.5 text-center whitespace-nowrap">Tec_Proprio (Uni)</th>
+                    <th className="py-2 px-2.5 text-center whitespace-nowrap">Tec_Proprio (Uni) - Madrugada</th>
+                    <th className="py-2 px-2.5 text-center whitespace-nowrap">Equipe Parceira (Dupla)</th>
+                    <th className="py-2 px-2.5 text-center whitespace-nowrap">Equipe Parceira (Dupla) - Madrugada</th>
+                    <th className="py-2 px-3 text-right whitespace-nowrap">Total</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-white/10">
+                  {FIGURA1_CANONICAL_AREAS.map((row) => {
+                    const d = colabDraft[row.areaKey] || {
+                      supervisor: 0,
+                      ponto_focal: 0,
+                      tec_proprio_uni: 0,
+                      tec_proprio_madrugada: 0,
+                      equipe_parceira_dupla: 0,
+                      equipe_parceira_madrugada: 0,
+                    };
+                    const rowTotal = computeColabTotal(d);
+                    const fields: (keyof DimColabDraft)[] = [
+                      'supervisor',
+                      'ponto_focal',
+                      'tec_proprio_uni',
+                      'tec_proprio_madrugada',
+                      'equipe_parceira_dupla',
+                      'equipe_parceira_madrugada',
+                    ];
+                    return (
+                      <tr key={row.areaKey} className="hover:bg-white/[0.03]">
+                        <td className="py-1.5 px-3 font-semibold text-slate-300 whitespace-nowrap">{row.cluster}</td>
+                        <td className="py-1.5 px-3 font-mono text-slate-200 whitespace-nowrap">{row.code}</td>
+                        <td className="py-1.5 px-3 text-slate-200 whitespace-nowrap">{row.areaCompleta}</td>
+                        {fields.map((fk) => (
+                          <td key={fk} className="py-1.5 px-2 text-center">
+                            <input
+                              type="number"
+                              min={0}
+                              disabled={!canEdit}
+                              value={d[fk] || ''}
+                              placeholder="0"
+                              onChange={(e) => {
+                                const val = Math.max(0, parseInt(e.target.value || '0', 10) || 0);
+                                setColabDraft((prev) => ({
+                                  ...prev,
+                                  [row.areaKey]: {
+                                    ...(prev[row.areaKey] || {
+                                      supervisor: 0,
+                                      ponto_focal: 0,
+                                      tec_proprio_uni: 0,
+                                      tec_proprio_madrugada: 0,
+                                      equipe_parceira_dupla: 0,
+                                      equipe_parceira_madrugada: 0,
+                                    }),
+                                    [fk]: val,
+                                  },
+                                }));
+                              }}
+                              className="w-16 h-7 px-1.5 rounded-md bg-[#090D16] border border-white/15 text-center text-xs font-mono text-white focus:outline-none focus:border-red-500/60"
+                            />
+                          </td>
+                        ))}
+                        <td className="py-1.5 px-3 text-right font-mono font-extrabold text-amber-300">
+                          {rowTotal.toLocaleString('pt-BR')}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
             </div>
             {canEdit && (
               <div className="flex justify-end">
