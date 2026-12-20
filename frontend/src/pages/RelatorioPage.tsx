@@ -1635,10 +1635,60 @@ function DimensionamentoTab({ canEdit }: { canEdit: boolean }) {
   // Filtros
   const [scopeFilter, setScopeFilter] = useState<'ALL' | 'RJ' | 'ES' | 'CAPITAL' | 'INTERIOR'>('ALL');
   const [areaFilter, setAreaFilter] = useState('');
-  const [mesFilter, setMesFilter] = useState('');
+  const [periodMode, setPeriodMode] = useState<'current' | 'three_months' | 'all' | 'custom'>('current');
+  const [selectedMonths, setSelectedMonths] = useState<string[]>([]);
   const [showRal, setShowRal] = useState(true);
   const [showRec, setShowRec] = useState(true);
   const [showHfc, setShowHfc] = useState(true);
+
+  const PT_MONTHS = ['jan', 'fev', 'mar', 'abr', 'mai', 'jun', 'jul', 'ago', 'set', 'out', 'nov', 'dez'] as const;
+
+  function toMonthKey(d: Date): string {
+    const abbr = PT_MONTHS[d.getMonth()];
+    const yy = String(d.getFullYear()).slice(-2);
+    return `${abbr}/${yy}`;
+  }
+
+  const currentMonthKey = useMemo(() => toMonthKey(new Date()), []);
+  const threeMonthsKeys = useMemo(() => {
+    const now = new Date();
+    const list: string[] = [];
+    for (let i = 3; i >= 1; i--) {
+      const dt = new Date(now.getFullYear(), now.getMonth() - i, 1);
+      list.push(toMonthKey(dt));
+    }
+    return list;
+  }, []);
+
+  const sortedAvailableMonths = useMemo(() => {
+    const monthOrder: Record<string, number> = {
+      jan: 1, fev: 2, mar: 3, abr: 4, mai: 5, jun: 6,
+      jul: 7, ago: 8, set: 9, out: 10, nov: 11, dez: 12,
+    };
+    const parseKey = (m: string) => {
+      const match = m.trim().toLowerCase().match(/^([a-z]{3})\/(\d{2})$/);
+      if (!match) return -1;
+      const mo = monthOrder[match[1]] || 0;
+      const yr = 2000 + parseInt(match[2], 10);
+      return yr * 100 + mo;
+    };
+    return [...(data?.months || [])].sort((a, b) => parseKey(b) - parseKey(a));
+  }, [data?.months]);
+
+  const activeMonthsSet = useMemo(() => {
+    if (periodMode === 'all') return null;
+    if (periodMode === 'current') return new Set([currentMonthKey]);
+    if (periodMode === 'three_months') return new Set(threeMonthsKeys);
+    return new Set(selectedMonths);
+  }, [periodMode, currentMonthKey, threeMonthsKeys, selectedMonths]);
+
+  function toggleCustomMonth(m: string) {
+    setPeriodMode('custom');
+    setSelectedMonths((prev) => {
+      const base = periodMode === 'custom' ? prev : [];
+      return base.includes(m) ? base.filter((x) => x !== m) : [...base, m];
+    });
+  }
 
   function loadDim() {
     setLoading(true);
@@ -1734,7 +1784,7 @@ function DimensionamentoTab({ canEdit }: { canEdit: boolean }) {
     }
 
     for (const rec of data.records || []) {
-      if (mesFilter && rec.mes !== mesFilter) continue;
+      if (activeMonthsSet && !activeMonthsSet.has(rec.mes.trim().toLowerCase())) continue;
       const entry = byArea.get(rec.area);
       if (!entry) continue;
       if (showRal) entry.ral += rec.ral;
@@ -1746,7 +1796,7 @@ function DimensionamentoTab({ canEdit }: { canEdit: boolean }) {
     }
 
     return Array.from(byArea.values());
-  }, [data, scopeFilter, areaFilter, mesFilter, showRal, showRec, showHfc, colabDraft]);
+  }, [data, scopeFilter, areaFilter, activeMonthsSet, showRal, showRec, showHfc, colabDraft]);
 
   const grandTotals = useMemo(() => {
     return filteredSummary.reduce(
@@ -1766,7 +1816,9 @@ function DimensionamentoTab({ canEdit }: { canEdit: boolean }) {
     const params = new URLSearchParams();
     params.set('scope', scopeFilter);
     if (areaFilter) params.set('area', areaFilter);
-    if (mesFilter) params.set('mes', mesFilter);
+    if (activeMonthsSet) {
+      params.set('meses', Array.from(activeMonthsSet).join(','));
+    }
     params.set('ral', showRal ? '1' : '0');
     params.set('rec', showRec ? '1' : '0');
     params.set('hfc', showHfc ? '1' : '0');
@@ -2004,7 +2056,7 @@ function DimensionamentoTab({ canEdit }: { canEdit: boolean }) {
           </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-3 items-start">
           <div>
             <label className="text-[11px] font-semibold text-slate-400 block mb-1">
               Área (SubCluster)
@@ -2023,22 +2075,84 @@ function DimensionamentoTab({ canEdit }: { canEdit: boolean }) {
             </Select>
           </div>
 
-          <div>
-            <label className="text-[11px] font-semibold text-slate-400 block mb-1">
-              Mês (Mês Fecom / MÊS INCIDENTE)
+          <div className="lg:col-span-2 space-y-2">
+            <label className="text-[11px] font-semibold text-slate-400 block">
+              Período
             </label>
-            <Select
-              value={mesFilter}
-              onChange={(e) => setMesFilter(e.target.value)}
-              className="bg-[#090D16] border-white/10 text-slate-100 text-xs"
-            >
-              <option value="">Todos os Meses</option>
-              {(data?.months || []).map((m) => (
-                <option key={m} value={m}>
-                  {m}
-                </option>
-              ))}
-            </Select>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setPeriodMode('current')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition cursor-pointer ${
+                  periodMode === 'current'
+                    ? 'bg-red-500/20 text-red-300 border-red-500/40'
+                    : 'bg-[#090D16] text-slate-400 border-white/10 hover:text-white'
+                }`}
+              >
+                Mês Corrente ({currentMonthKey})
+              </button>
+              <button
+                type="button"
+                onClick={() => setPeriodMode('three_months')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition cursor-pointer ${
+                  periodMode === 'three_months'
+                    ? 'bg-red-500/20 text-red-300 border-red-500/40'
+                    : 'bg-[#090D16] text-slate-400 border-white/10 hover:text-white'
+                }`}
+                title={threeMonthsKeys.join(' / ').toUpperCase()}
+              >
+                Três Meses ({threeMonthsKeys.map((m) => m.split('/')[0].toUpperCase()).join('/')})
+              </button>
+              <button
+                type="button"
+                onClick={() => setPeriodMode('all')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition cursor-pointer ${
+                  periodMode === 'all'
+                    ? 'bg-red-500/20 text-red-300 border-red-500/40'
+                    : 'bg-[#090D16] text-slate-400 border-white/10 hover:text-white'
+                }`}
+              >
+                Todos os Meses
+              </button>
+            </div>
+
+            {sortedAvailableMonths.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                <span className="text-[10px] uppercase tracking-wider text-slate-500 mr-1">
+                  Meses:
+                </span>
+                {sortedAvailableMonths.map((m) => {
+                  const mLow = m.trim().toLowerCase();
+                  const checked =
+                    periodMode === 'custom'
+                      ? selectedMonths.includes(m)
+                      : activeMonthsSet
+                      ? activeMonthsSet.has(mLow)
+                      : false;
+                  return (
+                    <button
+                      key={m}
+                      type="button"
+                      onClick={() => toggleCustomMonth(m)}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-mono font-semibold border transition cursor-pointer ${
+                        checked
+                          ? 'bg-sky-500/20 text-sky-200 border-sky-400/50'
+                          : 'bg-[#090D16] text-slate-400 border-white/10 hover:text-white'
+                      }`}
+                    >
+                      <span
+                        className={`w-3 h-3 rounded-sm border flex items-center justify-center text-[9px] ${
+                          checked ? 'bg-sky-500 border-sky-400 text-white' : 'border-slate-500'
+                        }`}
+                      >
+                        {checked ? '✓' : ''}
+                      </span>
+                      {m}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </div>
       </Card>

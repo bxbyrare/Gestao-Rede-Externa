@@ -24253,6 +24253,61 @@ def _dim_is_na(val):
     return n in ('', 'na', 'n/a', 'null', 'none', '-')
 
 
+_DIM_PT_MONTHS = ('', 'jan', 'fev', 'mar', 'abr', 'mai', 'jun', 'jul', 'ago', 'set', 'out', 'nov', 'dez')
+_DIM_MONTH_NAME_MAP = {
+    'jan': 1, 'janeiro': 1, 'january': 1,
+    'fev': 2, 'fevereiro': 2, 'feb': 2, 'february': 2,
+    'mar': 3, 'marco': 3, 'march': 3,
+    'abr': 4, 'abril': 4, 'apr': 4, 'april': 4,
+    'mai': 5, 'maio': 5, 'may': 5,
+    'jun': 6, 'junho': 6, 'june': 6,
+    'jul': 7, 'julho': 7, 'july': 7,
+    'ago': 8, 'agosto': 8, 'aug': 8, 'august': 8,
+    'set': 9, 'setembro': 9, 'sep': 9, 'september': 9,
+    'out': 10, 'outubro': 10, 'oct': 10, 'october': 10,
+    'nov': 11, 'novembro': 11, 'november': 11,
+    'dez': 12, 'dezembro': 12, 'dec': 12, 'december': 12,
+}
+
+
+def _dim_format_month(raw_val):
+    s = str(raw_val or '').strip()
+    if _dim_is_na(s):
+        return 'Sem Mês'
+    s_date = s.split(' ')[0].split('T')[0].strip()
+
+    # YYYY-MM-DD or YYYY/MM/DD or YYYY-MM
+    m_iso = re.match(r'^(\d{4})[-/](\d{1,2})(?:[-/]\d{1,2})?$', s_date)
+    if m_iso:
+        yr, mo = int(m_iso.group(1)), int(m_iso.group(2))
+        if 1 <= mo <= 12 and 2000 <= yr <= 2100:
+            return f"{_DIM_PT_MONTHS[mo]}/{str(yr)[2:]}"
+
+    # DD/MM/YYYY or MM/YYYY
+    m_br = re.match(r'^(?:\d{1,2}[-/])?(\d{1,2})[-/](\d{2,4})$', s_date)
+    if m_br:
+        mo = int(m_br.group(1))
+        yr_raw = int(m_br.group(2))
+        yr = 2000 + yr_raw if yr_raw < 100 else yr_raw
+        if 1 <= mo <= 12 and 2000 <= yr <= 2100:
+            return f"{_DIM_PT_MONTHS[mo]}/{str(yr)[2:]}"
+
+    # Nome do mês + ano (ex: dez/26, DEZ/2026, novembro 2026)
+    n = _dim_norm(s)
+    m_txt = re.match(r'^([a-z]+)\s*[-/\s]\s*(\d{2,4})$', n)
+    if m_txt and m_txt.group(1) in _DIM_MONTH_NAME_MAP:
+        mo = _DIM_MONTH_NAME_MAP[m_txt.group(1)]
+        yr_raw = int(m_txt.group(2))
+        yr = 2000 + yr_raw if yr_raw < 100 else yr_raw
+        if 2000 <= yr <= 2100:
+            return f"{_DIM_PT_MONTHS[mo]}/{str(yr)[2:]}"
+
+    if n in _DIM_MONTH_NAME_MAP:
+        return _DIM_PT_MONTHS[_DIM_MONTH_NAME_MAP[n]]
+
+    return s
+
+
 _DIM_CANONICAL_ROWS = [
     ("Interior", "MTP", "METROPOLITANA"),
     ("Interior", "LGS", "LAGOS"),
@@ -24459,12 +24514,15 @@ def _dim_aggregate_from_db(cur):
     meta_rows = {r['slot_key']: r for r in cur.fetchall()}
 
     cache_key_obj = [
+        "v2",
         [
-            k,
-            meta_rows[k]['filename'] if k in meta_rows else None,
-            meta_rows[k]['uploaded_at'].isoformat() if k in meta_rows and meta_rows[k].get('uploaded_at') else None,
-        ]
-        for k in ('relatorio_ral', 'relatorio_rec', 'relatorio_hfc')
+            [
+                k,
+                meta_rows[k]['filename'] if k in meta_rows else None,
+                meta_rows[k]['uploaded_at'].isoformat() if k in meta_rows and meta_rows[k].get('uploaded_at') else None,
+            ]
+            for k in ('relatorio_ral', 'relatorio_rec', 'relatorio_hfc')
+        ],
     ]
     cache_key_str = json.dumps(cache_key_obj, ensure_ascii=False)
 
@@ -24510,9 +24568,7 @@ def _dim_aggregate_from_db(cur):
         area_code = _dim_canonical_code(area_str)
         if _dim_is_na(area_code):
             return
-        mes_clean = str(mes_str or '').strip()
-        if _dim_is_na(mes_clean):
-            mes_clean = 'Sem Mês'
+        mes_clean = _dim_format_month(mes_str)
         areas_set.add(area_code)
         months_set.add(mes_clean)
         key = (area_code, mes_clean)
@@ -24721,6 +24777,10 @@ def api_export_dimensionamento_csv():
         scope = (request.args.get('scope') or 'ALL').strip().upper()
         area_filter = (request.args.get('area') or '').strip().upper()
         mes_filter = (request.args.get('mes') or '').strip()
+        meses_raw = (request.args.get('meses') or '').strip()
+        meses_set = {m.strip().lower() for m in meses_raw.split(',') if m.strip()} if meses_raw else set()
+        if mes_filter and not meses_set:
+            meses_set = {mes_filter.lower()}
         inc_ral = request.args.get('ral', '1') == '1'
         inc_rec = request.args.get('rec', '1') == '1'
         inc_hfc = request.args.get('hfc', '1') == '1'
@@ -24737,7 +24797,7 @@ def api_export_dimensionamento_csv():
 
         summary_by_area = {}
         for (a, mes), vals in agg["counts"].items():
-            if mes_filter and mes != mes_filter:
+            if meses_set and mes.strip().lower() not in meses_set:
                 continue
             if area_filter and a != area_filter:
                 continue
