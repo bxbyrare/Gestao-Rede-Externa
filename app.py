@@ -3483,6 +3483,16 @@ def init_db():
                     uploaded_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 );
             """)
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS dimensionamento_colaboradores (
+                    id SERIAL PRIMARY KEY,
+                    area VARCHAR(150) NOT NULL UNIQUE,
+                    regional VARCHAR(30) DEFAULT '',
+                    qtd_colaboradores INTEGER NOT NULL DEFAULT 0,
+                    updated_by VARCHAR(150) DEFAULT '',
+                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                );
+            """)
         except Exception as e_idx:
             print("Warning creating performance indexes:", e_idx)
             conn.rollback()
@@ -3911,12 +3921,12 @@ def _resolve_required_permission(path, method):
     if p.startswith('/api/sgo/notes/') and method == 'DELETE':
         return 'sgo.delete'
 
-    # Relatório (WFC)
+    # Relatório (WFC & Dimensionamento)
     if p == '/api/relatorio/wfc/upload' and method == 'POST':
         return 'relatorio.create'
-    if p.startswith('/api/relatorio/wfc/') and method in ('PUT', 'POST'):
+    if (p.startswith('/api/relatorio/wfc/') or p.startswith('/api/relatorio/dimensionamento/')) and method in ('PUT', 'POST'):
         return 'relatorio.edit'
-    if p.startswith('/api/relatorio/wfc') and method == 'DELETE':
+    if (p.startswith('/api/relatorio/wfc') or p.startswith('/api/relatorio/dimensionamento')) and method == 'DELETE':
         return 'relatorio.delete'
 
     # Base de Dados (Relatórios HFC/RAL/REC e Indicadores SLA 2025-2027)
@@ -24122,6 +24132,390 @@ def api_delete_base_de_dados(slot_key):
     except Exception as e:
         print("Error deleting base_de_dados:", e)
         return jsonify({"error": "Erro ao remover arquivo da Base de Dados."}), 500
+
+
+# --------------------------------------------------------------------------
+# RELATÓRIO DIMENSIONAMENTO API ENDPOINTS (RAL, REC, HFC + COLABORADORES)
+# --------------------------------------------------------------------------
+_DIM_TABLES_READY = False
+_DIM_CACHE = {"key": None, "data": None}
+_DIM_CAPITAL_AREAS = {
+    "OESTE RJ", "NORTE 1 RJ", "NORTE 2 RJ", "NORTE 3 RJ",
+    "SUL 1 RJ", "SUL 2 RJ", "GPON_RJ",
+}
+_DIM_INTERIOR_AREAS = {
+    "BAIXADA FLUMINENSE", "SERRA FLUMINENSE", "METROPOLITANA",
+    "NORTE FLUMINENSE", "LAGOS", "SUL FLUMINENSE",
+}
+_DIM_ES_AREAS = {
+    "MTP SUL ES", "MTP NORTE ES", "NORTE ES", "SUL ES",
+}
+
+
+def _ensure_dimensionamento_tables(cur):
+    global _DIM_TABLES_READY
+    if _DIM_TABLES_READY:
+        return
+    try:
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS dimensionamento_colaboradores (
+                id SERIAL PRIMARY KEY,
+                area VARCHAR(150) NOT NULL UNIQUE,
+                regional VARCHAR(30) DEFAULT '',
+                qtd_colaboradores INTEGER NOT NULL DEFAULT 0,
+                updated_by VARCHAR(150) DEFAULT '',
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            );
+        """)
+        _DIM_TABLES_READY = True
+    except Exception as e:
+        print("Warning ensuring dimensionamento_colaboradores table:", e)
+
+
+def _dim_norm(val):
+    import unicodedata
+    s = str(val or '').strip().lower()
+    s = unicodedata.normalize('NFKD', s).encode('ascii', 'ignore').decode('ascii')
+    return re.sub(r'[\s_]+', ' ', s).strip()
+
+
+def _dim_is_na(val):
+    n = _dim_norm(val)
+    return n in ('', 'na', 'n/a', 'null', 'none', '-')
+
+
+def _dim_classify_area(area_raw):
+    up = str(area_raw or '').strip().upper()
+    if up in _DIM_ES_AREAS or re.search(r'\bES\b', up) or 'ESPIRITO SANTO' in up:
+        return ('ES', 'ES')
+    if up in _DIM_CAPITAL_AREAS or re.search(r'\bRJ\b', up) or 'CAPITAL' in up:
+        return ('Capital', 'RJ')
+    if up in _DIM_INTERIOR_AREAS or 'FLUMINENSE' in up or up == 'LAGOS' or up == 'METROPOLITANA' or 'INTERIOR' in up:
+        return ('Interior', 'RJ')
+    return ('Interior', 'RJ')
+
+
+def _dim_iter_rows_from_bytes(raw_bytes, filename):
+    fname = str(filename or '').lower()
+    if fname.endswith('.csv') or fname.endswith('.txt') or fname.endswith('.tsv'):
+        text = _decode_wfc_csv_bytes(raw_bytes)
+        lines = [ln for ln in text.splitlines() if ln.strip()]
+        if not lines:
+            return [], []
+        sample = "\n".join(lines[:5])
+        delim = '\t' if fname.endswith('.tsv') else (';' if sample.count(';') >= sample.count(',') else ',')
+        reader = csv.reader(io.StringIO(text), delimiter=delim)
+        all_rows = [r for r in reader if any(str(c or '').strip() for c in r)]
+        if not all_rows:
+            return [], []
+        return [str(h or '').strip() for h in all_rows[0]], all_rows[1:]
+
+    if fname.endswith(('.xlsx', '.xlsm')):
+        import openpyxl
+        wb = openpyxl.load_workbook(io.BytesIO(raw_bytes), read_only=True, data_only=True)
+        try:
+            ws = wb.active
+            it = ws.iter_rows(values_only=True)
+            headers = None
+            data_rows = []
+            for row in it:
+                vals = [str(c).strip() if c is not None else '' for c in row]
+                if headers is None:
+                    if any(vals):
+                        headers = vals
+                    continue
+                if any(vals):
+                    data_rows.append(vals)
+            return (headers or []), data_rows
+        finally:
+            wb.close()
+    return [], []
+
+
+def _dim_find_col(headers, candidates):
+    norm_headers = [_dim_norm(h) for h in headers]
+    for cand in candidates:
+        c_norm = _dim_norm(cand)
+        for idx, nh in enumerate(norm_headers):
+            if nh == c_norm:
+                return idx
+    for cand in candidates:
+        c_norm = _dim_norm(cand)
+        for idx, nh in enumerate(norm_headers):
+            if c_norm in nh:
+                return idx
+    return None
+
+
+def _dim_aggregate_from_db(cur):
+    cur.execute("""
+        SELECT slot_key, filename, file_data, uploaded_at
+        FROM base_de_dados_files
+        WHERE slot_key IN ('relatorio_ral', 'relatorio_rec', 'relatorio_hfc');
+    """)
+    db_files = {r['slot_key']: r for r in cur.fetchall()}
+
+    cache_key = tuple(
+        (
+            k,
+            db_files[k]['filename'] if k in db_files else None,
+            db_files[k]['uploaded_at'].isoformat() if k in db_files and db_files[k].get('uploaded_at') else None,
+        )
+        for k in ('relatorio_ral', 'relatorio_rec', 'relatorio_hfc')
+    )
+    if _DIM_CACHE["key"] == cache_key and _DIM_CACHE["data"] is not None:
+        return _DIM_CACHE["data"]
+
+    bases_meta = {}
+    counts = {}  # (area_upper, mes_label) -> {"ral": int, "rec": int, "hfc": int}
+    months_set = set()
+    areas_set = set()
+
+    def _add_count(area_str, mes_str, kind):
+        area_clean = str(area_str or '').strip().upper()
+        if _dim_is_na(area_clean):
+            return
+        mes_clean = str(mes_str or '').strip()
+        if _dim_is_na(mes_clean):
+            mes_clean = 'Sem Mês'
+        areas_set.add(area_clean)
+        months_set.add(mes_clean)
+        key = (area_clean, mes_clean)
+        if key not in counts:
+            counts[key] = {"ral": 0, "rec": 0, "hfc": 0}
+        counts[key][kind] += 1
+
+    for slot_key, kind in (('relatorio_ral', 'ral'), ('relatorio_rec', 'rec'), ('relatorio_hfc', 'hfc')):
+        f_row = db_files.get(slot_key)
+        if not f_row or not f_row.get('file_data'):
+            bases_meta[kind] = {"loaded": False, "filename": "", "uploaded_at": ""}
+            continue
+
+        bases_meta[kind] = {
+            "loaded": True,
+            "filename": f_row.get("filename") or "",
+            "uploaded_at": f_row["uploaded_at"].strftime('%d/%m/%Y às %H:%M') if f_row.get("uploaded_at") else "",
+        }
+        raw_bytes = bytes(f_row['file_data'])
+        headers, data_rows = _dim_iter_rows_from_bytes(raw_bytes, f_row.get('filename'))
+        if not headers:
+            continue
+
+        idx_area = _dim_find_col(headers, ('SubCluster', 'Sub Cluster', 'Sub_Cluster'))
+        if kind in ('ral', 'rec'):
+            idx_mes = _dim_find_col(headers, ('Mês Fecom', 'Mes Fecom', 'Fecom'))
+            idx_parte = None
+        else:
+            idx_mes = _dim_find_col(headers, ('MÊS INCIDENTE', 'Mes Incidente', 'Mês do Incidente'))
+            idx_parte = _dim_find_col(headers, ('PARTE_REDE', 'PARTE REDE', 'Parte da Rede'))
+
+        if idx_area is None:
+            continue
+
+        for row in data_rows:
+            area_val = row[idx_area] if idx_area < len(row) else ''
+            if _dim_is_na(area_val):
+                continue
+            mes_val = row[idx_mes] if (idx_mes is not None and idx_mes < len(row)) else ''
+
+            if kind == 'hfc':
+                regional, _ = _dim_classify_area(area_val)
+                if regional == 'Capital' and idx_parte is not None:
+                    parte_val = row[idx_parte] if idx_parte < len(row) else ''
+                    if _dim_is_na(parte_val):
+                        continue
+                    p_norm = _dim_norm(parte_val)
+                    if 'gpon' in p_norm:
+                        _add_count('GPON_RJ', mes_val, 'hfc')
+                        continue
+                    elif 'hfc' in p_norm:
+                        _add_count(area_val, mes_val, 'hfc')
+                        continue
+                    else:
+                        continue
+            _add_count(area_val, mes_val, kind)
+
+    result = {
+        "bases": bases_meta,
+        "counts": counts,
+        "months": sorted(months_set),
+        "areas": sorted(areas_set),
+    }
+    _DIM_CACHE["key"] = cache_key
+    _DIM_CACHE["data"] = result
+    return result
+
+
+@app.route('/api/relatorio/dimensionamento', methods=['GET'], strict_slashes=False)
+@login_required
+def api_get_dimensionamento():
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        _ensure_base_de_dados_tables(cur)
+        _ensure_dimensionamento_tables(cur)
+        conn.commit()
+
+        agg = _dim_aggregate_from_db(cur)
+        cur.execute("SELECT area, regional, qtd_colaboradores FROM dimensionamento_colaboradores ORDER BY area ASC;")
+        colab_rows = cur.fetchall()
+        cur.close()
+        conn.close()
+
+        colab_map = {}
+        all_areas_set = set(agg["areas"]) | _DIM_CAPITAL_AREAS | _DIM_INTERIOR_AREAS | _DIM_ES_AREAS
+        for cr in colab_rows:
+            a_up = str(cr['area'] or '').strip().upper()
+            if a_up:
+                all_areas_set.add(a_up)
+                colab_map[a_up] = int(cr.get('qtd_colaboradores') or 0)
+
+        areas_list = []
+        for a in sorted(all_areas_set):
+            reg, uf = _dim_classify_area(a)
+            areas_list.append({
+                "area": a,
+                "regional": reg,
+                "uf": uf,
+                "qtd_colaboradores": colab_map.get(a, 0),
+            })
+
+        records = []
+        for (a, mes), vals in agg["counts"].items():
+            reg, uf = _dim_classify_area(a)
+            records.append({
+                "area": a,
+                "regional": reg,
+                "uf": uf,
+                "mes": mes,
+                "ral": vals["ral"],
+                "rec": vals["rec"],
+                "hfc": vals["hfc"],
+            })
+
+        return jsonify({
+            "bases": agg["bases"],
+            "months": agg["months"],
+            "areas": areas_list,
+            "records": records,
+        }), 200
+    except Exception as e:
+        print("Error loading dimensionamento:", e)
+        traceback.print_exc()
+        return jsonify({"error": "Erro ao processar relatório de Dimensionamento."}), 500
+
+
+@app.route('/api/relatorio/dimensionamento/colaboradores', methods=['PUT'], strict_slashes=False)
+@login_required
+def api_save_dimensionamento_colaboradores():
+    data = request.get_json(silent=True) or {}
+    items = data.get('items')
+    if not isinstance(items, list):
+        return jsonify({"error": "Lista de colaboradores inválida."}), 400
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        _ensure_dimensionamento_tables(cur)
+        uploader = str(session.get('username') or '')[:150]
+
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            area = str(it.get('area') or '').strip().upper()[:150]
+            if not area or _dim_is_na(area):
+                continue
+            reg, _ = _dim_classify_area(area)
+            try:
+                qtd = max(0, int(it.get('qtd_colaboradores') or 0))
+            except (ValueError, TypeError):
+                qtd = 0
+            cur.execute("""
+                INSERT INTO dimensionamento_colaboradores (area, regional, qtd_colaboradores, updated_by, updated_at)
+                VALUES (%s, %s, %s, %s, CURRENT_TIMESTAMP)
+                ON CONFLICT (area) DO UPDATE SET
+                    regional = EXCLUDED.regional,
+                    qtd_colaboradores = EXCLUDED.qtd_colaboradores,
+                    updated_by = EXCLUDED.updated_by,
+                    updated_at = CURRENT_TIMESTAMP;
+            """, (area, reg, qtd, uploader))
+
+        conn.commit()
+        cur.close()
+        conn.close()
+        log_action(session.get('user_id'), session.get('username'), f"Atualizou colaboradores do Dimensionamento ({len(items)} áreas)")
+        return jsonify({"success": True}), 200
+    except Exception as e:
+        print("Error saving dimensionamento colaboradores:", e)
+        return jsonify({"error": "Erro ao salvar quantidade de colaboradores."}), 500
+
+
+@app.route('/api/relatorio/dimensionamento/export', methods=['GET'], strict_slashes=False)
+@login_required
+def api_export_dimensionamento_csv():
+    try:
+        scope = (request.args.get('scope') or 'ALL').strip().upper()
+        area_filter = (request.args.get('area') or '').strip().upper()
+        mes_filter = (request.args.get('mes') or '').strip()
+        inc_ral = request.args.get('ral', '1') == '1'
+        inc_rec = request.args.get('rec', '1') == '1'
+        inc_hfc = request.args.get('hfc', '1') == '1'
+
+        conn = get_db()
+        cur = conn.cursor()
+        _ensure_base_de_dados_tables(cur)
+        _ensure_dimensionamento_tables(cur)
+        agg = _dim_aggregate_from_db(cur)
+        cur.execute("SELECT area, qtd_colaboradores FROM dimensionamento_colaboradores;")
+        colab_map = {str(r['area']).upper(): int(r['qtd_colaboradores'] or 0) for r in cur.fetchall()}
+        cur.close()
+        conn.close()
+
+        summary_by_area = {}
+        for (a, mes), vals in agg["counts"].items():
+            if mes_filter and mes != mes_filter:
+                continue
+            if area_filter and a != area_filter:
+                continue
+            reg, uf = _dim_classify_area(a)
+            if scope == 'RJ' and uf != 'RJ':
+                continue
+            if scope == 'ES' and uf != 'ES':
+                continue
+            if scope == 'CAPITAL' and reg != 'Capital':
+                continue
+            if scope == 'INTERIOR' and reg != 'Interior':
+                continue
+            if a not in summary_by_area:
+                summary_by_area[a] = {"area": a, "regional": reg, "uf": uf, "ral": 0, "rec": 0, "hfc": 0}
+            summary_by_area[a]["ral"] += vals["ral"] if inc_ral else 0
+            summary_by_area[a]["rec"] += vals["rec"] if inc_rec else 0
+            summary_by_area[a]["hfc"] += vals["hfc"] if inc_hfc else 0
+
+        output = io.StringIO()
+        output.write('\ufeff')
+        writer = safe_csv_writer(output, delimiter=';')
+        writer.writerow(["Área (SubCluster)", "UF", "Regional", "Colaboradores", "RAL", "REC", "HFC", "Total Acionamentos"])
+        for a in sorted(summary_by_area.keys()):
+            row = summary_by_area[a]
+            colab = colab_map.get(a, 0)
+            tot = row["ral"] + row["rec"] + row["hfc"]
+            writer.writerow([
+                a, row["uf"], row["regional"], colab,
+                row["ral"] if inc_ral else "",
+                row["rec"] if inc_rec else "",
+                row["hfc"] if inc_hfc else "",
+                tot,
+            ])
+
+        filename = f"dimensionamento_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}.csv"
+        return Response(
+            output.getvalue().encode('utf-8-sig'),
+            mimetype="text/csv",
+            headers={"Content-Disposition": f"attachment; filename={filename}"},
+        )
+    except Exception as e:
+        print("Error exporting dimensionamento:", e)
+        return jsonify({"error": "Erro ao exportar Dimensionamento."}), 500
 
 
 if __name__ == '__main__':

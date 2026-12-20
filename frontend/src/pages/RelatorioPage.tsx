@@ -3,6 +3,8 @@ import {
   Activity,
   BarChart3,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Database,
   Download,
   FileSpreadsheet,
@@ -12,9 +14,11 @@ import {
   Layers,
   Loader2,
   RefreshCw,
+  Save,
   Search,
   TrendingUp,
   Upload,
+  Users,
   X,
 } from 'lucide-react';
 import { api, ApiError } from '../api/client';
@@ -398,7 +402,7 @@ export default function RelatorioPage() {
   const canUpload = hasPermission(user, 'relatorio.create') || hasPermission(user, 'relatorio.edit');
   const canEdit = hasPermission(user, 'relatorio.edit') || hasPermission(user, 'relatorio.create');
 
-  const [reportTab] = useState<'wfc'>('wfc');
+  const [reportTab, setReportTab] = useState<'wfc' | 'dimensionamento'>('wfc');
   const [wfcView, setWfcView] = useState<'graficos' | 'base'>('graficos');
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
@@ -882,53 +886,56 @@ export default function RelatorioPage() {
         title="Relatório"
         subtitle="Painel analítico e gerencial de acompanhamento operacional"
         actions={
-          <div className="flex items-center gap-2 flex-wrap">
-            {canUpload && (
-              <Button
-                onClick={() => fileInputRef.current?.click()}
-                disabled={uploading}
-                className="bg-red-600 hover:bg-red-500 text-white font-semibold shadow-lg shadow-red-600/20"
-              >
-                {uploading ? (
-                  <Loader2 className="w-4 h-4 mr-1.5 animate-spin" />
-                ) : uploadMeta ? (
-                  <RefreshCw className="w-4 h-4 mr-1.5" />
-                ) : (
-                  <Upload className="w-4 h-4 mr-1.5" />
-                )}
-                {uploading ? 'Importando CSV...' : uploadMeta ? 'Atualizar Base .csv' : 'Subir Base .csv'}
-              </Button>
-            )}
-            {uploadMeta && (
-              <>
+          reportTab === 'wfc' ? (
+            <div className="flex items-center gap-2 flex-wrap">
+              {canUpload && (
                 <Button
-                  variant="outline"
-                  onClick={handleExportCsv}
-                  className="border-white/10 hover:border-emerald-500/40 text-slate-200"
+                  onClick={() => fileInputRef.current?.click()}
+                  disabled={uploading}
+                  className="bg-red-600 hover:bg-red-500 text-white font-semibold shadow-lg shadow-red-600/20"
                 >
-                  <Download className="w-4 h-4 mr-1.5 text-emerald-400" />
-                  Baixar Base (.csv)
+                  {uploading ? (
+                    <Loader2 className="w-4 h-4 mr-1.5 animate-spin" />
+                  ) : uploadMeta ? (
+                    <RefreshCw className="w-4 h-4 mr-1.5" />
+                  ) : (
+                    <Upload className="w-4 h-4 mr-1.5" />
+                  )}
+                  {uploading ? 'Importando CSV...' : uploadMeta ? 'Atualizar Base .csv' : 'Subir Base .csv'}
                 </Button>
-                <Button
-                  variant="outline"
-                  onClick={handleExportPdf}
-                  className="border-white/10 hover:border-red-500/40 text-slate-200"
-                >
-                  <FileText className="w-4 h-4 mr-1.5 text-red-400" />
-                  Baixar PDF (Gráficos)
-                </Button>
-              </>
-            )}
-          </div>
+              )}
+              {uploadMeta && (
+                <>
+                  <Button
+                    variant="outline"
+                    onClick={handleExportCsv}
+                    className="border-white/10 hover:border-emerald-500/40 text-slate-200"
+                  >
+                    <Download className="w-4 h-4 mr-1.5 text-emerald-400" />
+                    Baixar Base (.csv)
+                  </Button>
+                  <Button
+                    variant="outline"
+                    onClick={handleExportPdf}
+                    className="border-white/10 hover:border-red-500/40 text-slate-200"
+                  >
+                    <FileText className="w-4 h-4 mr-1.5 text-red-400" />
+                    Baixar PDF (Gráficos)
+                  </Button>
+                </>
+              )}
+            </div>
+          ) : null
         }
       />
 
-      {/* Sub-abas do Relatório (1ª sub-aba: WFC) */}
+      {/* Sub-abas do Relatório (WFC e Dimensionamento) */}
       <div className="flex items-center justify-between gap-3 flex-wrap border-b border-white/10 pb-3">
         <div className="flex items-center gap-2">
           <button
             type="button"
-            className={`px-5 py-2 rounded-xl text-sm font-bold transition-all flex items-center gap-2 ${
+            onClick={() => setReportTab('wfc')}
+            className={`px-5 py-2 rounded-xl text-sm font-bold transition-all flex items-center gap-2 cursor-pointer ${
               reportTab === 'wfc'
                 ? 'bg-red-500/15 text-red-400 border border-red-500/30'
                 : 'text-slate-400 hover:text-slate-200 hover:bg-white/[0.04]'
@@ -937,9 +944,21 @@ export default function RelatorioPage() {
             <FileSpreadsheet className="w-4 h-4" />
             WFC
           </button>
+          <button
+            type="button"
+            onClick={() => setReportTab('dimensionamento')}
+            className={`px-5 py-2 rounded-xl text-sm font-bold transition-all flex items-center gap-2 cursor-pointer ${
+              reportTab === 'dimensionamento'
+                ? 'bg-red-500/15 text-red-400 border border-red-500/30'
+                : 'text-slate-400 hover:text-slate-200 hover:bg-white/[0.04]'
+            }`}
+          >
+            <Users className="w-4 h-4" />
+            Dimensionamento
+          </button>
         </div>
 
-        {uploadMeta && (
+        {reportTab === 'wfc' && uploadMeta && (
           <div className="flex items-center gap-2 p-1 bg-[#0F1422] border border-white/10 rounded-xl">
             <button
               type="button"
@@ -969,7 +988,11 @@ export default function RelatorioPage() {
         )}
       </div>
 
-      {errorMsg && (
+      {reportTab === 'dimensionamento' ? (
+        <DimensionamentoTab canEdit={canUpload} />
+      ) : (
+        <>
+          {errorMsg && (
         <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-300">
           {errorMsg}
         </div>
@@ -1518,6 +1541,494 @@ export default function RelatorioPage() {
           )}
         </>
       )}
+        </>
+      )}
+    </div>
+  );
+}
+
+interface DimBaseMeta {
+  loaded: boolean;
+  filename: string;
+  uploaded_at: string;
+}
+
+interface DimAreaInfo {
+  area: string;
+  regional: 'Capital' | 'Interior' | 'ES';
+  uf: 'RJ' | 'ES';
+  qtd_colaboradores: number;
+}
+
+interface DimRecord {
+  area: string;
+  regional: 'Capital' | 'Interior' | 'ES';
+  uf: 'RJ' | 'ES';
+  mes: string;
+  ral: number;
+  rec: number;
+  hfc: number;
+}
+
+interface DimResponse {
+  bases: { ral?: DimBaseMeta; rec?: DimBaseMeta; hfc?: DimBaseMeta };
+  months: string[];
+  areas: DimAreaInfo[];
+  records: DimRecord[];
+}
+
+function DimensionamentoTab({ canEdit }: { canEdit: boolean }) {
+  const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [data, setData] = useState<DimResponse | null>(null);
+
+  // Figura 1 (Retrátil): Quantidade de Colaboradores
+  const [colabOpen, setColabOpen] = useState(false);
+  const [colabDraft, setColabDraft] = useState<Record<string, number>>({});
+  const [savingColab, setSavingColab] = useState(false);
+
+  // Filtros
+  const [scopeFilter, setScopeFilter] = useState<'ALL' | 'RJ' | 'ES' | 'CAPITAL' | 'INTERIOR'>('ALL');
+  const [areaFilter, setAreaFilter] = useState('');
+  const [mesFilter, setMesFilter] = useState('');
+  const [showRal, setShowRal] = useState(true);
+  const [showRec, setShowRec] = useState(true);
+  const [showHfc, setShowHfc] = useState(true);
+
+  function loadDim() {
+    setLoading(true);
+    setErrorMsg(null);
+    api
+      .get<DimResponse>('/api/relatorio/dimensionamento')
+      .then((res) => {
+        setData(res);
+        const draft: Record<string, number> = {};
+        for (const a of res.areas || []) {
+          draft[a.area] = a.qtd_colaboradores || 0;
+        }
+        setColabDraft(draft);
+      })
+      .catch((err) => {
+        setErrorMsg(err instanceof ApiError ? err.message : 'Erro ao carregar Dimensionamento.');
+      })
+      .finally(() => setLoading(false));
+  }
+
+  useEffect(() => {
+    loadDim();
+  }, []);
+
+  async function handleSaveColaboradores() {
+    if (!data) return;
+    setSavingColab(true);
+    try {
+      const items = (data.areas || []).map((a) => ({
+        area: a.area,
+        regional: a.regional,
+        qtd_colaboradores: Math.max(0, Number(colabDraft[a.area] ?? a.qtd_colaboradores ?? 0) || 0),
+      }));
+      await api.put('/api/relatorio/dimensionamento/colaboradores', { items });
+      loadDim();
+    } catch (err) {
+      alert(err instanceof ApiError ? err.message : 'Erro ao salvar quantidade de colaboradores.');
+    } finally {
+      setSavingColab(false);
+    }
+  }
+
+  const totalColab = useMemo(() => {
+    return Object.values(colabDraft).reduce((acc, v) => acc + (Number(v) || 0), 0);
+  }, [colabDraft]);
+
+  const filteredSummary = useMemo(() => {
+    if (!data) return [];
+    const byArea = new Map<
+      string,
+      { area: string; regional: string; uf: string; colab: number; ral: number; rec: number; hfc: number }
+    >();
+
+    for (const a of data.areas || []) {
+      if (scopeFilter === 'RJ' && a.uf !== 'RJ') continue;
+      if (scopeFilter === 'ES' && a.uf !== 'ES') continue;
+      if (scopeFilter === 'CAPITAL' && a.regional !== 'Capital') continue;
+      if (scopeFilter === 'INTERIOR' && a.regional !== 'Interior') continue;
+      if (areaFilter && a.area !== areaFilter) continue;
+      byArea.set(a.area, {
+        area: a.area,
+        regional: a.regional,
+        uf: a.uf,
+        colab: Number(colabDraft[a.area] ?? a.qtd_colaboradores ?? 0),
+        ral: 0,
+        rec: 0,
+        hfc: 0,
+      });
+    }
+
+    for (const rec of data.records || []) {
+      if (mesFilter && rec.mes !== mesFilter) continue;
+      const entry = byArea.get(rec.area);
+      if (!entry) continue;
+      if (showRal) entry.ral += rec.ral;
+      if (showRec) entry.rec += rec.rec;
+      if (showHfc) entry.hfc += rec.hfc;
+    }
+
+    return Array.from(byArea.values())
+      .filter((r) => r.ral > 0 || r.rec > 0 || r.hfc > 0 || r.colab > 0)
+      .sort((a, b) => a.area.localeCompare(b.area, 'pt-BR'));
+  }, [data, scopeFilter, areaFilter, mesFilter, showRal, showRec, showHfc, colabDraft]);
+
+  const grandTotals = useMemo(() => {
+    return filteredSummary.reduce(
+      (acc, r) => ({
+        colab: acc.colab + r.colab,
+        ral: acc.ral + r.ral,
+        rec: acc.rec + r.rec,
+        hfc: acc.hfc + r.hfc,
+        total: acc.total + r.ral + r.rec + r.hfc,
+      }),
+      { colab: 0, ral: 0, rec: 0, hfc: 0, total: 0 }
+    );
+  }, [filteredSummary]);
+
+  function handleExportDimCsv() {
+    const params = new URLSearchParams();
+    params.set('scope', scopeFilter);
+    if (areaFilter) params.set('area', areaFilter);
+    if (mesFilter) params.set('mes', mesFilter);
+    params.set('ral', showRal ? '1' : '0');
+    params.set('rec', showRec ? '1' : '0');
+    params.set('hfc', showHfc ? '1' : '0');
+    window.location.href = `/api/relatorio/dimensionamento/export?${params.toString()}`;
+  }
+
+  if (loading) {
+    return (
+      <div className="p-12 text-center text-sm text-slate-400 flex items-center justify-center gap-2">
+        <div className="w-4 h-4 border-2 border-red-500 border-t-transparent rounded-full animate-spin" />
+        Processando bases RAL, REC e HFC...
+      </div>
+    );
+  }
+
+  if (errorMsg) {
+    return (
+      <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-300">
+        {errorMsg}
+      </div>
+    );
+  }
+
+  const bases = data?.bases || {};
+
+  return (
+    <div className="space-y-5">
+      {/* Status das Bases Únicas (aba Base de Dados) */}
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+        {(
+          [
+            { key: 'ral', title: 'Base RAL (SubCluster · Mês Fecom)', meta: bases.ral },
+            { key: 'rec', title: 'Base REC (SubCluster · Mês Fecom)', meta: bases.rec },
+            { key: 'hfc', title: 'Base HFC (SubCluster · MÊS INCIDENTE · PARTE_REDE)', meta: bases.hfc },
+          ] as const
+        ).map((b) => (
+          <Card key={b.key} className="p-3.5 bg-[#0F1422] border-white/10 flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="text-[11px] font-bold text-slate-300 uppercase">{b.title}</div>
+              <div className="text-xs text-slate-400 truncate mt-0.5">
+                {b.meta?.loaded ? `${b.meta.filename} (${b.meta.uploaded_at})` : 'Não carregada na aba Base de Dados'}
+              </div>
+            </div>
+            <span
+              className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${
+                b.meta?.loaded
+                  ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                  : 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
+              }`}
+            >
+              {b.meta?.loaded ? 'Ativa' : 'Pendente'}
+            </span>
+          </Card>
+        ))}
+      </div>
+
+      {/* Figura 1 (Retrátil): Quantidade de Colaboradores */}
+      <Card className="bg-[#0F1422] border-white/10 overflow-hidden">
+        <button
+          type="button"
+          onClick={() => setColabOpen((v) => !v)}
+          className="w-full px-5 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-white/[0.02] transition cursor-pointer"
+        >
+          <div className="flex items-center gap-2.5">
+            <Users className="w-4 h-4 text-red-400" />
+            <div>
+              <span className="text-sm font-bold text-white">
+                Figura 1 — Quantidade de Colaboradores por Área
+              </span>
+              <span className="ml-3 text-xs font-mono text-sky-300">
+                Total cadastrado: {totalColab}
+              </span>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 text-xs text-slate-400">
+            <span>{colabOpen ? 'Recolher' : 'Expandir'}</span>
+            {colabOpen ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+          </div>
+        </button>
+
+        {colabOpen && (
+          <div className="px-5 pb-5 pt-2 border-t border-white/10 space-y-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              {(data?.areas || []).map((a) => (
+                <div
+                  key={a.area}
+                  className="p-3 rounded-xl bg-[#090D16] border border-white/10 flex items-center justify-between gap-2"
+                >
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-slate-200 truncate" title={a.area}>
+                      {a.area}
+                    </div>
+                    <div className="text-[10px] text-slate-500">
+                      {a.uf} · {a.regional}
+                    </div>
+                  </div>
+                  <input
+                    type="number"
+                    min={0}
+                    disabled={!canEdit}
+                    value={colabDraft[a.area] ?? 0}
+                    onChange={(e) =>
+                      setColabDraft((prev) => ({
+                        ...prev,
+                        [a.area]: Math.max(0, parseInt(e.target.value || '0', 10) || 0),
+                      }))
+                    }
+                    className="w-20 h-8 px-2 rounded-lg bg-[#121828] border border-white/15 text-right text-xs font-mono font-bold text-white focus:outline-none focus:border-red-500/60"
+                  />
+                </div>
+              ))}
+            </div>
+            {canEdit && (
+              <div className="flex justify-end">
+                <Button
+                  onClick={handleSaveColaboradores}
+                  disabled={savingColab}
+                  className="bg-red-600 hover:bg-red-500 text-white text-xs font-semibold"
+                >
+                  {savingColab ? <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" /> : <Save className="w-3.5 h-3.5 mr-1.5" />}
+                  Salvar Colaboradores
+                </Button>
+              </div>
+            )}
+          </div>
+        )}
+      </Card>
+
+      {/* Filtros + Exportação CSV */}
+      <Card className="p-4 bg-[#0F1422] border-white/10 space-y-3">
+        <div className="flex items-center justify-between gap-3 flex-wrap">
+          <div className="flex items-center gap-1.5 flex-wrap">
+            {(
+              [
+                { id: 'ALL', label: 'RJ + ES' },
+                { id: 'RJ', label: 'RJ' },
+                { id: 'ES', label: 'ES' },
+                { id: 'CAPITAL', label: 'Capital' },
+                { id: 'INTERIOR', label: 'Interior' },
+              ] as const
+            ).map((s) => (
+              <button
+                key={s.id}
+                type="button"
+                onClick={() => setScopeFilter(s.id)}
+                className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
+                  scopeFilter === s.id
+                    ? 'bg-red-500/20 text-red-300 border border-red-500/40'
+                    : 'bg-[#090D16] text-slate-400 border border-white/10 hover:text-white'
+                }`}
+              >
+                {s.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex items-center gap-2 flex-wrap">
+            {(
+              [
+                { label: 'RAL', active: showRal, toggle: () => setShowRal((v) => !v) },
+                { label: 'REC', active: showRec, toggle: () => setShowRec((v) => !v) },
+                { label: 'HFC', active: showHfc, toggle: () => setShowHfc((v) => !v) },
+              ] as const
+            ).map((t) => (
+              <button
+                key={t.label}
+                type="button"
+                onClick={t.toggle}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition cursor-pointer ${
+                  t.active
+                    ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
+                    : 'bg-[#090D16] text-slate-500 border-white/10'
+                }`}
+              >
+                {t.label}
+              </button>
+            ))}
+
+            <Button
+              variant="outline"
+              onClick={handleExportDimCsv}
+              className="border-white/10 hover:border-emerald-500/40 text-slate-200 text-xs"
+            >
+              <Download className="w-3.5 h-3.5 mr-1.5 text-emerald-400" />
+              Baixar CSV
+            </Button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label className="text-[11px] font-semibold text-slate-400 block mb-1">
+              Área (SubCluster)
+            </label>
+            <Select
+              value={areaFilter}
+              onChange={(e) => setAreaFilter(e.target.value)}
+              className="bg-[#090D16] border-white/10 text-slate-100 text-xs"
+            >
+              <option value="">Todas as Áreas</option>
+              {(data?.areas || []).map((a) => (
+                <option key={a.area} value={a.area}>
+                  {a.area} ({a.uf} · {a.regional})
+                </option>
+              ))}
+            </Select>
+          </div>
+
+          <div>
+            <label className="text-[11px] font-semibold text-slate-400 block mb-1">
+              Mês (Mês Fecom / MÊS INCIDENTE)
+            </label>
+            <Select
+              value={mesFilter}
+              onChange={(e) => setMesFilter(e.target.value)}
+              className="bg-[#090D16] border-white/10 text-slate-100 text-xs"
+            >
+              <option value="">Todos os Meses</option>
+              {(data?.months || []).map((m) => (
+                <option key={m} value={m}>
+                  {m}
+                </option>
+              ))}
+            </Select>
+          </div>
+        </div>
+      </Card>
+
+      {/* Figura 2: Resumo RAL, REC e HFC */}
+      <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+        <Card className="p-4 bg-[#0F1422] border-white/10">
+          <div className="text-[10px] uppercase tracking-wider text-slate-400 font-bold">Colaboradores</div>
+          <div className="text-2xl font-extrabold text-white font-mono mt-1">{grandTotals.colab}</div>
+        </Card>
+        <Card className="p-4 bg-[#0F1422] border-white/10">
+          <div className="text-[10px] uppercase tracking-wider text-red-300 font-bold">RAL</div>
+          <div className="text-2xl font-extrabold text-red-400 font-mono mt-1">{showRal ? grandTotals.ral : '-'}</div>
+        </Card>
+        <Card className="p-4 bg-[#0F1422] border-white/10">
+          <div className="text-[10px] uppercase tracking-wider text-sky-300 font-bold">REC</div>
+          <div className="text-2xl font-extrabold text-sky-300 font-mono mt-1">{showRec ? grandTotals.rec : '-'}</div>
+        </Card>
+        <Card className="p-4 bg-[#0F1422] border-white/10">
+          <div className="text-[10px] uppercase tracking-wider text-amber-300 font-bold">HFC</div>
+          <div className="text-2xl font-extrabold text-amber-300 font-mono mt-1">{showHfc ? grandTotals.hfc : '-'}</div>
+        </Card>
+        <Card className="p-4 bg-[#0F1422] border-emerald-500/30 col-span-2 sm:col-span-1">
+          <div className="text-[10px] uppercase tracking-wider text-emerald-300 font-bold">Total Acionamentos</div>
+          <div className="text-2xl font-extrabold text-emerald-400 font-mono mt-1">{grandTotals.total}</div>
+        </Card>
+      </div>
+
+      <Card className="overflow-hidden bg-[#0F1422] border-white/10">
+        <div className="px-5 py-3 border-b border-white/10 flex items-center justify-between flex-wrap gap-2">
+          <h3 className="text-sm font-bold text-white">
+            Figura 2 — Resumo de Acionamentos (RAL, REC e HFC)
+          </h3>
+          <span className="text-[11px] text-slate-400">
+            Capital: PARTE_REDE = HFC | GPON Capital consolidado em GPON_RJ
+          </span>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full text-xs text-left border-collapse">
+            <thead>
+              <tr className="bg-white/[0.04] text-slate-300 border-b border-white/10">
+                <th className="py-2.5 px-4 font-bold">Área (SubCluster)</th>
+                <th className="py-2.5 px-3 font-bold">UF</th>
+                <th className="py-2.5 px-3 font-bold">Regional</th>
+                <th className="py-2.5 px-3 text-center font-bold">Colaboradores</th>
+                {showRal && <th className="py-2.5 px-3 text-center font-bold text-red-300">RAL</th>}
+                {showRec && <th className="py-2.5 px-3 text-center font-bold text-sky-300">REC</th>}
+                {showHfc && <th className="py-2.5 px-3 text-center font-bold text-amber-300">HFC</th>}
+                <th className="py-2.5 px-3 text-center font-bold">Total</th>
+                <th className="py-2.5 px-3 text-center font-bold">Acion./Colab.</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-white/5">
+              {filteredSummary.length === 0 ? (
+                <tr>
+                  <td colSpan={9} className="py-8 text-center text-slate-400">
+                    Nenhum acionamento encontrado para os filtros selecionados. Verifique se as bases RAL, REC e HFC foram carregadas na aba Base de Dados.
+                  </td>
+                </tr>
+              ) : (
+                filteredSummary.map((r) => {
+                  const rowTot = r.ral + r.rec + r.hfc;
+                  const ratio = r.colab > 0 ? (rowTot / r.colab).toFixed(1) : '-';
+                  return (
+                    <tr key={r.area} className="hover:bg-white/[0.03]">
+                      <td className="py-2 px-4 font-bold text-slate-100 whitespace-nowrap">{r.area}</td>
+                      <td className="py-2 px-3 font-mono text-slate-300">{r.uf}</td>
+                      <td className="py-2 px-3 text-slate-400">{r.regional}</td>
+                      <td className="py-2 px-3 text-center font-mono text-white">{r.colab}</td>
+                      {showRal && (
+                        <td className="py-2 px-3 text-center font-mono text-red-300">
+                          {r.ral > 0 ? r.ral : ''}
+                        </td>
+                      )}
+                      {showRec && (
+                        <td className="py-2 px-3 text-center font-mono text-sky-300">
+                          {r.rec > 0 ? r.rec : ''}
+                        </td>
+                      )}
+                      {showHfc && (
+                        <td className="py-2 px-3 text-center font-mono text-amber-300">
+                          {r.hfc > 0 ? r.hfc : ''}
+                        </td>
+                      )}
+                      <td className="py-2 px-3 text-center font-mono font-bold text-white">{rowTot}</td>
+                      <td className="py-2 px-3 text-center font-mono text-emerald-300">{ratio}</td>
+                    </tr>
+                  );
+                })
+              )}
+              {filteredSummary.length > 0 && (
+                <tr className="bg-white/[0.05] border-t border-white/15 font-extrabold">
+                  <td className="py-2.5 px-4 text-white" colSpan={3}>
+                    Total Geral
+                  </td>
+                  <td className="py-2.5 px-3 text-center font-mono text-white">{grandTotals.colab}</td>
+                  {showRal && <td className="py-2.5 px-3 text-center font-mono text-red-300">{grandTotals.ral}</td>}
+                  {showRec && <td className="py-2.5 px-3 text-center font-mono text-sky-300">{grandTotals.rec}</td>}
+                  {showHfc && <td className="py-2.5 px-3 text-center font-mono text-amber-300">{grandTotals.hfc}</td>}
+                  <td className="py-2.5 px-3 text-center font-mono text-emerald-400">{grandTotals.total}</td>
+                  <td className="py-2.5 px-3 text-center font-mono text-emerald-300">
+                    {grandTotals.colab > 0 ? (grandTotals.total / grandTotals.colab).toFixed(1) : '-'}
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </Card>
     </div>
   );
 }
