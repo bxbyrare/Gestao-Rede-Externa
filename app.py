@@ -24248,9 +24248,16 @@ def _dim_norm(val):
     return re.sub(r'[\s_]+', ' ', s).strip()
 
 
+_DIM_EXCLUDED_AREAS = {
+    '', '#n/a', '#na', 'n/a', 'na', '0', 'null', 'none', '-',
+    'norce_ce', 'norce ce', 'serra_es', 'serra es', 'swap',
+}
+
+
 def _dim_is_na(val):
     n = _dim_norm(val)
-    return n in ('', 'na', 'n/a', 'null', 'none', '-')
+    raw_low = str(val or '').strip().lower()
+    return n in _DIM_EXCLUDED_AREAS or raw_low in _DIM_EXCLUDED_AREAS
 
 
 _DIM_PT_MONTHS = ('', 'jan', 'fev', 'mar', 'abr', 'mai', 'jun', 'jul', 'ago', 'set', 'out', 'nov', 'dez')
@@ -24515,7 +24522,7 @@ def _dim_aggregate_from_db(cur):
     meta_rows = {r['slot_key']: r for r in cur.fetchall()}
 
     cache_key_obj = [
-        "v2",
+        "v3",
         [
             [
                 k,
@@ -24665,7 +24672,9 @@ def api_get_dimensionamento():
                     "qtd_colaboradores": float(cr.get('qtd_colaboradores') or 0),
                 }
 
-        ordered_codes = list(canonical_codes) + sorted(a for a in all_areas_set if a not in canonical_codes)
+        ordered_codes = list(canonical_codes) + sorted(
+            a for a in all_areas_set if a not in canonical_codes and not _dim_is_na(a)
+        )
         areas_list = []
         for a in ordered_codes:
             reg, uf = _dim_classify_area(a)
@@ -24685,6 +24694,8 @@ def api_get_dimensionamento():
 
         records = []
         for (a, mes), vals in agg["counts"].items():
+            if _dim_is_na(a):
+                continue
             reg, uf = _dim_classify_area(a)
             records.append({
                 "area": a,
@@ -24808,6 +24819,8 @@ def api_export_dimensionamento_csv():
 
         summary_by_area = {}
         for (a, mes), vals in agg["counts"].items():
+            if _dim_is_na(a):
+                continue
             if meses_set and mes.strip().lower() not in meses_set:
                 continue
             if area_filter and a != area_filter:
