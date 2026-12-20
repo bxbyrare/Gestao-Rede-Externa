@@ -3499,6 +3499,14 @@ def init_db():
                     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 );
             """)
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS dimensionamento_cache (
+                    id INTEGER PRIMARY KEY DEFAULT 1,
+                    cache_key TEXT NOT NULL DEFAULT '',
+                    payload_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                );
+            """)
             for dcol, ddef in [
                 ("supervisor", "INTEGER NOT NULL DEFAULT 0"),
                 ("ponto_focal", "INTEGER NOT NULL DEFAULT 0"),
@@ -24055,6 +24063,27 @@ def api_upload_base_de_dados():
         cur.close()
         conn.close()
 
+        if slot_key in ('relatorio_ral', 'relatorio_rec', 'relatorio_hfc'):
+            def _bg_warm_dim_cache():
+                c_conn = None
+                c_cur = None
+                try:
+                    c_conn = get_db()
+                    c_cur = c_conn.cursor()
+                    _ensure_dimensionamento_tables(c_cur)
+                    _dim_aggregate_from_db(c_cur)
+                    c_conn.commit()
+                except Exception as w_err:
+                    print("Warning warming dimensionamento cache:", w_err)
+                finally:
+                    if c_cur:
+                        try: c_cur.close()
+                        except Exception: pass
+                    if c_conn:
+                        try: c_conn.close()
+                        except Exception: pass
+            threading.Thread(target=_bg_warm_dim_cache, daemon=True).start()
+
         log_action(
             session.get('user_id'),
             session.get('username'),
@@ -24199,6 +24228,14 @@ def _ensure_dimensionamento_tables(cur):
         ]:
             _sgo_exec_ddl_safe(cur, f"ALTER TABLE dimensionamento_colaboradores ADD COLUMN IF NOT EXISTS {dcol} {ddef};")
         _sgo_exec_ddl_safe(cur, "ALTER TABLE dimensionamento_colaboradores ALTER COLUMN qtd_colaboradores TYPE NUMERIC(10, 2);")
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS dimensionamento_cache (
+                id INTEGER PRIMARY KEY DEFAULT 1,
+                cache_key TEXT NOT NULL DEFAULT '',
+                payload_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            );
+        """)
         _DIM_TABLES_READY = True
     except Exception as e:
         print("Warning ensuring dimensionamento_colaboradores table:", e)
@@ -24303,20 +24340,40 @@ def _dim_classify_area(area_raw):
     return ('Interior', 'RJ')
 
 
-def _dim_iter_rows_from_bytes(raw_bytes, filename):
+def _dim_process_file_bytes(raw_bytes, filename, kind, add_count_fn):
     fname = str(filename or '').lower()
     if fname.endswith('.csv') or fname.endswith('.txt') or fname.endswith('.tsv'):
         text = _decode_wfc_csv_bytes(raw_bytes)
         lines = [ln for ln in text.splitlines() if ln.strip()]
         if not lines:
-            return [], []
+            return
         sample = "\n".join(lines[:5])
         delim = '\t' if fname.endswith('.tsv') else (';' if sample.count(';') >= sample.count(',') else ',')
         reader = csv.reader(io.StringIO(text), delimiter=delim)
-        all_rows = [r for r in reader if any(str(c or '').strip() for c in r)]
-        if not all_rows:
-            return [], []
-        return [str(h or '').strip() for h in all_rows[0]], all_rows[1:]
+        headers = None
+        idx_area = idx_mes = idx_parte = None
+        for row in reader:
+            if not row or not any(str(c or '').strip() for c in row):
+                continue
+            if headers is None:
+                headers = [str(h or '').strip() for h in row]
+                idx_area = _dim_find_col(headers, ('SubCluster', 'Sub Cluster', 'Sub_Cluster'))
+                if idx_area is None:
+                    return
+                if kind in ('ral', 'rec'):
+                    idx_mes = _dim_find_col(headers, ('Mês Fecom', 'Mes Fecom', 'Fecom'))
+                    idx_parte = None
+                else:
+                    idx_mes = _dim_find_col(headers, ('MÊS INCIDENTE', 'Mes Incidente', 'Mês do Incidente'))
+                    idx_parte = _dim_find_col(headers, ('PARTE_REDE', 'PARTE REDE', 'Parte da Rede'))
+                continue
+            area_val = str(row[idx_area]).strip() if idx_area < len(row) and row[idx_area] is not None else ''
+            if _dim_is_na(area_val):
+                continue
+            mes_val = str(row[idx_mes]).strip() if (idx_mes is not None and idx_mes < len(row) and row[idx_mes] is not None) else ''
+            parte_val = str(row[idx_parte]).strip() if (idx_parte is not None and idx_parte < len(row) and row[idx_parte] is not None) else ''
+            _dim_dispatch_row(area_val, mes_val, parte_val, idx_parte is not None, kind, add_count_fn)
+        return
 
     if fname.endswith(('.xlsx', '.xlsm')):
         import openpyxl
@@ -24325,19 +24382,56 @@ def _dim_iter_rows_from_bytes(raw_bytes, filename):
             ws = wb.active
             it = ws.iter_rows(values_only=True)
             headers = None
-            data_rows = []
+            idx_area = idx_mes = idx_parte = None
             for row in it:
-                vals = [str(c).strip() if c is not None else '' for c in row]
                 if headers is None:
+                    vals = [str(c).strip() if c is not None else '' for c in row]
                     if any(vals):
                         headers = vals
+                        idx_area = _dim_find_col(headers, ('SubCluster', 'Sub Cluster', 'Sub_Cluster'))
+                        if idx_area is None:
+                            return
+                        if kind in ('ral', 'rec'):
+                            idx_mes = _dim_find_col(headers, ('Mês Fecom', 'Mes Fecom', 'Fecom'))
+                            idx_parte = None
+                        else:
+                            idx_mes = _dim_find_col(headers, ('MÊS INCIDENTE', 'Mes Incidente', 'Mês do Incidente'))
+                            idx_parte = _dim_find_col(headers, ('PARTE_REDE', 'PARTE REDE', 'Parte da Rede'))
                     continue
-                if any(vals):
-                    data_rows.append(vals)
-            return (headers or []), data_rows
+                rlen = len(row)
+                raw_area = row[idx_area] if idx_area < rlen else None
+                if raw_area is None:
+                    continue
+                area_val = str(raw_area).strip()
+                if _dim_is_na(area_val):
+                    continue
+                raw_mes = row[idx_mes] if (idx_mes is not None and idx_mes < rlen) else None
+                mes_val = str(raw_mes).strip() if raw_mes is not None else ''
+                raw_parte = row[idx_parte] if (idx_parte is not None and idx_parte < rlen) else None
+                parte_val = str(raw_parte).strip() if raw_parte is not None else ''
+                _dim_dispatch_row(area_val, mes_val, parte_val, idx_parte is not None, kind, add_count_fn)
         finally:
             wb.close()
-    return [], []
+
+
+def _dim_dispatch_row(area_val, mes_val, parte_val, has_parte, kind, add_count_fn):
+    if kind == 'hfc':
+        regional, _ = _dim_classify_area(area_val)
+        p_norm = _dim_norm(parte_val)
+        if regional == 'Capital' and has_parte:
+            if _dim_is_na(parte_val):
+                return
+            if 'gpon' in p_norm:
+                add_count_fn('GPON_RJ', mes_val, 'gpon')
+                return
+            elif 'hfc' in p_norm:
+                add_count_fn(area_val, mes_val, 'hfc')
+                return
+            return
+        if has_parte and not _dim_is_na(parte_val) and 'gpon' in p_norm:
+            add_count_fn(area_val, mes_val, 'gpon')
+            return
+    add_count_fn(area_val, mes_val, kind)
 
 
 def _dim_find_col(headers, candidates):
@@ -24356,23 +24450,56 @@ def _dim_find_col(headers, candidates):
 
 
 def _dim_aggregate_from_db(cur):
+    # 1. Busca apenas metadados (sem BYTEA) para checar cache em memória e no PostgreSQL
+    cur.execute("""
+        SELECT slot_key, filename, uploaded_at
+        FROM base_de_dados_files
+        WHERE slot_key IN ('relatorio_ral', 'relatorio_rec', 'relatorio_hfc');
+    """)
+    meta_rows = {r['slot_key']: r for r in cur.fetchall()}
+
+    cache_key_obj = [
+        [
+            k,
+            meta_rows[k]['filename'] if k in meta_rows else None,
+            meta_rows[k]['uploaded_at'].isoformat() if k in meta_rows and meta_rows[k].get('uploaded_at') else None,
+        ]
+        for k in ('relatorio_ral', 'relatorio_rec', 'relatorio_hfc')
+    ]
+    cache_key_str = json.dumps(cache_key_obj, ensure_ascii=False)
+
+    if _DIM_CACHE["key"] == cache_key_str and _DIM_CACHE["data"] is not None:
+        return _DIM_CACHE["data"]
+
+    try:
+        cur.execute("SELECT cache_key, payload_json FROM dimensionamento_cache WHERE id = 1;")
+        cached_row = cur.fetchone()
+        if cached_row and cached_row.get("cache_key") == cache_key_str and isinstance(cached_row.get("payload_json"), dict):
+            payload = cached_row["payload_json"]
+            counts_restored = {}
+            for k_str, v in (payload.get("counts") or {}).items():
+                if "|||" in k_str:
+                    a_c, m_c = k_str.split("|||", 1)
+                    counts_restored[(a_c, m_c)] = v
+            result = {
+                "bases": payload.get("bases") or {},
+                "counts": counts_restored,
+                "months": payload.get("months") or [],
+                "areas": payload.get("areas") or [],
+            }
+            _DIM_CACHE["key"] = cache_key_str
+            _DIM_CACHE["data"] = result
+            return result
+    except Exception as cache_err:
+        print("Warning reading dimensionamento_cache:", cache_err)
+
+    # 2. Cache miss: lê file_data apenas agora
     cur.execute("""
         SELECT slot_key, filename, file_data, uploaded_at
         FROM base_de_dados_files
         WHERE slot_key IN ('relatorio_ral', 'relatorio_rec', 'relatorio_hfc');
     """)
     db_files = {r['slot_key']: r for r in cur.fetchall()}
-
-    cache_key = tuple(
-        (
-            k,
-            db_files[k]['filename'] if k in db_files else None,
-            db_files[k]['uploaded_at'].isoformat() if k in db_files and db_files[k].get('uploaded_at') else None,
-        )
-        for k in ('relatorio_ral', 'relatorio_rec', 'relatorio_hfc')
-    )
-    if _DIM_CACHE["key"] == cache_key and _DIM_CACHE["data"] is not None:
-        return _DIM_CACHE["data"]
 
     bases_meta = {}
     counts = {}  # (area_code, mes_label) -> {"ral": int, "rec": int, "hfc": int, "gpon": int}
@@ -24404,48 +24531,7 @@ def _dim_aggregate_from_db(cur):
             "filename": f_row.get("filename") or "",
             "uploaded_at": f_row["uploaded_at"].strftime('%d/%m/%Y às %H:%M') if f_row.get("uploaded_at") else "",
         }
-        raw_bytes = bytes(f_row['file_data'])
-        headers, data_rows = _dim_iter_rows_from_bytes(raw_bytes, f_row.get('filename'))
-        if not headers:
-            continue
-
-        idx_area = _dim_find_col(headers, ('SubCluster', 'Sub Cluster', 'Sub_Cluster'))
-        if kind in ('ral', 'rec'):
-            idx_mes = _dim_find_col(headers, ('Mês Fecom', 'Mes Fecom', 'Fecom'))
-            idx_parte = None
-        else:
-            idx_mes = _dim_find_col(headers, ('MÊS INCIDENTE', 'Mes Incidente', 'Mês do Incidente'))
-            idx_parte = _dim_find_col(headers, ('PARTE_REDE', 'PARTE REDE', 'Parte da Rede'))
-
-        if idx_area is None:
-            continue
-
-        for row in data_rows:
-            area_val = row[idx_area] if idx_area < len(row) else ''
-            if _dim_is_na(area_val):
-                continue
-            mes_val = row[idx_mes] if (idx_mes is not None and idx_mes < len(row)) else ''
-
-            if kind == 'hfc':
-                regional, _ = _dim_classify_area(area_val)
-                parte_val = row[idx_parte] if (idx_parte is not None and idx_parte < len(row)) else ''
-                p_norm = _dim_norm(parte_val)
-                if regional == 'Capital' and idx_parte is not None:
-                    if _dim_is_na(parte_val):
-                        continue
-                    if 'gpon' in p_norm:
-                        _add_count('GPON_RJ', mes_val, 'gpon')
-                        continue
-                    elif 'hfc' in p_norm:
-                        _add_count(area_val, mes_val, 'hfc')
-                        continue
-                    else:
-                        continue
-                else:
-                    if idx_parte is not None and not _dim_is_na(parte_val) and 'gpon' in p_norm:
-                        _add_count(area_val, mes_val, 'gpon')
-                        continue
-            _add_count(area_val, mes_val, kind)
+        _dim_process_file_bytes(bytes(f_row['file_data']), f_row.get('filename'), kind, _add_count)
 
     result = {
         "bases": bases_meta,
@@ -24453,7 +24539,27 @@ def _dim_aggregate_from_db(cur):
         "months": sorted(months_set),
         "areas": sorted(areas_set),
     }
-    _DIM_CACHE["key"] = cache_key
+
+    try:
+        serializable_counts = {f"{a}|||{m}": v for (a, m), v in counts.items()}
+        payload_db = {
+            "bases": bases_meta,
+            "counts": serializable_counts,
+            "months": result["months"],
+            "areas": result["areas"],
+        }
+        cur.execute("""
+            INSERT INTO dimensionamento_cache (id, cache_key, payload_json, updated_at)
+            VALUES (1, %s, %s::jsonb, CURRENT_TIMESTAMP)
+            ON CONFLICT (id) DO UPDATE SET
+                cache_key = EXCLUDED.cache_key,
+                payload_json = EXCLUDED.payload_json,
+                updated_at = CURRENT_TIMESTAMP;
+        """, (cache_key_str, json.dumps(payload_db, ensure_ascii=False)))
+    except Exception as save_cache_err:
+        print("Warning saving dimensionamento_cache:", save_cache_err)
+
+    _DIM_CACHE["key"] = cache_key_str
     _DIM_CACHE["data"] = result
     return result
 
