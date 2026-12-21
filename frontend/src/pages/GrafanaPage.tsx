@@ -30,7 +30,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../api/client';
-import { isCoordenadorOuSupervisorClaro, useAuth } from '../state/AuthContext';
+import { isColaboradorClaro, isCoordenadorOuSupervisorClaro, useAuth } from '../state/AuthContext';
 import { formatAreaSummary } from '../utils/areaSummary';
 
 interface SyncMeta {
@@ -396,6 +396,7 @@ export default function GrafanaPage() {
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
   const canManageBase = isCoordenadorOuSupervisorClaro(currentUser);
+  const canUploadBase = canManageBase || isColaboradorClaro(currentUser);
   const [totals, setTotals] = useState<Record<string, RegionalTotals>>({
     ALL: { ral: 0, rec: 0, qualidade: 0 },
     ES: { ral: 0, rec: 0, qualidade: 0 },
@@ -1617,7 +1618,7 @@ export default function GrafanaPage() {
             )}
           </button>
 
-          {canManageBase && (
+          {canUploadBase && (
             <button
               onClick={openManualUploadModal}
               className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/40 text-amber-200 transition"

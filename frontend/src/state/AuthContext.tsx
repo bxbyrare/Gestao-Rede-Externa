@@ -302,6 +302,12 @@ export function isAdministrativoClaro(user: User | null): boolean {
   return role.includes('administrativo') && company === 'claro';
 }
 
+export function isColaboradorClaro(user: User | null): boolean {
+  if (!user) return false;
+  const company = (user.company || '').trim().toLowerCase();
+  return company === 'claro';
+}
+
 export function hasPermission(user: User | null, perm: string): boolean {
   if (!user) return false;
   if (isMasterCoordenador(user)) return true;
