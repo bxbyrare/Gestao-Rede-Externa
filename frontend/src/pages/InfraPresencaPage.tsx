@@ -36,6 +36,7 @@ const SITUACAO_OPTIONS = [
   '',
   'PRESENTE',
   'PRESENTE - PARCIAL',
+  'A CONFIRMAR',
   'FOLGA',
   'FÉRIAS',
   'FALTA',
@@ -46,6 +47,7 @@ const SITUACAO_OPTIONS = [
 const SITUACAO_BADGE: Record<string, string> = {
   PRESENTE: 'bg-emerald-500/15 border-emerald-500/40 text-emerald-500',
   'PRESENTE - PARCIAL': 'bg-sky-500/15 border-sky-500/40 text-sky-500',
+  'A CONFIRMAR': 'bg-orange-500/15 border-orange-500/40 text-orange-500',
   FOLGA: 'bg-amber-500/15 border-amber-500/40 text-amber-500',
   'FÉRIAS': 'bg-yellow-500/15 border-yellow-500/40 text-yellow-500',
   FALTA: 'bg-red-500/15 border-red-500/40 text-red-500',
@@ -113,6 +115,7 @@ export default function InfraPresencaPage() {
     let folga = 0;
     let ferias = 0;
     let falta = 0;
+    let aConfirmar = 0;
     let emAberto = 0;
 
     const presentesByRegiao: Record<string, number> = {};
@@ -134,6 +137,8 @@ export default function InfraPresencaPage() {
         ferias += 1;
       } else if (sitUp === 'FALTA') {
         falta += 1;
+      } else if (sitUp === 'A CONFIRMAR') {
+        aConfirmar += 1;
       } else if (!sitUp) {
         emAberto += 1;
       }
@@ -156,6 +161,7 @@ export default function InfraPresencaPage() {
       folga,
       ferias,
       falta,
+      aConfirmar,
       emAberto,
       presentesByRegiao: Object.entries(presentesByRegiao),
       toaByRegiao: Object.entries(toaByRegiao),
@@ -257,7 +263,7 @@ export default function InfraPresencaPage() {
       ...summary.presentesByRegiao.map(([reg, cnt]) => `   • ${reg}: ${cnt}`),
       `📱 *Equipes com TOA (sim):* ${summary.toaSim}`,
       ...summary.toaByRegiao.map(([reg, cnt]) => `   • ${reg}: ${cnt}`),
-      `📊 *Outros:* Folga=${summary.folga} · Férias=${summary.ferias} · Falta=${summary.falta} · Em aberto=${summary.emAberto} · Total=${summary.total}`,
+      `📊 *Outros:* A confirmar=${summary.aConfirmar} · Folga=${summary.folga} · Férias=${summary.ferias} · Falta=${summary.falta} · Em aberto=${summary.emAberto} · Total=${summary.total}`,
     ];
     navigator.clipboard?.writeText(lines.join('\n'));
     setCopiedSummary(true);
@@ -359,7 +365,8 @@ export default function InfraPresencaPage() {
             </span>
             <XCircle className="w-4 h-4 text-amber-500" />
           </div>
-          <div className="flex items-baseline gap-3 text-sm font-bold">
+          <div className="flex flex-wrap items-baseline gap-3 text-sm font-bold">
+            <span className="text-orange-500">A confirmar: {summary.aConfirmar}</span>
             <span className="text-amber-500">Folga: {summary.folga}</span>
             <span className="text-yellow-500">Férias: {summary.ferias}</span>
             <span className="text-red-500">Falta: {summary.falta}</span>
@@ -411,6 +418,7 @@ export default function InfraPresencaPage() {
           <option value="">Todas as situações</option>
           <option value="PRESENTE">PRESENTE</option>
           <option value="PRESENTE - PARCIAL">PRESENTE - PARCIAL</option>
+          <option value="A CONFIRMAR">A CONFIRMAR</option>
           <option value="FOLGA">FOLGA</option>
           <option value="FÉRIAS">FÉRIAS</option>
           <option value="FALTA">FALTA</option>
