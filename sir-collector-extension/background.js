@@ -88,6 +88,15 @@ function extractFormStats(html) {
   return { formCount, tableCount };
 }
 
+function hasSirTaskTable(html) {
+  if (!html || !/<table\b/i.test(html)) return false;
+  return (
+    /num\.?\s*recup/i.test(html) ||
+    /itens recebidos pelo centro funcional/i.test(html) ||
+    /\b(?:RAL|REC)-\d{4,10}\/\d{4}\b/i.test(html)
+  );
+}
+
 async function postIngestViaOpenPortalTab(basePortal, payload, syncToken, logs) {
   try {
     if (!chrome.tabs || !chrome.scripting) return null;
@@ -152,10 +161,12 @@ function countTasksFromHtml(html) {
   let assoc = 0;
   for (const tr of rowMatches) {
     const txt = tr.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').toUpperCase();
-    if (!/\b\d{5,8}\/\d{4}\b/.test(txt) && !/\b(RAL|REC)\b/.test(txt)) continue;
+    // Garante que é uma linha de tarefa real (ex.: RAL-811468/2026 ou REC-812147/2026), ignorando cabeçalhos
+    const hasTicketId = /\b(?:RAL|REC)-\d{4,10}\/\d{4}\b/.test(txt) || /\b\d{5,8}\/\d{4}\b/.test(txt);
+    if (!hasTicketId) continue;
     const isQual = txt.includes('QUALIDADE') || txt.includes('QUAL.');
-    const isRec = txt.includes(' REC ') || txt.includes('REC/') || /\bREC\b/.test(txt);
-    const isRal = txt.includes(' RAL ') || txt.includes('RAL/') || /\bRAL\b/.test(txt);
+    const isRec = /\bREC-\d{4,10}\/\d{4}\b/.test(txt) || txt.includes(' REC ') || txt.includes('REC/') || /\bREC\b/.test(txt);
+    const isRal = /\bRAL-\d{4,10}\/\d{4}\b/.test(txt) || txt.includes(' RAL ') || txt.includes('RAL/') || /\bRAL\b/.test(txt);
     if (txt.includes('ASSOC')) assoc++;
     if (isQual) {
       qual++;
@@ -273,12 +284,24 @@ async function tryReadFromOpenSirTabs(baseUrl, logs) {
         const frameResults = await chrome.scripting.executeScript({
           target: { tabId: tab.id, allFrames: true },
           func: async () => {
+            const hasTaskTbl = (h) =>
+              Boolean(
+                h &&
+                  /<table\b/i.test(h) &&
+                  (/num\.?\s*recup/i.test(h) ||
+                    /itens recebidos pelo centro funcional/i.test(h) ||
+                    /\b(?:RAL|REC)-\d{4,10}\/\d{4}\b/i.test(h))
+              );
             const form = document.querySelector('form');
             const tipoSel = Array.from(document.querySelectorAll('select')).find((s) =>
               Array.from(s.options).some((o) => /^(RAL|REC)$/i.test((o.value || o.text || '').trim()))
             );
             if (form && tipoSel) {
-              const actionUrl = new URL(form.getAttribute('action') || '/generico/NOVAlistaDeTarefasItensRecebidos.cfm', window.location.href).toString();
+              const rawAction = form.getAttribute('action') || '';
+              const fallbackListUrl = new URL('/generico/NOVAlistaDeTarefasItensRecebidos.cfm', window.location.origin).toString();
+              const actionUrl = rawAction && /listaDeTarefas/i.test(rawAction)
+                ? new URL(rawAction, window.location.href).toString()
+                : fallbackListUrl;
               const chunks = [];
               for (const tipoVal of ['RAL', 'REC']) {
                 const params = new URLSearchParams();
@@ -288,7 +311,18 @@ async function tryReadFromOpenSirTabs(baseUrl, logs) {
                   if (el === tipoSel || low.includes('tipo')) {
                     const opt = Array.from(tipoSel.options).find((o) => (o.value || o.text || '').toUpperCase().includes(tipoVal));
                     params.set(el.name, opt ? opt.value : tipoVal);
-                  } else if (low.includes('cf') || low.includes('regional') || low.includes('area') || low.includes('cliente') || low.includes('login')) {
+                  } else if (
+                    low.includes('cf') ||
+                    low.includes('centro') ||
+                    low.includes('regional') ||
+                    low.includes('area') ||
+                    low.includes('cliente') ||
+                    low.includes('login') ||
+                    low.includes('segmento') ||
+                    low.includes('abertura') ||
+                    low.includes('data') ||
+                    low.startsWith('dt')
+                  ) {
                     params.set(el.name, '');
                   } else if (el.type === 'checkbox') {
                     if (low.includes('receb')) {
@@ -298,15 +332,19 @@ async function tryReadFromOpenSirTabs(baseUrl, logs) {
                     params.set(el.name, el.value || '');
                   }
                 }
-                const resp = await fetch(actionUrl, {
-                  method: (form.method || 'POST').toUpperCase(),
-                  credentials: 'include',
-                  headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-                  body: params.toString(),
-                });
-                const html = await resp.text();
-                if (/<table\b/i.test(html)) {
-                  chunks.push(html);
+                const candidateUrls = actionUrl === fallbackListUrl ? [actionUrl] : [actionUrl, fallbackListUrl];
+                for (const u of candidateUrls) {
+                  const resp = await fetch(u, {
+                    method: (form.method || 'POST').toUpperCase(),
+                    credentials: 'include',
+                    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                    body: params.toString(),
+                  });
+                  const html = await resp.text();
+                  if (hasTaskTbl(html)) {
+                    chunks.push(html);
+                    break;
+                  }
                 }
               }
               if (chunks.length > 0) {
@@ -369,7 +407,18 @@ function buildFiltroParams(fHtml, tipoTarget) {
       continue;
     }
     if (type === 'reset' || type === 'button') continue;
-    if (lowName.includes('cf') || lowName.includes('regional') || lowName.includes('area') || lowName.includes('cliente') || lowName.includes('login')) {
+    if (
+      lowName.includes('cf') ||
+      lowName.includes('centro') ||
+      lowName.includes('regional') ||
+      lowName.includes('area') ||
+      lowName.includes('cliente') ||
+      lowName.includes('login') ||
+      lowName.includes('segmento') ||
+      lowName.includes('abertura') ||
+      lowName.includes('data') ||
+      lowName.startsWith('dt')
+    ) {
       params.set(name, '');
     } else if (valM) {
       params.set(name, valM[1]);
@@ -396,7 +445,7 @@ function buildFiltroParams(fHtml, tipoTarget) {
         }
       }
       params.set(name, chosen);
-    } else if (lowName.includes('cf') || lowName.includes('regional') || lowName.includes('area')) {
+    } else if (lowName.includes('cf') || lowName.includes('centro') || lowName.includes('regional') || lowName.includes('area')) {
       params.set(name, '');
     }
   }
@@ -461,30 +510,41 @@ async function fetchSirTasksHtml(baseUrl, logs) {
       const fHtml = await fRes.text();
       if (!isLoginPage(fHtml)) {
         const formActionMatch = fHtml.match(/<form[^>]+action=["']([^"']+)["']/i);
-        const targetAction = formActionMatch
-          ? new URL(formActionMatch[1], filtroUrl).toString()
+        const rawAction = formActionMatch ? formActionMatch[1].trim() : '';
+        const targetAction = rawAction && /listaDeTarefas/i.test(rawAction)
+          ? new URL(rawAction, filtroUrl).toString()
           : tasksUrl;
+        const postTargets = targetAction === tasksUrl ? [tasksUrl] : [targetAction, tasksUrl];
 
         for (const tipoTarget of ['RAL', 'REC']) {
           const params = buildFiltroParams(fHtml, tipoTarget);
-          const postRes = await fetchWithTimeout(targetAction, {
-            method: 'POST',
-            credentials: 'include',
-            headers: {
-              'Content-Type': 'application/x-www-form-urlencoded',
-              Referer: filtroUrl,
-            },
-            body: params.toString(),
-          });
-          if (postRes.ok) {
-            const postHtml = await postRes.text();
-            const postLogin = isLoginPage(postHtml);
-            const postStats = extractFormStats(postHtml);
-            logs.push(`POST ${shortPath(targetAction)} [${tipoTarget}] -> ${postRes.status} | f:${postStats.formCount} t:${postStats.tableCount} login:${postLogin}`);
-            if (!postLogin && postStats.tableCount > 0) {
-              collectedParts.push(postHtml);
-              totalTables += postStats.tableCount;
+          let collectedThisType = false;
+          for (const postUrl of postTargets) {
+            const postRes = await fetchWithTimeout(postUrl, {
+              method: 'POST',
+              credentials: 'include',
+              headers: {
+                'Content-Type': 'application/x-www-form-urlencoded',
+                Referer: filtroUrl,
+              },
+              body: params.toString(),
+            });
+            if (postRes.ok) {
+              const postHtml = await postRes.text();
+              const postLogin = isLoginPage(postHtml);
+              const postStats = extractFormStats(postHtml);
+              const hasTasks = hasSirTaskTable(postHtml);
+              logs.push(`POST ${shortPath(postUrl)} [${tipoTarget}] -> ${postRes.status} | f:${postStats.formCount} t:${postStats.tableCount} tasks:${hasTasks} login:${postLogin}`);
+              if (!postLogin && hasTasks) {
+                collectedParts.push(postHtml);
+                totalTables += postStats.tableCount;
+                collectedThisType = true;
+                break;
+              }
             }
+          }
+          if (!collectedThisType) {
+            logs.push(`AVISO: ${tipoTarget} sem tabela de tarefas via POST no filtro.`);
           }
         }
       }

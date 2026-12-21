@@ -643,10 +643,57 @@ export default function GrafanaPage() {
     return () => document.removeEventListener('mousedown', handleOutsideClick);
   }, []);
 
+  async function triggerExtensionSync(): Promise<{ handled: boolean; ok: boolean; error?: string }> {
+    return new Promise((resolve) => {
+      const reqId = `sync_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      let extensionDetected = false;
+      let settled = false;
+
+      const finish = (res: { handled: boolean; ok: boolean; error?: string }) => {
+        if (settled) return;
+        settled = true;
+        window.removeEventListener('message', onMsg);
+        clearTimeout(pingTimer);
+        clearTimeout(collectTimer);
+        resolve(res);
+      };
+
+      const onMsg = (ev: MessageEvent) => {
+        if (ev.source !== window || !ev.data || typeof ev.data !== 'object') return;
+        if (ev.data.type === 'GESTAO_EXTERNA_PONG') {
+          extensionDetected = true;
+          clearTimeout(pingTimer);
+          window.postMessage({ type: 'GESTAO_EXTERNA_COLLECT_NOW', reqId }, window.location.origin);
+        } else if (ev.data.type === 'GESTAO_EXTERNA_COLLECT_DONE' && ev.data.reqId === reqId) {
+          finish({
+            handled: true,
+            ok: Boolean(ev.data.ok),
+            error: ev.data.error || undefined,
+          });
+        }
+      };
+
+      window.addEventListener('message', onMsg);
+      const pingTimer = window.setTimeout(() => {
+        if (!extensionDetected) {
+          finish({ handled: false, ok: false });
+        }
+      }, 650);
+      const collectTimer = window.setTimeout(() => {
+        finish({ handled: extensionDetected, ok: false, error: 'Tempo esgotado na coleta do Coletor SIR.' });
+      }, 35000);
+
+      window.postMessage({ type: 'GESTAO_EXTERNA_PING' }, window.location.origin);
+    });
+  }
+
   async function handleManualSync() {
     setSyncing(true);
     try {
-      await api.post('/api/grafana/sync');
+      const extRes = await triggerExtensionSync();
+      if (!extRes.handled || !extRes.ok) {
+        await api.post('/api/grafana/sync').catch(() => null);
+      }
       await fetchDashboard(true);
       if (selectedCf) await fetchTickets(selectedCf, selectedQueue);
     } catch (err) {
