@@ -25371,22 +25371,15 @@ def api_export_relatorio_anop():
         output.write('\ufeff')
         writer = safe_csv_writer(output, delimiter=';')
         writer.writerow([
-            'Evento', 'Impacto', 'REC', 'RAL', 'Grupo', 'Cidade',
-            'REC/RAL (Referência)', 'Designação (Referência)',
-            'Horário de Abertura', 'Recebimento no COP', 'Acionamento Técnico',
-            'Motivo do Prejuízo', 'Status', 'Previsão', 'Causa',
-            'Esert4h', 'Esert6h', 'Horário Fechamento',
-            'Responsabilidade', 'Ação', 'Atualizado Por', 'Atualizado Em',
+            'Ticket', 'RAL', 'REC', 'Horario e data', 'Cidade',
+            'STATUS', 'Responsabilidade', 'Ação',
         ])
         for r in rows:
             s = _serialize_anop_row(r)
             writer.writerow([
-                s['titulo_evento'], s['impacto'], s['impacto_rec'], s['impacto_ral'],
-                s['grupo'], s['cidade'], s['referencia'], s['designacao'],
-                s['horario_abertura'], s['horario_recebimento_cop'], s['horario_acionamento'],
-                s['motivo_prejuizo'], s['status'], s['previsao'], s['causa'],
-                s['esert4h'], s['esert6h'], s['horario_fechamento'],
-                s['responsabilidade'], s['acao'], s['updated_by_name'], s['updated_at'],
+                s['referencia'], s['impacto_ral'], s['impacto_rec'],
+                s['horario_abertura'], s['cidade'], s['status'],
+                s['responsabilidade'], s['acao'],
             ])
 
         filename = f"anop_planilha_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}.csv"

@@ -453,25 +453,15 @@ export default function AnopSection() {
       {/* Planilha ANOP para consulta e análise */}
       <Card className="overflow-hidden">
         <div className="overflow-x-auto">
-          <table className="w-full text-xs text-left border-collapse min-w-[1650px]">
+          <table className="w-full text-xs text-left border-collapse">
             <thead>
               <tr className="bg-white/[0.04] border-b border-white/10 text-[11px] uppercase tracking-wider text-slate-300">
-                <th className="py-3 px-3">Evento</th>
-                <th className="py-3 px-3">Impacto</th>
-                <th className="py-3 px-3">Grupo</th>
-                <th className="py-3 px-3">Cidade</th>
-                <th className="py-3 px-3">REC/RAL (Ref.)</th>
-                <th className="py-3 px-3">Designação</th>
-                <th className="py-3 px-3">Abertura</th>
-                <th className="py-3 px-3">Receb. COP</th>
-                <th className="py-3 px-3">Acion. Téc.</th>
-                <th className="py-3 px-3">Motivo Prejuízo</th>
-                <th className="py-3 px-3 min-w-[260px]">Status</th>
-                <th className="py-3 px-3">Previsão</th>
-                <th className="py-3 px-3">Causa</th>
-                <th className="py-3 px-3">Esert 4h</th>
-                <th className="py-3 px-3">Esert 6h</th>
-                <th className="py-3 px-3">Fechamento</th>
+                <th className="py-3 px-3 whitespace-nowrap">Ticket</th>
+                <th className="py-3 px-3 text-center whitespace-nowrap">RAL</th>
+                <th className="py-3 px-3 text-center whitespace-nowrap">REC</th>
+                <th className="py-3 px-3 whitespace-nowrap">Horário e data</th>
+                <th className="py-3 px-3 whitespace-nowrap">Cidade</th>
+                <th className="py-3 px-3 min-w-[280px]">STATUS</th>
                 <th className="py-3 px-3 min-w-[190px] bg-amber-500/10 text-amber-300">Responsabilidade</th>
                 <th className="py-3 px-3 min-w-[220px] bg-sky-500/10 text-sky-300">Ação</th>
                 {canDelete && <th className="py-3 px-2 text-center">Rem.</th>}
@@ -480,15 +470,15 @@ export default function AnopSection() {
             <tbody className="divide-y divide-white/[0.06]">
               {loading ? (
                 <tr>
-                  <td colSpan={canDelete ? 19 : 18} className="py-10 text-center text-slate-400">
+                  <td colSpan={canDelete ? 9 : 8} className="py-10 text-center text-slate-400">
                     <Loader2 className="w-5 h-5 animate-spin inline mr-2" />
                     Carregando planilha ANOP...
                   </td>
                 </tr>
               ) : filteredRows.length === 0 ? (
                 <tr>
-                  <td colSpan={canDelete ? 19 : 18} className="py-10 text-center text-slate-400">
-                    Nenhum registro ANOP encontrado. Cole uma conversa do WhatsApp acima para iniciar a planilha.
+                  <td colSpan={canDelete ? 9 : 8} className="py-10 text-center text-slate-400">
+                    Nenhum registro ANOP encontrado. Cole uma conversa do WhatsApp ou envie o .zip/.txt acima para iniciar a planilha.
                   </td>
                 </tr>
               ) : (
@@ -499,37 +489,24 @@ export default function AnopSection() {
 
                   return (
                     <tr key={r.id} className="hover:bg-white/[0.02] align-top">
-                      <td className="py-2.5 px-3 font-semibold text-white">
-                        <span className="mr-1">{r.cor_status}</span>
-                        {r.titulo_evento || '-'}
-                      </td>
-                      <td className="py-2.5 px-3 whitespace-nowrap font-mono text-sky-300">
-                        {r.impacto || '-'}
-                      </td>
-                      <td className="py-2.5 px-3 whitespace-nowrap text-slate-200">{r.grupo || '-'}</td>
-                      <td className="py-2.5 px-3 whitespace-nowrap font-bold text-white">{r.cidade || '-'}</td>
-                      <td className="py-2.5 px-3 whitespace-nowrap font-mono font-semibold text-amber-300">
+                      <td className="py-2.5 px-3 whitespace-nowrap font-mono font-semibold text-amber-300" title={r.designacao || ''}>
                         {r.referencia || '-'}
                       </td>
-                      <td className="py-2.5 px-3 text-slate-200">{r.designacao || '-'}</td>
-                      <td className="py-2.5 px-3 whitespace-nowrap text-slate-300">{r.horario_abertura || '-'}</td>
-                      <td className="py-2.5 px-3 whitespace-nowrap text-slate-300">{r.horario_recebimento_cop || '-'}</td>
-                      <td className="py-2.5 px-3 whitespace-nowrap text-slate-300">{r.horario_acionamento || '-'}</td>
-                      <td className="py-2.5 px-3 whitespace-nowrap">
-                        {r.motivo_prejuizo ? (
-                          <span className="px-2 py-0.5 rounded-md bg-red-500/15 border border-red-500/30 text-red-300 font-semibold">
-                            {r.motivo_prejuizo}
-                          </span>
-                        ) : (
-                          '-'
-                        )}
+                      <td className="py-2.5 px-3 text-center font-mono font-bold text-red-300 tabular-nums">
+                        {r.impacto_ral}
                       </td>
-                      <td className="py-2.5 px-3 text-slate-200 leading-relaxed">{r.status || '-'}</td>
-                      <td className="py-2.5 px-3 whitespace-nowrap text-emerald-300 font-medium">{r.previsao || '-'}</td>
-                      <td className="py-2.5 px-3 text-slate-300">{r.causa || '-'}</td>
-                      <td className="py-2.5 px-3 whitespace-nowrap text-slate-300">{r.esert4h || '-'}</td>
-                      <td className="py-2.5 px-3 whitespace-nowrap text-slate-300">{r.esert6h || '-'}</td>
-                      <td className="py-2.5 px-3 whitespace-nowrap text-slate-300">{r.horario_fechamento || '-'}</td>
+                      <td className="py-2.5 px-3 text-center font-mono font-bold text-sky-300 tabular-nums">
+                        {r.impacto_rec}
+                      </td>
+                      <td className="py-2.5 px-3 whitespace-nowrap text-slate-300">
+                        {r.horario_abertura || '-'}
+                      </td>
+                      <td className="py-2.5 px-3 whitespace-nowrap font-bold text-white">
+                        {r.cidade || '-'}
+                      </td>
+                      <td className="py-2.5 px-3 text-slate-200 leading-relaxed">
+                        {r.status || '-'}
+                      </td>
                       <td className="py-2 px-2.5 bg-amber-500/[0.04]">
                         <input
                           type="text"
