@@ -3946,7 +3946,7 @@ def _resolve_required_permission(path, method):
         return 'sgo.delete'
 
     # Relatório (WFC, Dimensionamento & ANOP)
-    if p in ('/api/relatorio/wfc/upload', '/api/relatorio/anop/import') and method == 'POST':
+    if p in ('/api/relatorio/wfc/upload', '/api/relatorio/anop/import', '/api/relatorio/anop/import-file') and method == 'POST':
         return 'relatorio.create'
     if (p.startswith('/api/relatorio/wfc/') or p.startswith('/api/relatorio/dimensionamento/') or p.startswith('/api/relatorio/anop/')) and method in ('PUT', 'POST'):
         return 'relatorio.edit'
@@ -24947,13 +24947,26 @@ def _anop_norm_key(text):
 
 
 def _parse_anop_whatsapp_messages(raw_text):
-    """Extrai blocos padrão 'COP REDE INFORMA:' de uma conversa ou mensagem colada do WhatsApp."""
+    """Extrai blocos padrão 'COP REDE INFORMA:' (ANOP / Rede Empresarial) de uma conversa ou export .zip/.txt do WhatsApp."""
     if not raw_text or not str(raw_text).strip():
         return []
 
-    text = str(raw_text).replace('\r\n', '\n').replace('\r', '\n')
-    # Divide por ocorrências de "COP REDE INFORMA" (removendo prefixos de data/hora do WhatsApp se houver)
-    parts = re.split(r'(?i)(?:^|\n)(?:\[?\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?[^\n]*?\]?\s*[-–]?\s*[^:\n]*:\s*)?COP\s+REDE\s+INFORMA\s*:?', text)
+    text = (
+        str(raw_text)
+        .replace('\r\n', '\n')
+        .replace('\r', '\n')
+        .replace('\u200e', '')
+        .replace('\u200f', '')
+        .replace('\ufeff', '')
+    )
+
+    wa_ts_re = re.compile(
+        r'^(?:\[\d{1,2}/\d{1,2}/\d{2,4},\s*\d{1,2}:\d{2}(?::\d{2})?(?:\s*[AP]M)?\]|\d{1,2}/\d{1,2}/\d{2,4}[,\s]+\d{1,2}:\d{2}(?::\d{2})?(?:\s*[AP]M)?\s*-)\s*[^:\n]*:\s*',
+        re.IGNORECASE,
+    )
+
+    # Divide por ocorrências de "COP REDE INFORMA" (ignorando "## COP REDE INFORMA: ROMPIMENTO DE FIBRA RESIDENCIAL")
+    parts = re.split(r'(?i)(?:^|\n)(?:\[[^\n\]]+\]\s*[^:\n]*:\s*|\d{1,2}/\d{1,2}/\d{2,4}[,\s]+\d{1,2}:\d{2}[^\n]*?-\s*[^:\n]*:\s*)?(?:##\s*)?COP\s+REDE\s+INFORMA\s*:?', text)
     blocks = []
     if len(parts) > 1:
         for p in parts[1:]:
@@ -24966,8 +24979,8 @@ def _parse_anop_whatsapp_messages(raw_text):
         ('impacto', ('impacto',)),
         ('grupo', ('grupo',)),
         ('cidade', ('cidade',)),
-        ('referencia', ('rec/ral referencia', 'rec ral referencia', 'rec/ral', 'referencia')),
         ('designacao', ('designacao referencia', 'designacao')),
+        ('referencia', ('rec ral referencia', 'rec ral', 'referencia')),
         ('horario_abertura', ('horario de abertura', 'abertura')),
         ('horario_recebimento_cop', ('horario de recebimento no cop', 'recebimento no cop')),
         ('horario_acionamento', ('horario de acionamento tecnico', 'acionamento tecnico')),
@@ -24985,6 +24998,11 @@ def _parse_anop_whatsapp_messages(raw_text):
     parsed_items = []
     for block in blocks:
         lines = block.split('\n')
+        # Descarta blocos de outros modelos (ex.: Residencial "## TOPOLOGIA:", Backlog, Escalonamento)
+        block_upper = block.upper()
+        if '## TOPOLOGIA' in block_upper or 'INCIDENTE (OUTAGE)' in block_upper or 'ROMPIMENTO DE FIBRA RESIDENCIAL' in block_upper:
+            continue
+
         rec = {
             'titulo_evento': '',
             'cor_status': '',
@@ -25007,21 +25025,22 @@ def _parse_anop_whatsapp_messages(raw_text):
             'horario_fechamento': '',
             'responsabilidade': '',
             'acao': '',
-            'raw_message': block[:4000],
+            'raw_message': '',
         }
+        used_lines = []
         current_field = None
         for raw_line in lines:
             line = raw_line.strip()
             if not line:
                 continue
-            # Ignora linha de cabeçalho "COP REDE INFORMA:"
             if re.match(r'(?i)^COP\s+REDE\s+INFORMA\s*:?$', line):
+                used_lines.append(line)
                 continue
-            # Interrompe se aparecer outra linha de timestamp de chat do WhatsApp não pertencente ao bloco
-            if re.match(r'^(?:\[\d{1,2}:\d{2},\s*\d{1,2}/\d{1,2}/\d{2,4}\]|\d{1,2}/\d{1,2}/\d{2,4}[,\s]+\d{1,2}:\d{2}\s*-)', line):
-                continue
+            # Interrompe imediatamente se começar outra mensagem do WhatsApp
+            if wa_ts_re.match(line):
+                break
+            used_lines.append(line)
 
-            # Detecta linha com "Chave: Valor"
             colon_idx = line.find(':')
             matched_field = None
             if colon_idx > 0:
@@ -25038,7 +25057,6 @@ def _parse_anop_whatsapp_messages(raw_text):
             if matched_field:
                 continue
 
-            # Se ainda não temos título do evento e não tem chave conhecida, usa a linha (ex.: "🟡 ROMPIMENTO DE FIBRA REDE EMPRESARIAL")
             if not rec['titulo_evento'] and current_field is None:
                 m_color = re.match(r'^([\U0001F300-\U0001FAFF\u2600-\u27BF]+)\s*(.+)$', line)
                 if m_color:
@@ -25047,10 +25065,9 @@ def _parse_anop_whatsapp_messages(raw_text):
                 else:
                     rec['titulo_evento'] = line
             elif current_field in ('status', 'causa', 'designacao', 'responsabilidade', 'acao'):
-                # Continuação multi-linha
                 rec[current_field] = (rec[current_field] + ' ' + line).strip()
 
-        # Extrai contagens numéricas de Impacto (ex.: "REC 0 RAL 4")
+        rec['raw_message'] = '\n'.join(used_lines)[:4000]
         imp_up = rec['impacto'].upper()
         m_rec = re.search(r'\bREC\s*[:=]?\s*(\d+)', imp_up)
         m_ral = re.search(r'\bRAL\s*[:=]?\s*(\d+)', imp_up)
@@ -25059,8 +25076,13 @@ def _parse_anop_whatsapp_messages(raw_text):
         if m_ral:
             rec['impacto_ral'] = int(m_ral.group(1))
 
-        # Limpa valores vazios como "%" isolado em Esert4h/Esert6h se desejar manter ou normalizar
-        if rec['referencia'] or rec['designacao'] or rec['titulo_evento'] or rec['status']:
+        # Exige referência (RAL-/REC-) ou campos típicos do modelo ANOP empresarial
+        is_anop_msg = bool(
+            rec['referencia']
+            or 'REDE EMPRESARIAL' in (rec['titulo_evento'] or '').upper()
+            or (rec['horario_recebimento_cop'] and rec['designacao'])
+        )
+        if is_anop_msg:
             parsed_items.append(rec)
 
     return parsed_items
@@ -25117,19 +25139,7 @@ def api_get_relatorio_anop():
         return jsonify({"error": "Erro ao carregar registros ANOP."}), 500
 
 
-@app.route('/api/relatorio/anop/import', methods=['POST'], strict_slashes=False)
-@login_required
-def api_import_relatorio_anop():
-    data = request.get_json(silent=True) or {}
-    raw_text = str(data.get('text') or '').strip()
-    if not raw_text:
-        return jsonify({"error": "Cole uma ou mais mensagens do WhatsApp para importar."}), 400
-
-    parsed = _parse_anop_whatsapp_messages(raw_text)
-    if not parsed:
-        return jsonify({"error": "Não foi possível identificar nenhuma mensagem padrão COP REDE INFORMA no texto enviado."}), 400
-
-    actor = str(session.get('user_name') or session.get('username') or 'Operador')[:150]
+def _upsert_anop_parsed_items(parsed, actor):
     conn = None
     cur = None
     try:
@@ -25238,6 +25248,59 @@ def api_import_relatorio_anop():
         if conn:
             try: conn.close()
             except Exception: pass
+
+
+@app.route('/api/relatorio/anop/import', methods=['POST'], strict_slashes=False)
+@login_required
+def api_import_relatorio_anop():
+    data = request.get_json(silent=True) or {}
+    raw_text = str(data.get('text') or '').strip()
+    if not raw_text:
+        return jsonify({"error": "Cole uma ou mais mensagens do WhatsApp para importar."}), 400
+
+    parsed = _parse_anop_whatsapp_messages(raw_text)
+    if not parsed:
+        return jsonify({"error": "Não foi possível identificar nenhuma mensagem padrão COP REDE INFORMA (Rede Empresarial) no texto enviado."}), 400
+
+    actor = str(session.get('user_name') or session.get('username') or 'Operador')[:150]
+    return _upsert_anop_parsed_items(parsed, actor)
+
+
+@app.route('/api/relatorio/anop/import-file', methods=['POST'], strict_slashes=False)
+@login_required
+def api_import_file_relatorio_anop():
+    import zipfile as _zf
+    f = request.files.get('file')
+    if not f or not (f.filename or '').strip():
+        return jsonify({"error": "Selecione um arquivo .zip, .txt ou .md exportado do WhatsApp."}), 400
+
+    raw = f.read() or b''
+    if not raw:
+        return jsonify({"error": "O arquivo enviado está vazio."}), 400
+
+    fname = (f.filename or '').lower()
+    raw_text = ''
+    if fname.endswith('.zip') or raw[:4] == b'PK\x03\x04':
+        try:
+            with _zf.ZipFile(io.BytesIO(raw)) as zf:
+                names = [n for n in zf.namelist() if not n.endswith('/')]
+                txt_candidates = [n for n in names if n.lower().endswith('.txt')] or [n for n in names if n.lower().endswith('.md')]
+                if not txt_candidates:
+                    return jsonify({"error": "O arquivo .zip não contém nenhum arquivo .txt ou .md de conversa."}), 400
+                # Prefere chat.txt / _chat.txt
+                txt_candidates.sort(key=lambda x: (0 if 'chat' in x.lower() else 1, len(x)))
+                raw_text = zf.read(txt_candidates[0]).decode('utf-8', errors='replace')
+        except Exception as e:
+            return jsonify({"error": f"Falha ao ler arquivo .zip: {type(e).__name__}"}), 400
+    else:
+        raw_text = raw.decode('utf-8', errors='replace')
+
+    parsed = _parse_anop_whatsapp_messages(raw_text)
+    if not parsed:
+        return jsonify({"error": "Nenhuma mensagem padrão COP REDE INFORMA (Rede Empresarial) encontrada no arquivo."}), 400
+
+    actor = str(session.get('user_name') or session.get('username') or 'Operador')[:150]
+    return _upsert_anop_parsed_items(parsed, actor)
 
 
 @app.route('/api/relatorio/anop/<int:row_id>', methods=['PUT'], strict_slashes=False)

@@ -133,16 +133,32 @@ export default function AnopSection() {
   }
 
   async function handleTxtFile(file: File | null) {
-    if (!file) return;
+    if (!file || !canImport) return;
+    setImporting(true);
+    setFeedback(null);
     try {
-      const content = await file.text();
-      setRawText(content);
+      const fd = new FormData();
+      fd.append('file', file);
+      const res = await api.postFormData<{
+        success: boolean;
+        inserted: number;
+        updated: number;
+        rows: AnopRecord[];
+      }>('/api/relatorio/anop/import-file', fd, { timeoutMs: 180000 });
+      const list = res.rows || [];
+      setRows(list);
+      syncDrafts(list);
       setFeedback({
         type: 'success',
-        text: `Arquivo "${file.name}" carregado no campo abaixo. Clique em "Processar Conversa" para importar.`,
+        text: `Arquivo "${file.name}" processado: ${res.inserted} novo(s) registro(s) e ${res.updated} atualizado(s).`,
       });
-    } catch {
-      setFeedback({ type: 'error', text: 'Não foi possível ler o arquivo .txt selecionado.' });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof ApiError ? err.message : 'Não foi possível processar o arquivo selecionado.',
+      });
+    } finally {
+      setImporting(false);
     }
   }
 
@@ -264,7 +280,7 @@ export default function AnopSection() {
       <input
         ref={txtFileRef}
         type="file"
-        accept=".txt,text/plain"
+        accept=".zip,.txt,.md,application/zip,text/plain"
         className="hidden"
         onChange={(e) => {
           handleTxtFile(e.target.files?.[0] || null);
@@ -343,18 +359,19 @@ export default function AnopSection() {
                   Importar Conversa do WhatsApp (COP REDE INFORMA)
                 </h3>
                 <p className="text-xs text-neutral-400">
-                  Cole uma mensagem ou toda a conversa abaixo (ou importe o arquivo .txt exportado do WhatsApp). Mensagens com a mesma Referência atualizam o registro existente preservando Responsabilidade e Ação.
+                  Cole mensagens abaixo ou envie o arquivo .zip / .txt exportado do WhatsApp. Mensagens com a mesma Referência atualizam o registro preservando Responsabilidade e Ação.
                 </p>
               </div>
             </div>
             <div className="flex items-center gap-2">
               <Button
                 variant="outline"
+                disabled={importing}
                 onClick={() => txtFileRef.current?.click()}
                 className="text-xs border-white/10"
               >
                 <FileText className="w-3.5 h-3.5 mr-1.5" />
-                Carregar .txt
+                Enviar .zip / .txt
               </Button>
               <Button
                 onClick={() => handleImport()}
