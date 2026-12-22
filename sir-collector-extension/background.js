@@ -469,13 +469,17 @@ async function fetchSirTasksHtml(baseUrl, logs) {
     logs.push(`RAL via frameset falhou: ${e?.message || 'erro'}`);
   }
 
-  // Fallback direto na lista RAL se frameset não respondeu
-  if (!ralHtml) {
+  // Garante que ralHtml realmente contém linhas RAL/QUALIDADE; se não, consulta direto listaDeTarefasItensRecebidosRAL.cfm
+  const ralCountsCheck = ralHtml ? countTasksFromHtml(ralHtml) : { ral: 0, qual: 0 };
+  if (!ralHtml || (ralCountsCheck.ral + ralCountsCheck.qual === 0)) {
     try {
       const ralDirectUrl = `${baseUrl}/generico/listaDeTarefasItensRecebidosRAL.cfm?responsavel=&respCF=&dataIni=&dataFim=&prioridade=&durIni=0&durFim=0&tecnico=&n_assumidos=N&cliente=`;
       const dRes = await sirFetch(ralDirectUrl, {}, logs);
       if (!dRes.loginFlag && hasSirTaskTable(dRes.html)) {
-        ralHtml = dRes.html;
+        const dCheck = countTasksFromHtml(dRes.html);
+        if (dCheck.ral + dCheck.qual > 0 || !ralHtml) {
+          ralHtml = dRes.html;
+        }
       }
     } catch { /* ignore */ }
   }
