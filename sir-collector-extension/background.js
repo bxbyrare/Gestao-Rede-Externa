@@ -10,7 +10,7 @@ const RAL_PATH = '/navegacao/NOVAframesetNivel2ListaDeTarefas.cfm';
 const F_FILTRO = 'frameFiltro';
 const F_LISTA = ['framesetNivel2ListaDeTarefas', 'frameNivel3ItensRecebidos', 'frameNivel2ItensRecebidosPrincipal'];
 
-const DEFAULT_PORTAL_URL = 'https://gestaoredeexterna.com.br';
+const DEFAULT_PORTAL_URL = 'https://gestaoredeexterna.shardweb.app';
 const DEFAULT_TOKEN = 'sgo_8f4c19a7e2b64d0391f5c8a2d7e4b609';
 const ALARM_NAME = 'gestao_externa_auto_collect';
 const FETCH_TIMEOUT_MS = 30000;
@@ -502,6 +502,35 @@ async function fetchSirTasksHtml(baseUrl, logs) {
     } catch { /* ignore */ }
   }
 
+  // Fallback final: lê diretamente os frames das abas abertas do SIR no Chrome (ex.: tela de RAL aberta pelo operador)
+  const ralCheckFinal = ralHtml ? countTasksFromHtml(ralHtml) : { ral: 0, qual: 0 };
+  if (!ralHtml || (ralCheckFinal.ral + ralCheckFinal.qual === 0)) {
+    try {
+      if (chrome.tabs && chrome.scripting) {
+        const originPattern = `${new URL(baseUrl).origin}/*`;
+        const tabs = await chrome.tabs.query({ url: [originPattern, 'http://10.13.54.150:20020/*'] });
+        for (const tab of tabs) {
+          if (!tab?.id) continue;
+          const resArr = await chrome.scripting.executeScript({
+            target: { tabId: tab.id, allFrames: true },
+            func: () => document.documentElement ? document.documentElement.outerHTML : '',
+          }).catch(() => []);
+          for (const fr of (resArr || [])) {
+            const fHtml = fr?.result || '';
+            if (!fHtml || isLoginPage(fHtml) || !hasSirTaskTable(fHtml)) continue;
+            const c = countTasksFromHtml(fHtml);
+            if (c.ral + c.qual > 0) {
+              ralHtml = fHtml;
+              logs.push(`RAL lida da aba aberta (tab ${tab.id}): ${c.ral} RAL / ${c.qual} QUAL`);
+              break;
+            }
+          }
+          if (ralHtml) break;
+        }
+      }
+    } catch { /* ignore */ }
+  }
+
   if (ralHtml) {
     collectedParts.push(ralHtml);
     totalTables += extractFormStats(ralHtml).tableCount;
@@ -550,7 +579,11 @@ async function postIngestViaOpenPortalTab(payload, syncToken, logs) {
   try {
     if (!chrome.tabs || !chrome.scripting) return null;
     const tabs = await chrome.tabs.query({
-      url: ['https://gestaoredeexterna.com.br/*', 'https://www.gestaoredeexterna.com.br/*'],
+      url: [
+        'https://gestaoredeexterna.shardweb.app/*',
+        'https://gestaoredeexterna.com.br/*',
+        'https://www.gestaoredeexterna.com.br/*',
+      ],
     });
     for (const tab of tabs) {
       if (!tab?.id) continue;
@@ -747,11 +780,15 @@ async function runCollection(manual = false, transientCreds = null) {
     await setPipe('extract', 'ok', `${counts.rec} REC · ${counts.ral} RAL · ${counts.qual} QUAL`);
     await setPipe('send', 'run', 'Enviando para o portal...');
 
-    const portalCandidates = [cfg.portalUrl];
-    if (cfg.portalUrl === 'https://gestaoredeexterna.com.br') {
-      portalCandidates.push('https://www.gestaoredeexterna.com.br');
-    } else if (cfg.portalUrl === 'https://www.gestaoredeexterna.com.br') {
+    const portalCandidates = ['https://gestaoredeexterna.shardweb.app'];
+    if (cfg.portalUrl && !portalCandidates.includes(cfg.portalUrl)) {
+      portalCandidates.push(cfg.portalUrl);
+    }
+    if (!portalCandidates.includes('https://gestaoredeexterna.com.br')) {
       portalCandidates.push('https://gestaoredeexterna.com.br');
+    }
+    if (!portalCandidates.includes('https://www.gestaoredeexterna.com.br')) {
+      portalCandidates.push('https://www.gestaoredeexterna.com.br');
     }
 
     let resp = null;

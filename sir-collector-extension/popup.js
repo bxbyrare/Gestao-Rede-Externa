@@ -1,4 +1,4 @@
-const DEFAULT_PORTAL_URL = 'https://gestaoredeexterna.com.br';
+const DEFAULT_PORTAL_URL = 'https://gestaoredeexterna.shardweb.app';
 const DEFAULT_TOKEN = 'sgo_8f4c19a7e2b64d0391f5c8a2d7e4b609';
 
 let currentAuthMode = 'login';

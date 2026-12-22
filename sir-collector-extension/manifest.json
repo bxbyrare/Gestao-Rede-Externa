@@ -1,11 +1,12 @@
 {
   "manifest_version": 3,
   "name": "Gestão Rede Externa — Coletor Automático",
-  "version": "3.1.2",
+  "version": "3.1.3",
   "description": "Coleta automaticamente tarefas RAL, REC, QUALIDADE e ASSOC do SIR (multi-rede), com login seguro e sincronização contínua no portal Gestão Rede Externa.",
   "content_scripts": [
     {
       "matches": [
+        "https://gestaoredeexterna.shardweb.app/*",
         "https://gestaoredeexterna.com.br/*",
         "https://www.gestaoredeexterna.com.br/*",
         "http://127.0.0.1/*",
@@ -25,6 +26,7 @@
     "http://10.13.54.150:20020/*",
     "http://10.53.224.155/*",
     "http://172.30.130.133/*",
+    "https://gestaoredeexterna.shardweb.app/*",
     "https://gestaoredeexterna.com.br/*",
     "https://www.gestaoredeexterna.com.br/*",
     "http://127.0.0.1/*",
