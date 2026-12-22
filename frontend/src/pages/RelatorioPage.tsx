@@ -16,6 +16,7 @@ import {
   Flame,
   Layers,
   Loader2,
+  MessageSquareText,
   RefreshCw,
   Save,
   Search,
@@ -26,6 +27,7 @@ import {
 } from 'lucide-react';
 import { api, ApiError } from '../api/client';
 import { Button, Card, Input, PageHeader, Select } from '../components/ui';
+import AnopSection from '../components/AnopSection';
 import { hasPermission, useAuth } from '../state/AuthContext';
 
 interface WfcUploadMeta {
@@ -405,7 +407,7 @@ export default function RelatorioPage() {
   const canUpload = hasPermission(user, 'relatorio.create') || hasPermission(user, 'relatorio.edit');
   const canEdit = hasPermission(user, 'relatorio.edit') || hasPermission(user, 'relatorio.create');
 
-  const [reportTab, setReportTab] = useState<'wfc' | 'dimensionamento'>('wfc');
+  const [reportTab, setReportTab] = useState<'wfc' | 'dimensionamento' | 'anop'>('wfc');
   const [wfcView, setWfcView] = useState<'graficos' | 'base'>('graficos');
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
@@ -959,6 +961,18 @@ export default function RelatorioPage() {
             <Users className="w-4 h-4" />
             Dimensionamento
           </button>
+          <button
+            type="button"
+            onClick={() => setReportTab('anop')}
+            className={`px-5 py-2 rounded-xl text-sm font-bold transition-all flex items-center gap-2 cursor-pointer ${
+              reportTab === 'anop'
+                ? 'bg-red-500/15 text-red-400 border border-red-500/30'
+                : 'text-slate-400 hover:text-slate-200 hover:bg-white/[0.04]'
+            }`}
+          >
+            <MessageSquareText className="w-4 h-4" />
+            ANOP
+          </button>
         </div>
 
         {reportTab === 'wfc' && uploadMeta && (
@@ -993,6 +1007,8 @@ export default function RelatorioPage() {
 
       {reportTab === 'dimensionamento' ? (
         <DimensionamentoTab canEdit={canUpload} />
+      ) : reportTab === 'anop' ? (
+        <AnopSection />
       ) : (
         <>
           {errorMsg && (

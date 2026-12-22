@@ -3945,12 +3945,12 @@ def _resolve_required_permission(path, method):
     if p.startswith('/api/sgo/notes/') and method == 'DELETE':
         return 'sgo.delete'
 
-    # Relatório (WFC & Dimensionamento)
-    if p == '/api/relatorio/wfc/upload' and method == 'POST':
+    # Relatório (WFC, Dimensionamento & ANOP)
+    if p in ('/api/relatorio/wfc/upload', '/api/relatorio/anop/import') and method == 'POST':
         return 'relatorio.create'
-    if (p.startswith('/api/relatorio/wfc/') or p.startswith('/api/relatorio/dimensionamento/')) and method in ('PUT', 'POST'):
+    if (p.startswith('/api/relatorio/wfc/') or p.startswith('/api/relatorio/dimensionamento/') or p.startswith('/api/relatorio/anop/')) and method in ('PUT', 'POST'):
         return 'relatorio.edit'
-    if (p.startswith('/api/relatorio/wfc') or p.startswith('/api/relatorio/dimensionamento')) and method == 'DELETE':
+    if (p.startswith('/api/relatorio/wfc') or p.startswith('/api/relatorio/dimensionamento') or p.startswith('/api/relatorio/anop')) and method == 'DELETE':
         return 'relatorio.delete'
 
     # Base de Dados (Relatórios HFC/RAL/REC e Indicadores SLA 2025-2027)
@@ -24901,6 +24901,440 @@ def api_export_dimensionamento_csv():
     except Exception as e:
         print("Error exporting dimensionamento:", e)
         return jsonify({"error": "Erro ao exportar Dimensionamento."}), 500
+
+
+# --------------------------------------------------------------------------
+# RELATÓRIO -> ANOP (COLETA DE CONVERSA WHATSAPP COP REDE INFORMA)
+# --------------------------------------------------------------------------
+def _ensure_anop_table(cur):
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS anop_records (
+            id SERIAL PRIMARY KEY,
+            titulo_evento TEXT DEFAULT '',
+            cor_status VARCHAR(32) DEFAULT '',
+            impacto VARCHAR(120) DEFAULT '',
+            impacto_rec INTEGER DEFAULT 0,
+            impacto_ral INTEGER DEFAULT 0,
+            grupo VARCHAR(120) DEFAULT '',
+            cidade VARCHAR(120) DEFAULT '',
+            referencia VARCHAR(120) DEFAULT '',
+            designacao TEXT DEFAULT '',
+            horario_abertura VARCHAR(80) DEFAULT '',
+            horario_recebimento_cop VARCHAR(80) DEFAULT '',
+            horario_acionamento VARCHAR(80) DEFAULT '',
+            motivo_prejuizo VARCHAR(150) DEFAULT '',
+            status TEXT DEFAULT '',
+            previsao VARCHAR(80) DEFAULT '',
+            causa TEXT DEFAULT '',
+            esert4h VARCHAR(40) DEFAULT '',
+            esert6h VARCHAR(40) DEFAULT '',
+            horario_fechamento VARCHAR(80) DEFAULT '',
+            responsabilidade TEXT DEFAULT '',
+            acao TEXT DEFAULT '',
+            raw_message TEXT DEFAULT '',
+            created_by_name VARCHAR(150) DEFAULT '',
+            updated_by_name VARCHAR(150) DEFAULT '',
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        );
+    """)
+
+
+def _anop_norm_key(text):
+    t = unicodedata.normalize('NFD', str(text or ''))
+    t = ''.join(ch for ch in t if unicodedata.category(ch) != 'Mn')
+    return re.sub(r'[^a-z0-9]+', ' ', t.lower()).strip()
+
+
+def _parse_anop_whatsapp_messages(raw_text):
+    """Extrai blocos padrão 'COP REDE INFORMA:' de uma conversa ou mensagem colada do WhatsApp."""
+    if not raw_text or not str(raw_text).strip():
+        return []
+
+    text = str(raw_text).replace('\r\n', '\n').replace('\r', '\n')
+    # Divide por ocorrências de "COP REDE INFORMA" (removendo prefixos de data/hora do WhatsApp se houver)
+    parts = re.split(r'(?i)(?:^|\n)(?:\[?\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?[^\n]*?\]?\s*[-–]?\s*[^:\n]*:\s*)?COP\s+REDE\s+INFORMA\s*:?', text)
+    blocks = []
+    if len(parts) > 1:
+        for p in parts[1:]:
+            if p.strip():
+                blocks.append('COP REDE INFORMA:\n' + p.strip())
+    else:
+        blocks = [text.strip()]
+
+    field_aliases = [
+        ('impacto', ('impacto',)),
+        ('grupo', ('grupo',)),
+        ('cidade', ('cidade',)),
+        ('referencia', ('rec/ral referencia', 'rec ral referencia', 'rec/ral', 'referencia')),
+        ('designacao', ('designacao referencia', 'designacao')),
+        ('horario_abertura', ('horario de abertura', 'abertura')),
+        ('horario_recebimento_cop', ('horario de recebimento no cop', 'recebimento no cop')),
+        ('horario_acionamento', ('horario de acionamento tecnico', 'acionamento tecnico')),
+        ('motivo_prejuizo', ('motivo do prejuizo', 'motivo')),
+        ('status', ('status',)),
+        ('previsao', ('previsao',)),
+        ('causa', ('causa',)),
+        ('esert4h', ('esert4h', 'esert 4h')),
+        ('esert6h', ('esert6h', 'esert 6h')),
+        ('horario_fechamento', ('horario fechamento', 'horario de fechamento', 'fechamento')),
+        ('responsabilidade', ('responsabilidade',)),
+        ('acao', ('acao',)),
+    ]
+
+    parsed_items = []
+    for block in blocks:
+        lines = block.split('\n')
+        rec = {
+            'titulo_evento': '',
+            'cor_status': '',
+            'impacto': '',
+            'impacto_rec': 0,
+            'impacto_ral': 0,
+            'grupo': '',
+            'cidade': '',
+            'referencia': '',
+            'designacao': '',
+            'horario_abertura': '',
+            'horario_recebimento_cop': '',
+            'horario_acionamento': '',
+            'motivo_prejuizo': '',
+            'status': '',
+            'previsao': '',
+            'causa': '',
+            'esert4h': '',
+            'esert6h': '',
+            'horario_fechamento': '',
+            'responsabilidade': '',
+            'acao': '',
+            'raw_message': block[:4000],
+        }
+        current_field = None
+        for raw_line in lines:
+            line = raw_line.strip()
+            if not line:
+                continue
+            # Ignora linha de cabeçalho "COP REDE INFORMA:"
+            if re.match(r'(?i)^COP\s+REDE\s+INFORMA\s*:?$', line):
+                continue
+            # Interrompe se aparecer outra linha de timestamp de chat do WhatsApp não pertencente ao bloco
+            if re.match(r'^(?:\[\d{1,2}:\d{2},\s*\d{1,2}/\d{1,2}/\d{2,4}\]|\d{1,2}/\d{1,2}/\d{2,4}[,\s]+\d{1,2}:\d{2}\s*-)', line):
+                continue
+
+            # Detecta linha com "Chave: Valor"
+            colon_idx = line.find(':')
+            matched_field = None
+            if colon_idx > 0:
+                key_part = line[:colon_idx]
+                val_part = line[colon_idx + 1:].strip()
+                norm_k = _anop_norm_key(key_part)
+                for f_name, aliases in field_aliases:
+                    if any(norm_k == al or norm_k.endswith(al) for al in aliases):
+                        matched_field = f_name
+                        rec[f_name] = val_part
+                        current_field = f_name
+                        break
+
+            if matched_field:
+                continue
+
+            # Se ainda não temos título do evento e não tem chave conhecida, usa a linha (ex.: "🟡 ROMPIMENTO DE FIBRA REDE EMPRESARIAL")
+            if not rec['titulo_evento'] and current_field is None:
+                m_color = re.match(r'^([\U0001F300-\U0001FAFF\u2600-\u27BF]+)\s*(.+)$', line)
+                if m_color:
+                    rec['cor_status'] = m_color.group(1)[:16]
+                    rec['titulo_evento'] = m_color.group(2).strip()
+                else:
+                    rec['titulo_evento'] = line
+            elif current_field in ('status', 'causa', 'designacao', 'responsabilidade', 'acao'):
+                # Continuação multi-linha
+                rec[current_field] = (rec[current_field] + ' ' + line).strip()
+
+        # Extrai contagens numéricas de Impacto (ex.: "REC 0 RAL 4")
+        imp_up = rec['impacto'].upper()
+        m_rec = re.search(r'\bREC\s*[:=]?\s*(\d+)', imp_up)
+        m_ral = re.search(r'\bRAL\s*[:=]?\s*(\d+)', imp_up)
+        if m_rec:
+            rec['impacto_rec'] = int(m_rec.group(1))
+        if m_ral:
+            rec['impacto_ral'] = int(m_ral.group(1))
+
+        # Limpa valores vazios como "%" isolado em Esert4h/Esert6h se desejar manter ou normalizar
+        if rec['referencia'] or rec['designacao'] or rec['titulo_evento'] or rec['status']:
+            parsed_items.append(rec)
+
+    return parsed_items
+
+
+def _serialize_anop_row(r):
+    ca = r.get('created_at')
+    ua = r.get('updated_at')
+    return {
+        'id': r['id'],
+        'titulo_evento': r.get('titulo_evento') or '',
+        'cor_status': r.get('cor_status') or '',
+        'impacto': r.get('impacto') or '',
+        'impacto_rec': int(r.get('impacto_rec') or 0),
+        'impacto_ral': int(r.get('impacto_ral') or 0),
+        'grupo': r.get('grupo') or '',
+        'cidade': r.get('cidade') or '',
+        'referencia': r.get('referencia') or '',
+        'designacao': r.get('designacao') or '',
+        'horario_abertura': r.get('horario_abertura') or '',
+        'horario_recebimento_cop': r.get('horario_recebimento_cop') or '',
+        'horario_acionamento': r.get('horario_acionamento') or '',
+        'motivo_prejuizo': r.get('motivo_prejuizo') or '',
+        'status': r.get('status') or '',
+        'previsao': r.get('previsao') or '',
+        'causa': r.get('causa') or '',
+        'esert4h': r.get('esert4h') or '',
+        'esert6h': r.get('esert6h') or '',
+        'horario_fechamento': r.get('horario_fechamento') or '',
+        'responsabilidade': r.get('responsabilidade') or '',
+        'acao': r.get('acao') or '',
+        'created_by_name': r.get('created_by_name') or '',
+        'updated_by_name': r.get('updated_by_name') or '',
+        'created_at': ca.isoformat() if hasattr(ca, 'isoformat') else str(ca or ''),
+        'updated_at': ua.isoformat() if hasattr(ua, 'isoformat') else str(ua or ''),
+    }
+
+
+@app.route('/api/relatorio/anop', methods=['GET'], strict_slashes=False)
+@login_required
+def api_get_relatorio_anop():
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        _ensure_anop_table(cur)
+        cur.execute("SELECT * FROM anop_records ORDER BY updated_at DESC, id DESC;")
+        rows = cur.fetchall()
+        conn.commit()
+        cur.close()
+        conn.close()
+        return jsonify({'rows': [_serialize_anop_row(r) for r in rows]})
+    except Exception as e:
+        print("Error fetching anop_records:", e)
+        return jsonify({"error": "Erro ao carregar registros ANOP."}), 500
+
+
+@app.route('/api/relatorio/anop/import', methods=['POST'], strict_slashes=False)
+@login_required
+def api_import_relatorio_anop():
+    data = request.get_json(silent=True) or {}
+    raw_text = str(data.get('text') or '').strip()
+    if not raw_text:
+        return jsonify({"error": "Cole uma ou mais mensagens do WhatsApp para importar."}), 400
+
+    parsed = _parse_anop_whatsapp_messages(raw_text)
+    if not parsed:
+        return jsonify({"error": "Não foi possível identificar nenhuma mensagem padrão COP REDE INFORMA no texto enviado."}), 400
+
+    actor = str(session.get('user_name') or session.get('username') or 'Operador')[:150]
+    conn = None
+    cur = None
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        _ensure_anop_table(cur)
+        inserted = 0
+        updated = 0
+
+        for item in parsed:
+            ref = item['referencia'].strip()
+            existing = None
+            if ref:
+                cur.execute("SELECT id, responsabilidade, acao FROM anop_records WHERE UPPER(TRIM(referencia)) = UPPER(TRIM(%s)) LIMIT 1;", (ref,))
+                existing = cur.fetchone()
+
+            if existing:
+                cur.execute("""
+                    UPDATE anop_records
+                    SET titulo_evento = COALESCE(NULLIF(%s, ''), titulo_evento),
+                        cor_status = COALESCE(NULLIF(%s, ''), cor_status),
+                        impacto = COALESCE(NULLIF(%s, ''), impacto),
+                        impacto_rec = %s,
+                        impacto_ral = %s,
+                        grupo = COALESCE(NULLIF(%s, ''), grupo),
+                        cidade = COALESCE(NULLIF(%s, ''), cidade),
+                        designacao = COALESCE(NULLIF(%s, ''), designacao),
+                        horario_abertura = COALESCE(NULLIF(%s, ''), horario_abertura),
+                        horario_recebimento_cop = COALESCE(NULLIF(%s, ''), horario_recebimento_cop),
+                        horario_acionamento = COALESCE(NULLIF(%s, ''), horario_acionamento),
+                        motivo_prejuizo = COALESCE(NULLIF(%s, ''), motivo_prejuizo),
+                        status = COALESCE(NULLIF(%s, ''), status),
+                        previsao = COALESCE(NULLIF(%s, ''), previsao),
+                        causa = COALESCE(NULLIF(%s, ''), causa),
+                        esert4h = COALESCE(NULLIF(%s, ''), esert4h),
+                        esert6h = COALESCE(NULLIF(%s, ''), esert6h),
+                        horario_fechamento = COALESCE(NULLIF(%s, ''), horario_fechamento),
+                        responsabilidade = CASE WHEN %s <> '' THEN %s ELSE responsabilidade END,
+                        acao = CASE WHEN %s <> '' THEN %s ELSE acao END,
+                        raw_message = %s,
+                        updated_by_name = %s,
+                        updated_at = CURRENT_TIMESTAMP
+                    WHERE id = %s;
+                """, (
+                    item['titulo_evento'], item['cor_status'], item['impacto'],
+                    item['impacto_rec'], item['impacto_ral'],
+                    item['grupo'], item['cidade'], item['designacao'],
+                    item['horario_abertura'], item['horario_recebimento_cop'], item['horario_acionamento'],
+                    item['motivo_prejuizo'], item['status'], item['previsao'], item['causa'],
+                    item['esert4h'], item['esert6h'], item['horario_fechamento'],
+                    item['responsabilidade'], item['responsabilidade'],
+                    item['acao'], item['acao'],
+                    item['raw_message'], actor, existing['id'],
+                ))
+                updated += 1
+            else:
+                cur.execute("""
+                    INSERT INTO anop_records (
+                        titulo_evento, cor_status, impacto, impacto_rec, impacto_ral,
+                        grupo, cidade, referencia, designacao,
+                        horario_abertura, horario_recebimento_cop, horario_acionamento,
+                        motivo_prejuizo, status, previsao, causa,
+                        esert4h, esert6h, horario_fechamento,
+                        responsabilidade, acao, raw_message,
+                        created_by_name, updated_by_name
+                    ) VALUES (
+                        %s, %s, %s, %s, %s,
+                        %s, %s, %s, %s,
+                        %s, %s, %s,
+                        %s, %s, %s, %s,
+                        %s, %s, %s,
+                        %s, %s, %s,
+                        %s, %s
+                    );
+                """, (
+                    item['titulo_evento'], item['cor_status'], item['impacto'],
+                    item['impacto_rec'], item['impacto_ral'],
+                    item['grupo'], item['cidade'], ref, item['designacao'],
+                    item['horario_abertura'], item['horario_recebimento_cop'], item['horario_acionamento'],
+                    item['motivo_prejuizo'], item['status'], item['previsao'], item['causa'],
+                    item['esert4h'], item['esert6h'], item['horario_fechamento'],
+                    item['responsabilidade'], item['acao'], item['raw_message'],
+                    actor, actor,
+                ))
+                inserted += 1
+
+        cur.execute("SELECT * FROM anop_records ORDER BY updated_at DESC, id DESC;")
+        rows = cur.fetchall()
+        conn.commit()
+        return jsonify({
+            'success': True,
+            'inserted': inserted,
+            'updated': updated,
+            'rows': [_serialize_anop_row(r) for r in rows],
+        })
+    except Exception as e:
+        if conn:
+            try: conn.rollback()
+            except Exception: pass
+        print("Error importing anop_records:", e)
+        return jsonify({"error": "Erro ao processar e salvar conversa ANOP."}), 500
+    finally:
+        if cur:
+            try: cur.close()
+            except Exception: pass
+        if conn:
+            try: conn.close()
+            except Exception: pass
+
+
+@app.route('/api/relatorio/anop/<int:row_id>', methods=['PUT'], strict_slashes=False)
+@login_required
+def api_update_relatorio_anop(row_id):
+    data = request.get_json(silent=True) or {}
+    actor = str(session.get('user_name') or session.get('username') or 'Operador')[:150]
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        _ensure_anop_table(cur)
+        cur.execute("""
+            UPDATE anop_records
+            SET responsabilidade = %s,
+                acao = %s,
+                updated_by_name = %s,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE id = %s
+            RETURNING *;
+        """, (
+            str(data.get('responsabilidade') or '').strip(),
+            str(data.get('acao') or '').strip(),
+            actor,
+            row_id,
+        ))
+        updated = cur.fetchone()
+        conn.commit()
+        cur.close()
+        conn.close()
+        if not updated:
+            return jsonify({"error": "Registro ANOP não encontrado."}), 404
+        return jsonify({'success': True, 'row': _serialize_anop_row(updated)})
+    except Exception as e:
+        print("Error updating anop_record:", e)
+        return jsonify({"error": "Erro ao atualizar registro ANOP."}), 500
+
+
+@app.route('/api/relatorio/anop/<int:row_id>', methods=['DELETE'], strict_slashes=False)
+@login_required
+def api_delete_relatorio_anop(row_id):
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        _ensure_anop_table(cur)
+        cur.execute("DELETE FROM anop_records WHERE id = %s;", (row_id,))
+        conn.commit()
+        cur.close()
+        conn.close()
+        return jsonify({'success': True})
+    except Exception as e:
+        print("Error deleting anop_record:", e)
+        return jsonify({"error": "Erro ao remover registro ANOP."}), 500
+
+
+@app.route('/api/relatorio/anop/export', methods=['GET'], strict_slashes=False)
+@login_required
+def api_export_relatorio_anop():
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        _ensure_anop_table(cur)
+        cur.execute("SELECT * FROM anop_records ORDER BY updated_at DESC, id DESC;")
+        rows = cur.fetchall()
+        cur.close()
+        conn.close()
+
+        output = io.StringIO()
+        output.write('\ufeff')
+        writer = safe_csv_writer(output, delimiter=';')
+        writer.writerow([
+            'Evento', 'Impacto', 'REC', 'RAL', 'Grupo', 'Cidade',
+            'REC/RAL (Referência)', 'Designação (Referência)',
+            'Horário de Abertura', 'Recebimento no COP', 'Acionamento Técnico',
+            'Motivo do Prejuízo', 'Status', 'Previsão', 'Causa',
+            'Esert4h', 'Esert6h', 'Horário Fechamento',
+            'Responsabilidade', 'Ação', 'Atualizado Por', 'Atualizado Em',
+        ])
+        for r in rows:
+            s = _serialize_anop_row(r)
+            writer.writerow([
+                s['titulo_evento'], s['impacto'], s['impacto_rec'], s['impacto_ral'],
+                s['grupo'], s['cidade'], s['referencia'], s['designacao'],
+                s['horario_abertura'], s['horario_recebimento_cop'], s['horario_acionamento'],
+                s['motivo_prejuizo'], s['status'], s['previsao'], s['causa'],
+                s['esert4h'], s['esert6h'], s['horario_fechamento'],
+                s['responsabilidade'], s['acao'], s['updated_by_name'], s['updated_at'],
+            ])
+
+        filename = f"anop_planilha_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}.csv"
+        return Response(
+            output.getvalue().encode('utf-8-sig'),
+            mimetype="text/csv",
+            headers={"Content-Disposition": f"attachment; filename={filename}"},
+        )
+    except Exception as e:
+        print("Error exporting anop_records:", e)
+        return jsonify({"error": "Erro ao exportar planilha ANOP."}), 500
 
 
 # --------------------------------------------------------------------------
