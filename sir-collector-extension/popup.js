@@ -70,6 +70,7 @@ async function renderState(populateInputs = false) {
     'rede2Url',
     'collectorEnabled',
     'diagnosticLog',
+    'pipelineSteps',
   ]);
 
   const statusKey = data.statusKey || 'idle';
@@ -110,6 +111,41 @@ async function renderState(populateInputs = false) {
   hasSavedPassword = Boolean(data.sirPass);
   document.getElementById('savedHint').classList.toggle('visible', hasSavedPassword);
   document.getElementById('diagPre').textContent = data.diagnosticLog || 'Nenhuma coleta registrada ainda.';
+
+  const pipeEl = document.getElementById('pipelineBox');
+  if (pipeEl) {
+    const defaultSteps = [
+      { key: 'conn', label: '1. Conexão SIR', state: 'wait', detail: 'Aguardando' },
+      { key: 'auth', label: '2. Login / Sessão', state: 'wait', detail: 'Aguardando' },
+      { key: 'extract', label: '3. Retirada da Base', state: 'wait', detail: 'Aguardando' },
+      { key: 'send', label: '4. Envio ao Portal', state: 'wait', detail: 'Aguardando' },
+      { key: 'db', label: '5. Chegada no Banco', state: 'wait', detail: 'Aguardando' },
+    ];
+    const steps = Array.isArray(data.pipelineSteps) && data.pipelineSteps.length ? data.pipelineSteps : defaultSteps;
+    pipeEl.textContent = '';
+    steps.forEach((st) => {
+      const row = document.createElement('div');
+      row.className = 'pipe-row';
+
+      const left = document.createElement('div');
+      left.className = 'pipe-left';
+      const pill = document.createElement('span');
+      const stateCls = st.state === 'ok' ? 'pipe-ok' : st.state === 'err' ? 'pipe-err' : st.state === 'run' ? 'pipe-run' : 'pipe-wait';
+      pill.className = `pipe-pill ${stateCls}`;
+      pill.textContent = st.state === 'ok' ? 'OK' : st.state === 'err' ? 'ERRO' : st.state === 'run' ? '...' : '--';
+      const lbl = document.createElement('span');
+      lbl.textContent = st.label || '';
+      left.append(pill, lbl);
+
+      const det = document.createElement('span');
+      det.className = 'pipe-detail';
+      det.textContent = st.detail || '';
+      det.title = st.detail || '';
+
+      row.append(left, det);
+      pipeEl.appendChild(row);
+    });
+  }
 
   if (populateInputs) {
     applyAuthMode(data.authMode || 'login');

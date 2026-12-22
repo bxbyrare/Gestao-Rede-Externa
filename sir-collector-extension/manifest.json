@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Gestão Rede Externa — Coletor Automático",
-  "version": "3.0.1",
+  "version": "3.1.0",
   "description": "Coleta automaticamente tarefas RAL, REC, QUALIDADE e ASSOC do SIR (multi-rede), com login seguro e sincronização contínua no portal Gestão Rede Externa.",
   "content_scripts": [
     {

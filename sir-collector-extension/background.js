@@ -609,14 +609,30 @@ async function runCollection(manual = false, transientCreds = null) {
 
   isCollecting = true;
   const logs = [];
+  const pipeline = [
+    { key: 'conn', label: '1. Conexão SIR', state: 'run', detail: 'Testando VPN/rede...' },
+    { key: 'auth', label: '2. Login / Sessão', state: 'wait', detail: 'Aguardando' },
+    { key: 'extract', label: '3. Retirada da Base', state: 'wait', detail: 'Aguardando' },
+    { key: 'send', label: '4. Envio ao Portal', state: 'wait', detail: 'Aguardando' },
+    { key: 'db', label: '5. Chegada no Banco', state: 'wait', detail: 'Aguardando' },
+  ];
+  const setPipe = async (key, state, detail) => {
+    const step = pipeline.find((s) => s.key === key);
+    if (step) {
+      step.state = state;
+      step.detail = detail;
+    }
+    await chrome.storage.local.set({ pipelineSteps: pipeline.map((s) => ({ ...s })) });
+  };
 
   await chrome.storage.local.set({
     statusKey: 'collecting',
     statusLabel: 'COLETANDO...',
     statusTitle: 'Coletando e enviando dados...',
-    statusDesc: 'Lendo RAL, REC e QUALIDADE da intranet neste momento.',
+    statusDesc: 'Validando conexão, sessão, extração e gravação no banco.',
     warningMsg: '',
     lastError: '',
+    pipelineSteps: pipeline.map((s) => ({ ...s })),
   });
   await setBadge('...', '#f59e0b', 'Gestão Rede Externa: Coletando SIR...');
 
@@ -626,6 +642,7 @@ async function runCollection(manual = false, transientCreds = null) {
 
     if (!active.ok) {
       const msg = 'Não foi possível alcançar o SIR na intranet (REDE 1 / REDE 2 / Reserva). Verifique VPN ou rede Claro.';
+      await setPipe('conn', 'err', 'Sem resposta VPN/SIR');
       await chrome.storage.local.set({
         statusKey: 'error',
         statusLabel: 'SEM REDE SIR',
@@ -638,12 +655,15 @@ async function runCollection(manual = false, transientCreds = null) {
       await setBadge('ERR', '#ef4444', 'Gestão Rede Externa: SIR inacessível');
       return { ok: false, error: msg };
     }
+    await setPipe('conn', 'ok', `${active.network.label} ativa`);
+    await setPipe('auth', 'run', 'Verificando sessão...');
 
     if (cfg.authMode === 'login') {
       if (isLoginPage(active.entryHtml)) {
         logs.push('Sessão SIR ausente; autenticando com credenciais...');
         const loginRes = await performSirLogin(active, cfg, logs);
         if (!loginRes.ok) {
+          await setPipe('auth', 'err', 'Login recusado');
           await chrome.storage.local.set({
             statusKey: 'expired',
             statusLabel: 'LOGIN FALHOU',
@@ -659,6 +679,8 @@ async function runCollection(manual = false, transientCreds = null) {
         }
       }
     }
+    await setPipe('auth', 'ok', 'Sessão SIR ativa');
+    await setPipe('extract', 'run', 'Lendo REC e RAL...');
 
     let tasksRes = await fetchSirTasksHtml(active.network.base, logs);
 
@@ -674,6 +696,7 @@ async function runCollection(manual = false, transientCreds = null) {
       const msg = cfg.authMode === 'session'
         ? `Sessão SIR expirada. Faça login em ${active.network.base}/index.cfm ou use a aba "Login do SIR".`
         : 'Sessão SIR expirada — verifique usuário e senha.';
+      await setPipe('auth', 'err', 'Sessão expirada');
       await chrome.storage.local.set({
         statusKey: 'expired',
         statusLabel: 'SESSÃO EXPIRADA',
@@ -692,6 +715,7 @@ async function runCollection(manual = false, transientCreds = null) {
     if ((tasksRes.tableCount || 0) === 0 || !hasSirTaskTable(tasksRes.html)) {
       const warn = 'A lista veio sem tabela de tarefas após consultar o SIR. Tentaremos novamente em 60s.';
       logs.push(`AVISO: ${warn}`);
+      await setPipe('extract', 'err', 'Tabela vazia no SIR');
       await chrome.storage.local.set({
         statusKey: 'warning',
         statusLabel: 'LISTA VAZIA',
@@ -704,6 +728,9 @@ async function runCollection(manual = false, transientCreds = null) {
       await setBadge('0', '#f59e0b', 'Gestão Rede Externa: Lista vazia do SIR');
       return { ok: false, error: warn };
     }
+
+    await setPipe('extract', 'ok', `${counts.rec} REC · ${counts.ral} RAL · ${counts.qual} QUAL`);
+    await setPipe('send', 'run', 'Enviando para o portal...');
 
     const portalCandidates = [cfg.portalUrl];
     if (cfg.portalUrl === 'https://gestaoredeexterna.com.br') {
@@ -760,20 +787,24 @@ async function runCollection(manual = false, transientCreds = null) {
     }
 
     if (!resp.ok) {
+      await setPipe('send', 'err', `HTTP ${resp.status}`);
       if (resp.status === 403) {
         throw new Error('HTTP 403 (Cloudflare/VPN). Abra gestaoredeexterna.com.br em uma aba e clique em Atualizar agora.');
       }
       throw new Error(data?.error || `Portal retornou HTTP ${resp.status}`);
     }
+    await setPipe('send', 'ok', `HTTP ${resp.status} enviado`);
+    await setPipe('db', 'run', 'Validando gravação...');
 
     const finalCounts = data.counts || counts;
     const total = (finalCounts.ral || 0) + (finalCounts.rec || 0) + (finalCounts.qual || 0);
     const cfsList = data.cfs_collected || [];
     const nowStr = formatNowBr();
 
-    if (total === 0 && cfsList.length === 0) {
+    if ((total === 0 && cfsList.length === 0) || data.db_saved === false) {
       const warn = data.warning || 'Tabela recebida sem linhas válidas de RAL/REC (CFs vazias).';
       logs.push(`AVISO: ${warn} (raw_rows:${data.raw_rows_count ?? '?'})`);
+      await setPipe('db', 'err', 'CFs vazias (0 gravado)');
       await chrome.storage.local.set({
         statusKey: 'warning',
         statusLabel: 'SEM DADOS SIR',
@@ -790,6 +821,7 @@ async function runCollection(manual = false, transientCreds = null) {
       return { ok: false, error: warn };
     }
 
+    await setPipe('db', 'ok', `Gravado (${cfsList.length} CFs · ${data.saved_at || nowStr})`);
     await chrome.storage.local.set({
       statusKey: 'ok',
       statusLabel: 'SINCRONIZADO',

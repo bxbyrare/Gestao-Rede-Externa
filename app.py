@@ -19296,7 +19296,7 @@ def _parse_grafana_rows_to_tickets(rows, kind, parsed_tickets):
                 "abertura_dt": _grafana_parse_abertura(abertura_raw),
                 "duracao_raw": "",
                 "resp_code": (row.get("Resp.") or "")[:40],
-                "tecnico_csv": (row.get("Técnico") or "")[:120],
+                "tecnico_csv": (row.get("Técnico") or row.get("Técn.") or "")[:120],
                 "anatel": "",
                 "prejuizo": "",
             }
@@ -20214,6 +20214,8 @@ def api_grafana_sir_ingest():
     if not merged_tickets:
         return jsonify({
             "success": True,
+            "db_saved": True,
+            "saved_at": saved_at_str,
             "cfs_collected": cfs_local,
             "active_collectors": len(GRAFANA_COLLECTOR_BUFFERS),
             "raw_rows_count": len(raw_rows),
@@ -20236,9 +20238,9 @@ def api_grafana_sir_ingest():
 
         batch_res = _apply_grafana_ticket_batch(cur, merged_tickets, {"RAL", "REC"}, now_brt)
         active_cnt = len(GRAFANA_COLLECTOR_BUFFERS)
-        base_who = c_name or ("Robô SIR" if c_kind == "robot" else "Coletor SIR")
         net_tag = f" · {c_net}" if c_net else ""
-        collector_label = f"{base_who}{net_tag} ({active_cnt} ativo{'s' if active_cnt != 1 else ''})"[:150]
+        saved_at_str = now_brt.strftime("%d/%m/%Y %H:%M:%S")
+        collector_label = f"Atualizado pelo coletor · {saved_at_str}{net_tag}"[:150]
         cur.execute("""
             INSERT INTO grafana_sync_meta (
                 id, last_sync_at, last_sync_status, last_sync_error,
@@ -20268,6 +20270,8 @@ def api_grafana_sir_ingest():
         conn.commit()
         return jsonify({
             "success": True,
+            "db_saved": True,
+            "saved_at": saved_at_str,
             "cfs_collected": cfs_local,
             "active_collectors": len(GRAFANA_COLLECTOR_BUFFERS),
             "counts": {

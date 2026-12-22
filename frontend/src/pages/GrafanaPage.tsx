@@ -1623,12 +1623,17 @@ export default function GrafanaPage() {
               )}
               <span className="text-slate-500">•</span>
               <GrafanaCountdownBadge syncSeconds={syncSeconds} syncTick={syncTick} onRefresh={handleAutoRefresh} />
-              {syncMeta.manual_override_active && (
+              {syncMeta.manual_override_active ? (
                 <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-amber-500/15 border border-amber-400/40 text-amber-200 font-semibold">
                   <Database className="w-3 h-3" />
                   Modo Manual Ativo ({syncMeta.manual_updated_by || 'Operador'} · {syncMeta.manual_updated_at || ''})
                 </span>
-              )}
+              ) : syncMeta.status === 'sir_collector' ? (
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-400/40 text-emerald-200 font-semibold">
+                  <Clock className="w-3 h-3" />
+                  Atualizado pelo coletor · {syncMeta.last_sync_at || ''}
+                </span>
+              ) : null}
               {syncMeta.status === 'error' && (
                 <span className="text-red-400 inline-flex items-center gap-1">
                   <AlertTriangle className="w-3.5 h-3.5" /> Falha na última leitura CSV

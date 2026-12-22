@@ -343,6 +343,53 @@
       white-space: pre-wrap;
       word-break: break-word;
     }
+
+    .pipeline-box {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 8px 10px;
+      margin-bottom: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .pipe-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 11px;
+    }
+    .pipe-left {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      color: #e2e8f0;
+      font-weight: 600;
+      min-width: 0;
+    }
+    .pipe-detail {
+      font-size: 10px;
+      color: var(--muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      max-width: 150px;
+      text-align: right;
+    }
+    .pipe-pill {
+      font-size: 9.5px;
+      font-weight: 800;
+      padding: 2px 7px;
+      border-radius: 999px;
+      flex-shrink: 0;
+      letter-spacing: 0.03em;
+    }
+    .pipe-ok { background: rgba(16, 185, 129, 0.16); color: #6ee7b7; border: 1px solid rgba(16, 185, 129, 0.35); }
+    .pipe-err { background: rgba(239, 68, 68, 0.16); color: #fca5a5; border: 1px solid rgba(239, 68, 68, 0.35); }
+    .pipe-run { background: rgba(245, 158, 11, 0.16); color: #fcd34d; border: 1px solid rgba(245, 158, 11, 0.35); }
+    .pipe-wait { background: rgba(148, 163, 184, 0.12); color: #94a3b8; border: 1px solid rgba(148, 163, 184, 0.25); }
   </style>
 </head>
 <body>
@@ -352,7 +399,7 @@
         <img src="icon-48.png" alt="Gestão Rede Externa" width="34" height="34" style="display:block;border-radius:8px;" />
       </div>
       <div>
-        <div class="brand-title">Gestão Rede Externa <span style="font-size:10px;color:#94a3b8;font-weight:600;">v2.4.0</span></div>
+        <div class="brand-title">Gestão Rede Externa <span style="font-size:10px;color:#94a3b8;font-weight:600;">v3.1.0</span></div>
         <div class="brand-sub">Feed RAL, REC &amp; QUAL. em tempo real</div>
       </div>
     </div>
@@ -368,6 +415,8 @@
   </div>
 
   <div class="warn-box" id="warnBox"></div>
+
+  <div class="pipeline-box" id="pipelineBox"></div>
 
   <div class="grid">
     <div class="card"><div class="lbl">RAL</div><div class="val" id="valRal">0</div></div>
