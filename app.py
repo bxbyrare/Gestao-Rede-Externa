@@ -20063,6 +20063,33 @@ def api_grafana_sync():
 GRAFANA_COLLECTOR_BUFFERS = {}
 
 
+def _norm_sir_header_key(h):
+    import unicodedata as _ud
+    s = _ud.normalize("NFKD", str(h or "")).encode("ascii", "ignore").decode("ascii")
+    s = re.sub(r"[^a-z0-9]+", "", s.lower())
+    mapping = {
+        "numrecup": "Num.Recup.",
+        "nrecup": "Num.Recup.",
+        "numerorecup": "Num.Recup.",
+        "recup": "Num.Recup.",
+        "cfexec": "CF Exec.",
+        "cf": "CF Exec.",
+        "abertura": "Abertura",
+        "dtabertura": "Abertura",
+        "designacao": "Designação",
+        "tiporal": "Tipo Ral",
+        "cliente": "Cliente",
+        "anorm": "Anorm.",
+        "duracao": "Duração",
+        "resp": "Resp.",
+        "tecn": "Técn.",
+        "tecnico": "Técnico",
+        "anatel": "Anatel",
+        "prejuizo": "Prejuízo",
+    }
+    return mapping.get(s, str(h or "").strip())
+
+
 def _sir_table_rows_to_dicts(raw_rows):
     """Converte linhas de tabela HTML (list[list[str]]) do SIR em dicts compatíveis com _parse_grafana_rows_to_tickets."""
     ral_rows = []
@@ -20070,18 +20097,22 @@ def _sir_table_rows_to_dicts(raw_rows):
     headers = None
     for row in raw_rows:
         if isinstance(row, dict):
-            if row.get("Cliente") and not row.get("Tipo Ral"):
-                rec_rows.append(row)
+            normed = {_norm_sir_header_key(k): v for k, v in row.items()}
+            if normed.get("Cliente") and not normed.get("Tipo Ral"):
+                rec_rows.append(normed)
             else:
-                ral_rows.append(row)
+                ral_rows.append(normed)
             continue
         if not isinstance(row, (list, tuple)) or len(row) < 3:
             continue
         cells = [str(c or "").strip() for c in row]
         joined_low = " ".join(cells).lower()
-        # Detecta linha de cabeçalho do SIR
-        if ("num.recup" in joined_low or "cf exec" in joined_low) and ("abertura" in joined_low or "designa" in joined_low or "resp" in joined_low):
-            headers = cells
+        joined_norm = re.sub(r"[^a-z0-9]+", "", joined_low)
+        # Detecta linha de cabeçalho do SIR (RAL ou REC)
+        if ("numrecup" in joined_norm or "cfexec" in joined_norm) and (
+            "abertura" in joined_norm or "designa" in joined_norm or "resp" in joined_norm or "cliente" in joined_norm
+        ):
+            headers = [_norm_sir_header_key(c) for c in cells]
             continue
         if not headers:
             continue
@@ -20089,9 +20120,9 @@ def _sir_table_rows_to_dicts(raw_rows):
         for idx, h in enumerate(headers):
             if h and idx < len(cells):
                 row_dict[h] = cells[idx]
-        if not row_dict.get("Num.Recup."):
+        if not row_dict.get("Num.Recup.") or not row_dict.get("CF Exec."):
             continue
-        if "Cliente" in row_dict and "Tipo Ral" not in row_dict:
+        if row_dict.get("Cliente") and not row_dict.get("Tipo Ral"):
             rec_rows.append(row_dict)
         else:
             ral_rows.append(row_dict)
@@ -20185,7 +20216,9 @@ def api_grafana_sir_ingest():
             "success": True,
             "cfs_collected": cfs_local,
             "active_collectors": len(GRAFANA_COLLECTOR_BUFFERS),
+            "raw_rows_count": len(raw_rows),
             "counts": {"ral": 0, "rec": 0, "qual": 0, "assoc": 0},
+            "warning": "Tabela recebida sem linhas válidas de RAL/REC.",
         }), 200
 
     conn = None
@@ -21527,36 +21560,32 @@ def _sgo_extract_html_table_rows(raw_bytes):
         def __init__(self):
             super().__init__()
             self.rows = []
-            self._cur_row = None
-            self._cur_cell = None
-            self._in_cell = False
+            self._row_stack = []
+            self._cell_stack = []
 
         def handle_starttag(self, tag, attrs):
             t = tag.lower()
             if t == "tr":
-                self._cur_row = []
-            elif t in ("td", "th") and self._cur_row is not None:
-                self._in_cell = True
-                self._cur_cell = []
-            elif t == "br" and self._in_cell and self._cur_cell is not None:
-                self._cur_cell.append(" ")
+                self._row_stack.append([])
+            elif t in ("td", "th") and self._row_stack:
+                self._cell_stack.append([])
+            elif t == "br" and self._cell_stack:
+                self._cell_stack[-1].append(" ")
 
         def handle_endtag(self, tag):
             t = tag.lower()
-            if t in ("td", "th") and self._in_cell:
-                self._in_cell = False
-                cell_text = "".join(self._cur_cell or []).replace("\x00", "").strip()
-                if self._cur_row is not None:
-                    self._cur_row.append(cell_text)
-                self._cur_cell = None
-            elif t == "tr" and self._cur_row is not None:
-                if any(c != "" for c in self._cur_row):
-                    self.rows.append(self._cur_row)
-                self._cur_row = None
+            if t in ("td", "th") and self._cell_stack:
+                cell_text = "".join(self._cell_stack.pop() or []).replace("\x00", "").strip()
+                if self._row_stack:
+                    self._row_stack[-1].append(cell_text)
+            elif t == "tr" and self._row_stack:
+                row = self._row_stack.pop()
+                if any(c != "" for c in row):
+                    self.rows.append(row)
 
         def handle_data(self, data):
-            if self._in_cell and self._cur_cell is not None and data:
-                self._cur_cell.append(data)
+            if self._cell_stack and data:
+                self._cell_stack[-1].append(data)
 
     text = None
     for enc in ("utf-8-sig", "utf-8", "cp1252", "latin-1"):

@@ -517,10 +517,11 @@ function countTasksFromHtml(html) {
 }
 
 function encodeHtmlForIngest(rawHtml) {
-  const tables = (rawHtml || '').match(/<table[\s\S]*?<\/table>/gi);
-  const cleanHtml = (tables && tables.length ? tables.join('\n') : rawHtml || '')
+  // Remove scripts, styles e handlers mantendo tabelas aninhadas intactas (ColdFusion usa <table> aninhadas)
+  const cleanHtml = String(rawHtml || '')
     .replace(/<script[\s\S]*?<\/script>/gi, '')
-    .replace(/<style[\s\S]*?<\/style>/gi, '');
+    .replace(/<style[\s\S]*?<\/style>/gi, '')
+    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '');
   const bytes = new TextEncoder().encode(cleanHtml);
   let bin = '';
   const chunk = 0x8000;
@@ -767,7 +768,27 @@ async function runCollection(manual = false, transientCreds = null) {
 
     const finalCounts = data.counts || counts;
     const total = (finalCounts.ral || 0) + (finalCounts.rec || 0) + (finalCounts.qual || 0);
+    const cfsList = data.cfs_collected || [];
     const nowStr = formatNowBr();
+
+    if (total === 0 && cfsList.length === 0) {
+      const warn = data.warning || 'Tabela recebida sem linhas válidas de RAL/REC (CFs vazias).';
+      logs.push(`AVISO: ${warn} (raw_rows:${data.raw_rows_count ?? '?'})`);
+      await chrome.storage.local.set({
+        statusKey: 'warning',
+        statusLabel: 'SEM DADOS SIR',
+        statusTitle: 'Nenhuma tarefa RAL/REC extraída',
+        statusDesc: warn,
+        warningMsg: warn,
+        counts: finalCounts,
+        cfsCollected: [],
+        activeCollectors: data.active_collectors || 1,
+        activeNetwork: active.network.label,
+        diagnosticLog: logs.join('\n'),
+      });
+      await setBadge('0', '#f59e0b', 'Gestão Rede Externa: Nenhuma tarefa extraída');
+      return { ok: false, error: warn };
+    }
 
     await chrome.storage.local.set({
       statusKey: 'ok',
@@ -778,7 +799,7 @@ async function runCollection(manual = false, transientCreds = null) {
       lastSyncAt: nowStr,
       lastError: '',
       counts: finalCounts,
-      cfsCollected: data.cfs_collected || [],
+      cfsCollected: cfsList,
       activeCollectors: data.active_collectors || 1,
       activeNetwork: active.network.label,
       diagnosticLog: logs.join('\n'),
