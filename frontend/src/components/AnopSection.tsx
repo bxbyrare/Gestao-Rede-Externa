@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
   CheckCircle2,
   Download,
   FileText,
@@ -44,6 +47,38 @@ export interface AnopRecord {
   updated_at: string;
 }
 
+const MONTH_NAMES = [
+  'Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho',
+  'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro',
+];
+
+function parseAnopDateInfo(raw: string): { monthKey: string; monthLabel: string; ts: number } {
+  const m = String(raw || '').match(/(\d{1,2})\/(\d{1,2})\/(\d{2,4})(?:\s*[-–]?\s*(\d{1,2}):(\d{2}))?/);
+  if (!m) return { monthKey: '', monthLabel: '', ts: 0 };
+  const day = parseInt(m[1], 10);
+  const month = parseInt(m[2], 10);
+  let year = parseInt(m[3], 10);
+  if (year < 100) year += 2000;
+  const hour = m[4] ? parseInt(m[4], 10) : 0;
+  const minute = m[5] ? parseInt(m[5], 10) : 0;
+  if (month < 1 || month > 12 || day < 1 || day > 31) {
+    return { monthKey: '', monthLabel: '', ts: 0 };
+  }
+  const monthKey = `${year}-${String(month).padStart(2, '0')}`;
+  const monthLabel = `${MONTH_NAMES[month - 1]}/${year}`;
+  const ts = new Date(year, month - 1, day, hour, minute).getTime();
+  return { monthKey, monthLabel, ts };
+}
+
+type AnopSortBy =
+  | 'date_desc'
+  | 'date_asc'
+  | 'ral_desc'
+  | 'ral_asc'
+  | 'rec_desc'
+  | 'rec_asc'
+  | 'total_desc';
+
 export default function AnopSection() {
   const { user } = useAuth();
   const canImport = hasPermission(user, 'relatorio.create');
@@ -59,12 +94,14 @@ export default function AnopSection() {
   const [rawText, setRawText] = useState('');
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
-  // Filtros
+  // Filtros e Ordenação
   const [search, setSearch] = useState('');
+  const [filterMonth, setFilterMonth] = useState('');
   const [filterCidade, setFilterCidade] = useState('');
   const [filterGrupo, setFilterGrupo] = useState('');
   const [filterMotivo, setFilterMotivo] = useState('');
   const [filterPendencia, setFilterPendencia] = useState<'all' | 'sem_resp' | 'sem_acao'>('all');
+  const [sortBy, setSortBy] = useState<AnopSortBy>('date_desc');
 
   // Rascunhos locais das duas colunas editáveis (responsabilidade / acao)
   const [drafts, setDrafts] = useState<Record<number, { responsabilidade: string; acao: string }>>({});
@@ -211,6 +248,20 @@ export default function AnopSection() {
     }
   }
 
+  const monthsList = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const r of rows) {
+      const info = parseAnopDateInfo(r.horario_abertura);
+      if (info.monthKey && !map.has(info.monthKey)) {
+        map.set(info.monthKey, info.monthLabel);
+      }
+    }
+    // Ordena cronologicamente a partir de Dezembro/2026 em diante
+    return Array.from(map.entries())
+      .sort((a, b) => a[0].localeCompare(b[0]))
+      .map(([key, label]) => ({ key, label }));
+  }, [rows]);
+
   const cidadesList = useMemo(
     () => Array.from(new Set(rows.map((r) => r.cidade.trim()).filter(Boolean))).sort((a, b) => a.localeCompare(b, 'pt-BR')),
     [rows],
@@ -226,7 +277,11 @@ export default function AnopSection() {
 
   const filteredRows = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return rows.filter((r) => {
+    const list = rows.filter((r) => {
+      if (filterMonth) {
+        const info = parseAnopDateInfo(r.horario_abertura);
+        if (info.monthKey !== filterMonth) return false;
+      }
       if (filterCidade && r.cidade.trim() !== filterCidade) return false;
       if (filterGrupo && r.grupo.trim() !== filterGrupo) return false;
       if (filterMotivo && r.motivo_prejuizo.trim() !== filterMotivo) return false;
@@ -252,7 +307,23 @@ export default function AnopSection() {
       }
       return true;
     });
-  }, [rows, drafts, search, filterCidade, filterGrupo, filterMotivo, filterPendencia]);
+
+    list.sort((a, b) => {
+      if (sortBy === 'ral_desc') return (b.impacto_ral - a.impacto_ral) || (b.impacto_rec - a.impacto_rec);
+      if (sortBy === 'ral_asc') return (a.impacto_ral - b.impacto_ral) || (a.impacto_rec - b.impacto_rec);
+      if (sortBy === 'rec_desc') return (b.impacto_rec - a.impacto_rec) || (b.impacto_ral - a.impacto_ral);
+      if (sortBy === 'rec_asc') return (a.impacto_rec - b.impacto_rec) || (a.impacto_ral - b.impacto_ral);
+      if (sortBy === 'total_desc') {
+        return (b.impacto_ral + b.impacto_rec) - (a.impacto_ral + a.impacto_rec);
+      }
+      const ta = parseAnopDateInfo(a.horario_abertura).ts;
+      const tb = parseAnopDateInfo(b.horario_abertura).ts;
+      if (sortBy === 'date_asc') return (ta - tb) || (a.id - b.id);
+      return (tb - ta) || (b.id - a.id);
+    });
+
+    return list;
+  }, [rows, drafts, search, filterMonth, filterCidade, filterGrupo, filterMotivo, filterPendencia, sortBy]);
 
   const summary = useMemo(() => {
     let totalRec = 0;
@@ -409,6 +480,25 @@ export default function AnopSection() {
             className="pl-10"
           />
         </div>
+        <Select value={filterMonth} onChange={(e) => setFilterMonth(e.target.value)} className="max-w-[170px]">
+          <option value="">Todos os meses</option>
+          {monthsList.map((m) => (
+            <option key={m.key} value={m.key}>{m.label}</option>
+          ))}
+        </Select>
+        <Select
+          value={sortBy}
+          onChange={(e) => setSortBy(e.target.value as AnopSortBy)}
+          className="max-w-[230px]"
+        >
+          <option value="date_desc">Data: Mais recente → Antiga</option>
+          <option value="date_asc">Data: Mais antiga → Recente</option>
+          <option value="ral_desc">RAL: Maior → Menor</option>
+          <option value="ral_asc">RAL: Menor → Maior</option>
+          <option value="rec_desc">REC: Maior → Menor</option>
+          <option value="rec_asc">REC: Menor → Maior</option>
+          <option value="total_desc">Total (RAL+REC): Maior → Menor</option>
+        </Select>
         <Select value={filterCidade} onChange={(e) => setFilterCidade(e.target.value)} className="max-w-[150px]">
           <option value="">Todas Cidades</option>
           {cidadesList.map((c) => (
@@ -457,9 +547,36 @@ export default function AnopSection() {
             <thead>
               <tr className="bg-white/[0.04] border-b border-white/10 text-[11px] uppercase tracking-wider text-slate-300">
                 <th className="py-3 px-3 whitespace-nowrap">Ticket</th>
-                <th className="py-3 px-3 text-center whitespace-nowrap">RAL</th>
-                <th className="py-3 px-3 text-center whitespace-nowrap">REC</th>
-                <th className="py-3 px-3 whitespace-nowrap">Horário e data</th>
+                <th
+                  className="py-3 px-3 text-center whitespace-nowrap cursor-pointer select-none hover:text-white"
+                  onClick={() => setSortBy((prev) => (prev === 'ral_desc' ? 'ral_asc' : 'ral_desc'))}
+                  title="Ordenar por RAL (Maior ↔ Menor)"
+                >
+                  <span className="inline-flex items-center gap-1">
+                    RAL
+                    {sortBy === 'ral_desc' ? <ArrowDown className="w-3 h-3 text-red-400" /> : sortBy === 'ral_asc' ? <ArrowUp className="w-3 h-3 text-red-400" /> : <ArrowUpDown className="w-3 h-3 opacity-50" />}
+                  </span>
+                </th>
+                <th
+                  className="py-3 px-3 text-center whitespace-nowrap cursor-pointer select-none hover:text-white"
+                  onClick={() => setSortBy((prev) => (prev === 'rec_desc' ? 'rec_asc' : 'rec_desc'))}
+                  title="Ordenar por REC (Maior ↔ Menor)"
+                >
+                  <span className="inline-flex items-center gap-1">
+                    REC
+                    {sortBy === 'rec_desc' ? <ArrowDown className="w-3 h-3 text-sky-400" /> : sortBy === 'rec_asc' ? <ArrowUp className="w-3 h-3 text-sky-400" /> : <ArrowUpDown className="w-3 h-3 opacity-50" />}
+                  </span>
+                </th>
+                <th
+                  className="py-3 px-3 whitespace-nowrap cursor-pointer select-none hover:text-white"
+                  onClick={() => setSortBy((prev) => (prev === 'date_desc' ? 'date_asc' : 'date_desc'))}
+                  title="Ordenar por Data (Mais recente ↔ Mais antiga)"
+                >
+                  <span className="inline-flex items-center gap-1">
+                    Horário e data
+                    {sortBy === 'date_desc' ? <ArrowDown className="w-3 h-3 text-emerald-400" /> : sortBy === 'date_asc' ? <ArrowUp className="w-3 h-3 text-emerald-400" /> : <ArrowUpDown className="w-3 h-3 opacity-50" />}
+                  </span>
+                </th>
                 <th className="py-3 px-3 whitespace-nowrap">Cidade</th>
                 <th className="py-3 px-3 min-w-[280px]">STATUS</th>
                 <th className="py-3 px-3 min-w-[190px] bg-amber-500/10 text-amber-300">Responsabilidade</th>
