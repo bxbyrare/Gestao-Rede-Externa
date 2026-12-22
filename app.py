@@ -24911,24 +24911,24 @@ def _ensure_anop_table(cur):
         CREATE TABLE IF NOT EXISTS anop_records (
             id SERIAL PRIMARY KEY,
             titulo_evento TEXT DEFAULT '',
-            cor_status VARCHAR(32) DEFAULT '',
-            impacto VARCHAR(120) DEFAULT '',
+            cor_status VARCHAR(64) DEFAULT '',
+            impacto TEXT DEFAULT '',
             impacto_rec INTEGER DEFAULT 0,
             impacto_ral INTEGER DEFAULT 0,
-            grupo VARCHAR(120) DEFAULT '',
-            cidade VARCHAR(120) DEFAULT '',
-            referencia VARCHAR(120) DEFAULT '',
+            grupo TEXT DEFAULT '',
+            cidade TEXT DEFAULT '',
+            referencia VARCHAR(255) DEFAULT '',
             designacao TEXT DEFAULT '',
-            horario_abertura VARCHAR(80) DEFAULT '',
-            horario_recebimento_cop VARCHAR(80) DEFAULT '',
-            horario_acionamento VARCHAR(80) DEFAULT '',
-            motivo_prejuizo VARCHAR(150) DEFAULT '',
+            horario_abertura TEXT DEFAULT '',
+            horario_recebimento_cop TEXT DEFAULT '',
+            horario_acionamento TEXT DEFAULT '',
+            motivo_prejuizo TEXT DEFAULT '',
             status TEXT DEFAULT '',
-            previsao VARCHAR(80) DEFAULT '',
+            previsao TEXT DEFAULT '',
             causa TEXT DEFAULT '',
-            esert4h VARCHAR(40) DEFAULT '',
-            esert6h VARCHAR(40) DEFAULT '',
-            horario_fechamento VARCHAR(80) DEFAULT '',
+            esert4h VARCHAR(80) DEFAULT '',
+            esert6h VARCHAR(80) DEFAULT '',
+            horario_fechamento TEXT DEFAULT '',
             responsabilidade TEXT DEFAULT '',
             acao TEXT DEFAULT '',
             raw_message TEXT DEFAULT '',
@@ -24938,6 +24938,30 @@ def _ensure_anop_table(cur):
             updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         );
     """)
+    for col_sql in (
+        "ALTER TABLE anop_records ALTER COLUMN cor_status TYPE VARCHAR(64);",
+        "ALTER TABLE anop_records ALTER COLUMN impacto TYPE TEXT;",
+        "ALTER TABLE anop_records ALTER COLUMN grupo TYPE TEXT;",
+        "ALTER TABLE anop_records ALTER COLUMN cidade TYPE TEXT;",
+        "ALTER TABLE anop_records ALTER COLUMN referencia TYPE VARCHAR(255);",
+        "ALTER TABLE anop_records ALTER COLUMN horario_abertura TYPE TEXT;",
+        "ALTER TABLE anop_records ALTER COLUMN horario_recebimento_cop TYPE TEXT;",
+        "ALTER TABLE anop_records ALTER COLUMN horario_acionamento TYPE TEXT;",
+        "ALTER TABLE anop_records ALTER COLUMN motivo_prejuizo TYPE TEXT;",
+        "ALTER TABLE anop_records ALTER COLUMN previsao TYPE TEXT;",
+        "ALTER TABLE anop_records ALTER COLUMN esert4h TYPE VARCHAR(80);",
+        "ALTER TABLE anop_records ALTER COLUMN esert6h TYPE VARCHAR(80);",
+        "ALTER TABLE anop_records ALTER COLUMN horario_fechamento TYPE TEXT;",
+    ):
+        try:
+            cur.execute("SAVEPOINT sp_anop_alter;")
+            cur.execute(col_sql)
+            cur.execute("RELEASE SAVEPOINT sp_anop_alter;")
+        except Exception:
+            try:
+                cur.execute("ROLLBACK TO SAVEPOINT sp_anop_alter;")
+            except Exception:
+                pass
 
 
 def _anop_norm_key(text):
@@ -25150,7 +25174,10 @@ def _upsert_anop_parsed_items(parsed, actor):
         updated = 0
 
         for item in parsed:
-            ref = item['referencia'].strip()
+            ref = item['referencia'].strip()[:255]
+            item['cor_status'] = (item.get('cor_status') or '')[:64]
+            item['esert4h'] = (item.get('esert4h') or '')[:80]
+            item['esert6h'] = (item.get('esert6h') or '')[:80]
             existing = None
             if ref:
                 cur.execute("SELECT id, responsabilidade, acao FROM anop_records WHERE UPPER(TRIM(referencia)) = UPPER(TRIM(%s)) LIMIT 1;", (ref,))
@@ -25240,7 +25267,7 @@ def _upsert_anop_parsed_items(parsed, actor):
             try: conn.rollback()
             except Exception: pass
         print("Error importing anop_records:", e)
-        return jsonify({"error": "Erro ao processar e salvar conversa ANOP."}), 500
+        return jsonify({"error": f"Erro ao processar e salvar conversa ANOP ({type(e).__name__})."}), 500
     finally:
         if cur:
             try: cur.close()
