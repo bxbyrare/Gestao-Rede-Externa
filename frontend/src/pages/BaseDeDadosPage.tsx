@@ -16,7 +16,7 @@ import { hasPermission, useAuth } from '../state/AuthContext';
 
 interface BaseFileMeta {
   slot_key: string;
-  category: 'relatorio' | 'indicador_sla';
+  category: 'relatorio' | 'wfc_wfep' | 'volume_empresarial' | 'indicador_sla';
   label: string;
   year: number | null;
   month: number | null;
@@ -47,6 +47,27 @@ const RELATORIO_SLOTS = [
     slotKey: 'relatorio_rec',
     label: 'REC',
     subtitle: 'Base única do relatório REC (atualiza o Buscador REC)',
+  },
+] as const;
+
+const WFC_WFEP_SLOTS = [
+  {
+    slotKey: 'wfc_wfep_1',
+    label: 'Arquivo 1 (WFC)',
+    subtitle: 'Primeiro arquivo da base WFC + WFEP',
+  },
+  {
+    slotKey: 'wfc_wfep_2',
+    label: 'Arquivo 2 (WFEP)',
+    subtitle: 'Segundo arquivo da base WFC + WFEP',
+  },
+] as const;
+
+const VOLUME_EMPRESARIAL_SLOTS = [
+  {
+    slotKey: 'volume_empresarial_rede_externa',
+    label: 'Volume Empresarial Rede Externa',
+    subtitle: 'Base única de Volume Empresarial Rede Externa',
   },
 ] as const;
 
@@ -211,6 +232,16 @@ export default function BaseDeDadosPage() {
     [filesMap],
   );
 
+  const wfcWfepCount = useMemo(
+    () => WFC_WFEP_SLOTS.filter((s) => !!filesMap[s.slotKey]).length,
+    [filesMap],
+  );
+
+  const volumeEmpresarialCount = useMemo(
+    () => VOLUME_EMPRESARIAL_SLOTS.filter((s) => !!filesMap[s.slotKey]).length,
+    [filesMap],
+  );
+
   const yearCounts = useMemo(() => {
     const counts: Record<number, number> = { 2025: 0, 2026: 0, 2027: 0 };
     for (const yr of SLA_YEARS) {
@@ -225,6 +256,109 @@ export default function BaseDeDadosPage() {
   }, [filesMap]);
 
   const visibleYears = selectedYear === 'all' ? SLA_YEARS : SLA_YEARS.filter((y) => y === selectedYear);
+
+  function renderBaseSlotCard(slot: { slotKey: string; label: string; subtitle: string }) {
+    const meta = filesMap[slot.slotKey];
+    const isUploading = uploadingSlot === slot.slotKey;
+    const isDeleting = deletingSlot === slot.slotKey;
+
+    return (
+      <div
+        key={slot.slotKey}
+        className={`rounded-2xl border p-4 flex flex-col justify-between gap-4 transition-colors ${
+          meta
+            ? 'bg-emerald-500/[0.04] border-emerald-500/25'
+            : 'bg-white/[0.02] border-white/10'
+        }`}
+      >
+        <div className="space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <FileSpreadsheet className="w-4 h-4 text-[var(--color-primary)]" />
+              <span className="text-base font-bold text-white">{slot.label}</span>
+            </div>
+            <span
+              className={`text-[11px] font-semibold px-2 py-0.5 rounded-full border ${
+                meta
+                  ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                  : 'bg-white/[0.04] text-neutral-400 border-white/10'
+              }`}
+            >
+              {meta ? 'Carregada' : 'Vazia'}
+            </span>
+          </div>
+
+          <p className="text-xs text-neutral-400">{slot.subtitle}</p>
+
+          {meta ? (
+            <div className="mt-2 pt-2 border-t border-white/10 space-y-1 text-xs">
+              <div className="font-medium text-white truncate" title={meta.filename}>
+                {meta.filename}
+              </div>
+              <div className="text-neutral-400 flex flex-wrap gap-x-2 gap-y-0.5">
+                <span>{formatBytes(meta.file_size)}</span>
+                {meta.uploaded_at && <span>• {formatDateTime(meta.uploaded_at)}</span>}
+              </div>
+              {meta.uploaded_by_name && (
+                <div className="text-[11px] text-neutral-500">
+                  Por: {meta.uploaded_by_name}
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="mt-2 pt-2 border-t border-white/10 text-xs text-neutral-500 italic">
+              Nenhum arquivo carregado
+            </div>
+          )}
+        </div>
+
+        <div className="flex items-center gap-2">
+          {canUpload && (
+            <Button
+              variant="primary"
+              className="flex-1 text-xs px-3 py-2"
+              onClick={() => triggerUpload(slot.slotKey)}
+              disabled={isUploading || isDeleting}
+            >
+              {isUploading ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <Upload className="w-4 h-4" />
+              )}
+              {meta ? 'Atualizar' : 'Carregar'}
+            </Button>
+          )}
+
+          <Button
+            variant="ghost"
+            className={`${canUpload ? 'flex-1' : 'w-full'} text-xs px-3 py-2 border border-white/15 bg-white/[0.04] hover:bg-white/[0.1]`}
+            onClick={() => handleDownload(slot.slotKey)}
+            disabled={!meta || isUploading || isDeleting}
+            title={meta ? `Descarregar ${meta.filename}` : 'Nenhum arquivo disponível'}
+          >
+            <Download className="w-4 h-4" />
+            Descarregar
+          </Button>
+
+          {meta && canDelete && (
+            <button
+              type="button"
+              onClick={() => handleDelete(slot.slotKey)}
+              disabled={isUploading || isDeleting}
+              title={`Remover ${meta.filename}`}
+              className="p-2 rounded-xl border border-red-500/25 bg-red-500/10 text-red-300 hover:bg-red-500/20 transition-colors cursor-pointer disabled:opacity-50"
+            >
+              {isDeleting ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <Trash2 className="w-4 h-4" />
+              )}
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6 pb-10">
@@ -298,108 +432,59 @@ export default function BaseDeDadosPage() {
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          {RELATORIO_SLOTS.map((slot) => {
-            const meta = filesMap[slot.slotKey];
-            const isUploading = uploadingSlot === slot.slotKey;
-            const isDeleting = deletingSlot === slot.slotKey;
+          {RELATORIO_SLOTS.map((slot) => renderBaseSlotCard(slot))}
+        </div>
+      </Card>
 
-            return (
-              <div
-                key={slot.slotKey}
-                className={`rounded-2xl border p-4 flex flex-col justify-between gap-4 transition-colors ${
-                  meta
-                    ? 'bg-emerald-500/[0.04] border-emerald-500/25'
-                    : 'bg-white/[0.02] border-white/10'
-                }`}
-              >
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <FileSpreadsheet className="w-4 h-4 text-[var(--color-primary)]" />
-                      <span className="text-base font-bold text-white">{slot.label}</span>
-                    </div>
-                    <span
-                      className={`text-[11px] font-semibold px-2 py-0.5 rounded-full border ${
-                        meta
-                          ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
-                          : 'bg-white/[0.04] text-neutral-400 border-white/10'
-                      }`}
-                    >
-                      {meta ? 'Carregada' : 'Vazia'}
-                    </span>
-                  </div>
+      {/* Seção: WFC + WFEP (2 arquivos) */}
+      <Card className="p-5 sm:p-6 space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-sky-500/15 border border-sky-400/30 flex items-center justify-center text-sky-300">
+              <Database className="w-5 h-5" />
+            </div>
+            <div>
+              <h2 className="text-base sm:text-lg font-bold text-white">
+                WFC + WFEP
+              </h2>
+              <p className="text-xs text-neutral-400">
+                Base composta por 2 arquivos independentes (WFC e WFEP).
+              </p>
+            </div>
+          </div>
+          <span className="text-xs font-semibold px-2.5 py-1 rounded-full bg-white/[0.05] border border-white/10 text-neutral-300">
+            {wfcWfepCount}/{WFC_WFEP_SLOTS.length} carregadas
+          </span>
+        </div>
 
-                  <p className="text-xs text-neutral-400">{slot.subtitle}</p>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          {WFC_WFEP_SLOTS.map((slot) => renderBaseSlotCard(slot))}
+        </div>
+      </Card>
 
-                  {meta ? (
-                    <div className="mt-2 pt-2 border-t border-white/10 space-y-1 text-xs">
-                      <div className="font-medium text-white truncate" title={meta.filename}>
-                        {meta.filename}
-                      </div>
-                      <div className="text-neutral-400 flex flex-wrap gap-x-2 gap-y-0.5">
-                        <span>{formatBytes(meta.file_size)}</span>
-                        {meta.uploaded_at && <span>• {formatDateTime(meta.uploaded_at)}</span>}
-                      </div>
-                      {meta.uploaded_by_name && (
-                        <div className="text-[11px] text-neutral-500">
-                          Por: {meta.uploaded_by_name}
-                        </div>
-                      )}
-                    </div>
-                  ) : (
-                    <div className="mt-2 pt-2 border-t border-white/10 text-xs text-neutral-500 italic">
-                      Nenhum arquivo carregado
-                    </div>
-                  )}
-                </div>
+      {/* Seção: Volume Empresarial Rede Externa */}
+      <Card className="p-5 sm:p-6 space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-emerald-500/15 border border-emerald-400/30 flex items-center justify-center text-emerald-300">
+              <Database className="w-5 h-5" />
+            </div>
+            <div>
+              <h2 className="text-base sm:text-lg font-bold text-white">
+                Volume Empresarial Rede Externa
+              </h2>
+              <p className="text-xs text-neutral-400">
+                Base única para o arquivo de Volume Empresarial Rede Externa.
+              </p>
+            </div>
+          </div>
+          <span className="text-xs font-semibold px-2.5 py-1 rounded-full bg-white/[0.05] border border-white/10 text-neutral-300">
+            {volumeEmpresarialCount}/{VOLUME_EMPRESARIAL_SLOTS.length} carregada
+          </span>
+        </div>
 
-                <div className="flex items-center gap-2">
-                  {canUpload && (
-                    <Button
-                      variant="primary"
-                      className="flex-1 text-xs px-3 py-2"
-                      onClick={() => triggerUpload(slot.slotKey)}
-                      disabled={isUploading || isDeleting}
-                    >
-                      {isUploading ? (
-                        <Loader2 className="w-4 h-4 animate-spin" />
-                      ) : (
-                        <Upload className="w-4 h-4" />
-                      )}
-                      {meta ? 'Atualizar' : 'Carregar'}
-                    </Button>
-                  )}
-
-                  <Button
-                    variant="ghost"
-                    className={`${canUpload ? 'flex-1' : 'w-full'} text-xs px-3 py-2 border border-white/15 bg-white/[0.04] hover:bg-white/[0.1]`}
-                    onClick={() => handleDownload(slot.slotKey)}
-                    disabled={!meta || isUploading || isDeleting}
-                    title={meta ? `Descarregar ${meta.filename}` : 'Nenhum arquivo disponível'}
-                  >
-                    <Download className="w-4 h-4" />
-                    Descarregar
-                  </Button>
-
-                  {meta && canDelete && (
-                    <button
-                      type="button"
-                      onClick={() => handleDelete(slot.slotKey)}
-                      disabled={isUploading || isDeleting}
-                      title={`Remover ${meta.filename}`}
-                      className="p-2 rounded-xl border border-red-500/25 bg-red-500/10 text-red-300 hover:bg-red-500/20 transition-colors cursor-pointer disabled:opacity-50"
-                    >
-                      {isDeleting ? (
-                        <Loader2 className="w-4 h-4 animate-spin" />
-                      ) : (
-                        <Trash2 className="w-4 h-4" />
-                      )}
-                    </button>
-                  )}
-                </div>
-              </div>
-            );
-          })}
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          {VOLUME_EMPRESARIAL_SLOTS.map((slot) => renderBaseSlotCard(slot))}
         </div>
       </Card>
 
