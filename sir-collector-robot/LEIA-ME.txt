@@ -1,0 +1,19 @@
+==================================================================
+  ROBÔ CONTÍNUO COLETOR SIR — Gestão Rede Externa
+  Mantém o portal atualizado automaticamente em segundo plano
+==================================================================
+
+COMO USAR EM QUALQUER COMPUTADOR (com rede Claro ou VPN):
+
+1. Extraia este .zip para uma pasta fixa (ex.: C:\Robo-SIR).
+2. Dê duplo clique em "iniciar_robo.bat".
+3. Na primeira execução, informe seu Usuário e Senha do SIR
+   (ficam salvos apenas no arquivo local ".env" dentro desta pasta).
+4. Pronto! O robô testa automaticamente REDE 1, REDE 2 e Reserva,
+   coleta RAL, REC e QUALIDADE a cada 60 segundos e atualiza o portal.
+
+OPCIONAL (rodar invisível ao ligar o Windows):
+- Após rodar "iniciar_robo.bat" uma vez, execute
+  "instalar_agendamento_windows.bat" para iniciar automaticamente
+  no logon do Windows sem precisar abrir janela ou navegador.
+==================================================================

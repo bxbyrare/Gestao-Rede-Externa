@@ -1,9 +1,19 @@
-const DEFAULT_REDE1 = 'http://10.13.54.150:20020';
-const DEFAULT_REDE2 = 'http://10.13.54.150:20020';
+const SIR_NETWORKS = [
+  { id: 'rede1', label: 'REDE 1', base: 'http://10.13.54.150:20020', entry: '/index.cfm?nofoc=yes' },
+  { id: 'rede2', label: 'REDE 2', base: 'http://10.53.224.155', entry: '/index.cfm?finalizada=sim' },
+  { id: 'rede2_nofoc', label: 'REDE 2 (nofoc)', base: 'http://10.53.224.155', entry: '/index.cfm?nofoc=yes' },
+  { id: 'reserva', label: 'Reserva', base: 'http://172.30.130.133', entry: '/index.cfm?nofoc=yes' },
+];
+
+const REC_PATH = '/generico/NOVAlistaDeTarefasItensRecebidos.cfm';
+const RAL_PATH = '/navegacao/NOVAframesetNivel2ListaDeTarefas.cfm';
+const F_FILTRO = 'frameFiltro';
+const F_LISTA = ['framesetNivel2ListaDeTarefas', 'frameNivel3ItensRecebidos', 'frameNivel2ItensRecebidosPrincipal'];
+
 const DEFAULT_PORTAL_URL = 'https://gestaoredeexterna.com.br';
 const DEFAULT_TOKEN = 'sgo_8f4c19a7e2b64d0391f5c8a2d7e4b609';
 const ALARM_NAME = 'gestao_externa_auto_collect';
-const FETCH_TIMEOUT_MS = 25000;
+const FETCH_TIMEOUT_MS = 30000;
 
 let isCollecting = false;
 
@@ -22,8 +32,19 @@ function shortPath(urlStr) {
     const u = new URL(urlStr);
     return u.pathname + (u.search || '');
   } catch {
-    return urlStr;
+    return String(urlStr || '');
   }
+}
+
+function decodeSirBytes(buffer) {
+  const bytes = new Uint8Array(buffer);
+  try {
+    const utf8 = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    if (!utf8.includes('\uFFFD')) return utf8;
+  } catch {
+    // cai para ISO-8859-1 / Windows-1252
+  }
+  return new TextDecoder('iso-8859-1').decode(bytes);
 }
 
 async function fetchWithTimeout(url, options = {}, timeoutMs = FETCH_TIMEOUT_MS) {
@@ -34,6 +55,44 @@ async function fetchWithTimeout(url, options = {}, timeoutMs = FETCH_TIMEOUT_MS)
   } finally {
     clearTimeout(timer);
   }
+}
+
+async function sirFetch(url, { method = 'GET', fields = null, referer = null, timeoutMs = FETCH_TIMEOUT_MS } = {}, logs = []) {
+  let finalUrl = url;
+  const opts = {
+    method,
+    credentials: 'include',
+    redirect: 'follow',
+    cache: 'no-store',
+  };
+
+  if (fields && Object.keys(fields).length > 0) {
+    const params = new URLSearchParams();
+    for (const [k, v] of Object.entries(fields)) {
+      params.append(k, String(v ?? ''));
+    }
+    if (method.toUpperCase() === 'GET') {
+      const sep = url.includes('?') ? '&' : '?';
+      finalUrl = `${url}${sep}${params.toString()}`;
+    } else {
+      opts.headers = {
+        'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+        ...(referer ? { Referer: referer } : {}),
+      };
+      opts.body = params.toString();
+    }
+  } else if (referer) {
+    opts.headers = { Referer: referer };
+  }
+
+  const res = await fetchWithTimeout(finalUrl, opts, timeoutMs);
+  const buf = await res.arrayBuffer();
+  const html = decodeSirBytes(buf);
+  const resUrl = res.url || finalUrl;
+  const loginFlag = isLoginPage(html);
+  const { formCount, tableCount } = extractFormStats(html);
+  logs.push(`${method} ${shortPath(url)} -> ${res.status} ${shortPath(resUrl)} | f:${formCount} t:${tableCount} login:${loginFlag}`);
+  return { html, url: resUrl, status: res.status, ok: res.ok, loginFlag };
 }
 
 async function getConfig() {
@@ -57,6 +116,14 @@ async function getConfig() {
     await chrome.storage.local.set({ collectorId });
   }
 
+  let sessionPass = '';
+  if (chrome.storage.session) {
+    try {
+      const s = await chrome.storage.session.get(['sirPassSession']);
+      sessionPass = s.sirPassSession || '';
+    } catch { /* ignore */ }
+  }
+
   return {
     portalUrl: (data.portalUrl || DEFAULT_PORTAL_URL).replace(/\/+$/, ''),
     syncToken: data.syncToken || DEFAULT_TOKEN,
@@ -64,7 +131,7 @@ async function getConfig() {
     collectorName: (data.collectorName || '').trim(),
     authMode: data.authMode === 'session' ? 'session' : 'login',
     sirUser: (data.sirUser || '').trim(),
-    sirPass: data.sirPass || '',
+    sirPass: data.sirPass || sessionPass || '',
     rememberLogin: data.rememberLogin !== false,
     sirNetwork: data.sirNetwork || 'auto',
     rede2Url: (data.rede2Url || '').trim().replace(/\/+$/, ''),
@@ -77,7 +144,9 @@ function isLoginPage(html) {
   return (
     low.includes('loginexecutar.cfm') ||
     low.includes('name="senha"') ||
+    low.includes("name='senha'") ||
     low.includes('name="usuario"') ||
+    low.includes("name='usuario'") ||
     (low.includes('type="password"') && low.includes('login'))
   );
 }
@@ -86,6 +155,93 @@ function extractFormStats(html) {
   const formCount = (html.match(/<form\b/gi) || []).length;
   const tableCount = (html.match(/<table\b/gi) || []).length;
   return { formCount, tableCount };
+}
+
+function extractFrames(html) {
+  const list = [];
+  const re = /<(?:i?frame)\b([^>]*)>/gi;
+  let m;
+  while ((m = re.exec(html || '')) !== null) {
+    const attrs = m[1];
+    const srcM = attrs.match(/\bsrc\s*=\s*["']([^"']+)["']/i);
+    if (!srcM) continue;
+    const nameM = attrs.match(/\bname\s*=\s*["']([^"']+)["']/i) || attrs.match(/\bid\s*=\s*["']([^"']+)["']/i);
+    list.push({
+      name: nameM ? nameM[1].trim() : '',
+      src: srcM[1].trim(),
+    });
+  }
+  return list;
+}
+
+function extractForms(html) {
+  const forms = [];
+  const formRe = /<form\b([^>]*)>([\s\S]*?)<\/form>/gi;
+  let fm;
+  while ((fm = formRe.exec(html || '')) !== null) {
+    const attrs = fm[1];
+    const body = fm[2];
+    const actionM = attrs.match(/\baction\s*=\s*["']([^"']*)["']/i);
+    const methodM = attrs.match(/\bmethod\s*=\s*["']([^"']*)["']/i);
+    const fields = {};
+    const buttons = {};
+    const selects = {};
+
+    const inputRe = /<input\b([^>]*)>/gi;
+    let im;
+    while ((im = inputRe.exec(body)) !== null) {
+      const ia = im[1];
+      const nameM = ia.match(/\bname\s*=\s*["']([^"']+)["']/i);
+      if (!nameM) continue;
+      const name = nameM[1];
+      const typeM = ia.match(/\btype\s*=\s*["']([^"']+)["']/i);
+      const type = (typeM ? typeM[1] : 'text').toLowerCase();
+      const valM = ia.match(/\bvalue\s*=\s*["']([^"']*)["']/i);
+      const val = valM ? valM[1] : '';
+
+      if (type === 'submit' || type === 'image') {
+        buttons[name] = val || 'Exibir';
+      } else if (type === 'checkbox' || type === 'radio') {
+        if (/\bchecked\b/i.test(ia)) {
+          fields[name] = val || 'on';
+        }
+      } else if (type !== 'reset' && type !== 'button') {
+        fields[name] = val;
+      }
+    }
+
+    const selectRe = /<select\b([^>]*)>([\s\S]*?)<\/select>/gi;
+    let sm;
+    while ((sm = selectRe.exec(body)) !== null) {
+      const sa = sm[1];
+      const sb = sm[2];
+      const nameM = sa.match(/\bname\s*=\s*["']([^"']+)["']/i);
+      if (!nameM) continue;
+      const name = nameM[1];
+      const opts = [];
+      let selectedVal = '';
+      const optRe = /<option\b([^>]*)>([\s\S]*?)<\/option>/gi;
+      let om;
+      while ((om = optRe.exec(sb)) !== null) {
+        const oa = om[1];
+        const ovM = oa.match(/\bvalue\s*=\s*["']([^"']*)["']/i);
+        const ov = ovM ? ovM[1] : om[2].replace(/<[^>]+>/g, '').trim();
+        opts.push(ov);
+        if (/\bselected\b/i.test(oa)) selectedVal = ov;
+      }
+      selects[name] = opts;
+      fields[name] = selectedVal;
+    }
+
+    forms.push({
+      action: actionM ? actionM[1] : '',
+      method: (methodM ? methodM[1] : 'POST').toUpperCase(),
+      fields,
+      buttons,
+      selects,
+    });
+  }
+  return forms;
 }
 
 function hasSirTaskTable(html) {
@@ -97,7 +253,284 @@ function hasSirTaskTable(html) {
   );
 }
 
-async function postIngestViaOpenPortalTab(basePortal, payload, syncToken, logs) {
+function buildNetworkCandidates(cfg) {
+  const list = [];
+  if (cfg.sirNetwork === 'rede1') {
+    list.push(SIR_NETWORKS[0]);
+  } else if (cfg.sirNetwork === 'rede2') {
+    if (cfg.rede2Url) {
+      list.push({ id: 'rede2_custom', label: 'REDE 2', base: cfg.rede2Url, entry: '/index.cfm?nofoc=yes' });
+    }
+    list.push(SIR_NETWORKS[1], SIR_NETWORKS[2]);
+  } else {
+    list.push(...SIR_NETWORKS);
+    if (cfg.rede2Url && !SIR_NETWORKS.some((n) => n.base === cfg.rede2Url)) {
+      list.push({ id: 'rede2_custom', label: 'REDE 2', base: cfg.rede2Url, entry: '/index.cfm?nofoc=yes' });
+    }
+  }
+  return list;
+}
+
+async function resolveActiveNetwork(candidates, logs) {
+  for (const cand of candidates) {
+    try {
+      const res = await fetchWithTimeout(
+        cand.base + cand.entry,
+        { method: 'GET', credentials: 'include', redirect: 'follow', cache: 'no-store' },
+        9000
+      );
+      if (res.status > 0) {
+        const html = decodeSirBytes(await res.arrayBuffer());
+        logs.push(`Base ativa: ${cand.label} (${cand.base}) [${res.status}]`);
+        return { ok: true, network: cand, entryHtml: html, entryUrl: res.url || (cand.base + cand.entry) };
+      }
+    } catch (err) {
+      const reason = err?.name === 'AbortError' ? 'timeout' : (err?.message || 'falha de rede');
+      logs.push(`${cand.label} (${cand.base}) indisponível: ${reason}`);
+    }
+  }
+  return { ok: false };
+}
+
+async function findLoginFormRecursive(url, html, depth, logs) {
+  const forms = extractForms(html);
+  for (const f of forms) {
+    const keys = Object.keys(f.fields);
+    if (keys.some((k) => /^(usuario|login|user)/i.test(k)) && keys.some((k) => /^(senha|pass)/i.test(k))) {
+      return { form: f, url };
+    }
+  }
+  if (depth < 3) {
+    for (const fr of extractFrames(html)) {
+      try {
+        const nextUrl = new URL(fr.src, url).toString();
+        const sub = await sirFetch(nextUrl, {}, logs);
+        const found = await findLoginFormRecursive(sub.url, sub.html, depth + 1, logs);
+        if (found) return found;
+      } catch { /* ignore */ }
+    }
+  }
+  return null;
+}
+
+async function performSirLogin(active, cfg, logs) {
+  if (!cfg.sirUser || !cfg.sirPass) {
+    return { ok: false, error: 'Informe Usuário e Senha do SIR para login automático.' };
+  }
+  const base = active.network.base;
+  let found = await findLoginFormRecursive(active.entryUrl, active.entryHtml, 0, logs);
+  if (!found) {
+    const rootRes = await sirFetch(`${base}/`, {}, logs);
+    found = await findLoginFormRecursive(rootRes.url, rootRes.html, 0, logs);
+  }
+  if (!found) {
+    // Verifica se já está autenticado no navegador
+    const testRec = await sirFetch(`${base}${REC_PATH}`, {}, logs);
+    if (!testRec.loginFlag && hasSirTaskTable(testRec.html)) {
+      logs.push('Sessão SIR já estava autenticada neste navegador.');
+      return { ok: true };
+    }
+    return { ok: false, error: 'Tela de login do SIR não encontrada.' };
+  }
+
+  const f = found.form;
+  const fields = { ...f.fields };
+  const keys = Object.keys(fields);
+  const uKey = keys.find((k) => /^(usuario|login|user)/i.test(k));
+  const pKey = keys.find((k) => /^(senha|pass)/i.test(k));
+  fields[uKey] = cfg.sirUser;
+  fields[pKey] = cfg.sirPass;
+  const btns = Object.entries(f.buttons);
+  if (btns.length > 0) {
+    fields[btns[0][0]] = btns[0][1];
+  }
+
+  const actionUrl = f.action ? new URL(f.action, found.url).toString() : `${base}/generico/loginExecutar.cfm`;
+  await sirFetch(actionUrl, { method: f.method, fields, referer: found.url }, logs);
+
+  const checkRec = await sirFetch(`${base}${REC_PATH}`, {}, logs);
+  if (checkRec.loginFlag) {
+    return { ok: false, error: 'Usuário ou senha do SIR inválidos ou bloqueados.' };
+  }
+  return { ok: true };
+}
+
+async function findRalListHtmlRecursive(html, url, depth, logs) {
+  if (hasSirTaskTable(html)) {
+    return html;
+  }
+  if (depth >= 4) return null;
+  const frames = extractFrames(html);
+  const ordered = [
+    ...frames.filter((fr) => F_LISTA.includes(fr.name)),
+    ...frames.filter((fr) => !F_LISTA.includes(fr.name) && fr.name !== F_FILTRO),
+  ];
+  for (const fr of ordered) {
+    try {
+      const nextUrl = new URL(fr.src, url).toString();
+      const sub = await sirFetch(nextUrl, { referer: url }, logs);
+      if (sub.loginFlag) throw new Error('sessao');
+      const found = await findRalListHtmlRecursive(sub.html, sub.url, depth + 1, logs);
+      if (found) return found;
+    } catch (e) {
+      if (e?.message === 'sessao') throw e;
+    }
+  }
+  return null;
+}
+
+function cleanFilterFields(form, tipoTarget) {
+  const fields = {};
+  for (const [k, v] of Object.entries(form.fields || {})) {
+    const low = k.toLowerCase();
+    if (
+      low.includes('cf') ||
+      low.includes('centro') ||
+      low.includes('regional') ||
+      low.includes('area') ||
+      low.includes('cliente') ||
+      low.includes('login') ||
+      low.includes('segmento') ||
+      low.includes('abertura') ||
+      low.includes('data') ||
+      low.startsWith('dt')
+    ) {
+      fields[k] = '';
+    } else if (low.includes('receb')) {
+      fields[k] = v || 'on';
+    } else if (low.includes('ocult') || low.includes('meus') || low.includes('enviad')) {
+      // Mantém desmarcado
+    } else {
+      fields[k] = v;
+    }
+  }
+
+  for (const [selName, opts] of Object.entries(form.selects || {})) {
+    if (selName === 'indic_tipo_recup' || selName.toLowerCase().includes('tipo') || opts.some((o) => /^(RAL|REC)$/i.test(o))) {
+      const match = opts.find((o) => o.toUpperCase() === tipoTarget) || tipoTarget;
+      fields[selName] = match;
+    } else if (selName.toLowerCase().includes('cf') || selName.toLowerCase().includes('centro')) {
+      fields[selName] = '';
+    }
+  }
+
+  if (form.buttons && Object.prototype.hasOwnProperty.call(form.buttons, 'confirma')) {
+    fields.confirma = form.buttons.confirma;
+  } else if (form.buttons && Object.keys(form.buttons).length > 0) {
+    const [bk, bv] = Object.entries(form.buttons)[0];
+    fields[bk] = bv;
+  }
+  return fields;
+}
+
+async function fetchSirTasksHtml(baseUrl, logs) {
+  const collectedParts = [];
+  let totalTables = 0;
+
+  // 1) Coleta REC direto via REC_PATH (/generico/NOVAlistaDeTarefasItensRecebidos.cfm)
+  const recRes = await sirFetch(`${baseUrl}${REC_PATH}`, {}, logs);
+  if (recRes.loginFlag) {
+    return { loginRequired: true, html: '' };
+  }
+  if (hasSirTaskTable(recRes.html)) {
+    collectedParts.push(recRes.html);
+    totalTables += extractFormStats(recRes.html).tableCount;
+  }
+
+  // 2) Coleta RAL (+ QUALIDADE) via RAL_PATH (/navegacao/NOVAframesetNivel2ListaDeTarefas.cfm) -> frameFiltro -> indic_tipo_recup=RAL
+  let ralHtml = null;
+  try {
+    const ralFrameRes = await sirFetch(`${baseUrl}${RAL_PATH}`, {}, logs);
+    if (ralFrameRes.loginFlag) {
+      return { loginRequired: true, html: '' };
+    }
+    const filtroFrame = extractFrames(ralFrameRes.html).find((fr) => fr.name === F_FILTRO || fr.src.toLowerCase().includes('filtro'));
+    if (filtroFrame) {
+      const filtroUrl = new URL(filtroFrame.src, ralFrameRes.url).toString();
+      const filtroPage = await sirFetch(filtroUrl, { referer: ralFrameRes.url }, logs);
+      const forms = extractForms(filtroPage.html);
+      const tipoForm = forms.find((f) => Object.prototype.hasOwnProperty.call(f.selects, 'indic_tipo_recup'))
+        || forms.find((f) => Object.values(f.selects).some((opts) => opts.some((o) => /^(RAL|REC)$/i.test(o))));
+
+      if (tipoForm) {
+        const fields = cleanFilterFields(tipoForm, 'RAL');
+        const actionUrl = tipoForm.action ? new URL(tipoForm.action, filtroPage.url).toString() : `${baseUrl}${RAL_PATH}`;
+        const postRes = await sirFetch(actionUrl, { method: tipoForm.method, fields, referer: filtroPage.url }, logs);
+        if (postRes.loginFlag) return { loginRequired: true, html: '' };
+        ralHtml = await findRalListHtmlRecursive(postRes.html, postRes.url, 0, logs);
+        if (!ralHtml) {
+          const retryFrame = await sirFetch(`${baseUrl}${RAL_PATH}`, {}, logs);
+          ralHtml = await findRalListHtmlRecursive(retryFrame.html, retryFrame.url, 0, logs);
+        }
+      }
+    }
+  } catch (e) {
+    if (e?.message === 'sessao') return { loginRequired: true, html: '' };
+    logs.push(`RAL via frameset falhou: ${e?.message || 'erro'}`);
+  }
+
+  // Fallback para RAL direto no frameFiltro / NOVAlistaDeTarefasItensRecebidos se frameset não respondeu
+  if (!ralHtml) {
+    try {
+      const fDirect = await sirFetch(`${baseUrl}/generico/frameFiltro.cfm`, {}, logs);
+      if (!fDirect.loginFlag) {
+        const forms = extractForms(fDirect.html);
+        const tipoForm = forms[0];
+        if (tipoForm) {
+          const fields = cleanFilterFields(tipoForm, 'RAL');
+          const pRes = await sirFetch(`${baseUrl}${REC_PATH}`, { method: 'POST', fields, referer: fDirect.url }, logs);
+          if (hasSirTaskTable(pRes.html)) {
+            ralHtml = pRes.html;
+          }
+        }
+      }
+    } catch { /* ignore */ }
+  }
+
+  if (ralHtml) {
+    collectedParts.push(ralHtml);
+    totalTables += extractFormStats(ralHtml).tableCount;
+  }
+
+  return { loginRequired: false, html: collectedParts.join('\n'), tableCount: totalTables };
+}
+
+function countTasksFromHtml(html) {
+  const rowMatches = (html || '').match(/<tr[\s\S]*?<\/tr>/gi) || [];
+  let ral = 0;
+  let rec = 0;
+  let qual = 0;
+  let assoc = 0;
+  for (const tr of rowMatches) {
+    const txt = tr.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').toUpperCase();
+    const hasTicketId = /\b(?:RAL|REC)-\d{4,10}\/\d{4}\b/.test(txt) || /\b\d{5,8}\/\d{4}\b/.test(txt);
+    if (!hasTicketId) continue;
+    const isQual = txt.includes('QUALIDADE') || txt.includes('QUAL.');
+    const isRec = /\bREC-\d{4,10}\/\d{4}\b/.test(txt) || txt.includes(' REC ') || txt.includes('REC/') || /\bREC\b/.test(txt);
+    const isRal = /\bRAL-\d{4,10}\/\d{4}\b/.test(txt) || txt.includes(' RAL ') || txt.includes('RAL/') || /\bRAL\b/.test(txt);
+    if (txt.includes('ASSOC')) assoc++;
+    if (isQual) qual++;
+    else if (isRec) rec++;
+    else if (isRal) ral++;
+  }
+  return { ral, rec, qual, assoc };
+}
+
+function encodeHtmlForIngest(rawHtml) {
+  const tables = (rawHtml || '').match(/<table[\s\S]*?<\/table>/gi);
+  const cleanHtml = (tables && tables.length ? tables.join('\n') : rawHtml || '')
+    .replace(/<script[\s\S]*?<\/script>/gi, '')
+    .replace(/<style[\s\S]*?<\/style>/gi, '');
+  const bytes = new TextEncoder().encode(cleanHtml);
+  let bin = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(bin);
+}
+
+async function postIngestViaOpenPortalTab(payload, syncToken, logs) {
   try {
     if (!chrome.tabs || !chrome.scripting) return null;
     const tabs = await chrome.tabs.query({
@@ -139,466 +572,26 @@ async function postIngestViaOpenPortalTab(basePortal, payload, syncToken, logs) 
   return null;
 }
 
-function encodeHtmlForIngest(rawHtml) {
-  // Extrai apenas as tabelas e remove scripts/eventos para evitar bloqueio WAF/Cloudflare (403)
-  const tables = rawHtml.match(/<table[\s\S]*?<\/table>/gi);
-  const cleanHtml = (tables && tables.length ? tables.join('\n') : rawHtml)
-    .replace(/<script[\s\S]*?<\/script>/gi, '')
-    .replace(/<style[\s\S]*?<\/style>/gi, '');
-  const bytes = new TextEncoder().encode(cleanHtml);
-  let bin = '';
-  const chunk = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunk) {
-    bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
-  }
-  return btoa(bin);
-}
-function countTasksFromHtml(html) {
-  const rowMatches = html.match(/<tr[\s\S]*?<\/tr>/gi) || [];
-  let ral = 0;
-  let rec = 0;
-  let qual = 0;
-  let assoc = 0;
-  for (const tr of rowMatches) {
-    const txt = tr.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').toUpperCase();
-    // Garante que é uma linha de tarefa real (ex.: RAL-811468/2026 ou REC-812147/2026), ignorando cabeçalhos
-    const hasTicketId = /\b(?:RAL|REC)-\d{4,10}\/\d{4}\b/.test(txt) || /\b\d{5,8}\/\d{4}\b/.test(txt);
-    if (!hasTicketId) continue;
-    const isQual = txt.includes('QUALIDADE') || txt.includes('QUAL.');
-    const isRec = /\bREC-\d{4,10}\/\d{4}\b/.test(txt) || txt.includes(' REC ') || txt.includes('REC/') || /\bREC\b/.test(txt);
-    const isRal = /\bRAL-\d{4,10}\/\d{4}\b/.test(txt) || txt.includes(' RAL ') || txt.includes('RAL/') || /\bRAL\b/.test(txt);
-    if (txt.includes('ASSOC')) assoc++;
-    if (isQual) {
-      qual++;
-    } else if (isRec) {
-      rec++;
-    } else if (isRal) {
-      ral++;
-    }
-  }
-  return { ral, rec, qual, assoc };
-}
-
-function buildNetworkCandidates(cfg) {
-  const list = [];
-  const r1 = { label: 'REDE 1', base: DEFAULT_REDE1 };
-  const r2Base = cfg.rede2Url || DEFAULT_REDE2;
-  const r2 = { label: 'REDE 2', base: r2Base };
-
-  if (cfg.sirNetwork === 'rede1') {
-    list.push(r1);
-  } else if (cfg.sirNetwork === 'rede2') {
-    list.push(r2);
-  } else {
-    list.push(r1);
-    if (r2.base && r2.base !== r1.base) {
-      list.push(r2);
-    }
-  }
-  return list;
-}
-
-async function resolveActiveBase(candidates, logs) {
-  for (const cand of candidates) {
-    const indexUrl = `${cand.base}/index.cfm`;
-    try {
-      const res = await fetchWithTimeout(indexUrl, { credentials: 'include', cache: 'no-store' }, 7000);
-      const html = await res.text();
-      const loginFlag = isLoginPage(html);
-      const { formCount, tableCount } = extractFormStats(html);
-      logs.push(`Base ativa: ${cand.label} (${cand.base}) [${res.status}]`);
-      logs.push(`GET ${shortPath(indexUrl)} -> ${res.status} ${shortPath(res.url || indexUrl)} | q:[] f:${formCount} t:${tableCount} login:${loginFlag}`);
-      return { ok: true, label: cand.label, base: cand.base, indexHtml: html, needsLogin: loginFlag };
-    } catch (err) {
-      const reason = err?.name === 'AbortError' ? 'timeout' : (err?.message || 'falha de rede');
-      logs.push(`${cand.label} (${cand.base}) indisponível: ${reason}`);
-    }
-  }
-  return { ok: false };
-}
-
-async function performSirLogin(baseUrl, indexHtml, cfg, logs) {
-  if (!cfg.sirUser || !cfg.sirPass) {
-    return { ok: false, error: 'Informe Usuário e Senha do SIR para login automático.' };
-  }
-
-  const formActionMatch = indexHtml.match(/<form[^>]+action=["']([^"']+)["']/i);
-  const loginAction = formActionMatch
-    ? new URL(formActionMatch[1], `${baseUrl}/index.cfm`).toString()
-    : `${baseUrl}/generico/loginExecutar.cfm`;
-
-  const params = new URLSearchParams();
-  let userField = 'usuario';
-  let passField = 'senha';
-
-  const inputRe = /<input[^>]+>/gi;
-  let m;
-  while ((m = inputRe.exec(indexHtml)) !== null) {
-    const tag = m[0];
-    const nameM = tag.match(/name=["']([^"']+)["']/i);
-    if (!nameM) continue;
-    const name = nameM[1];
-    const typeM = tag.match(/type=["']([^"']+)["']/i);
-    const type = (typeM ? typeM[1] : 'text').toLowerCase();
-    const valM = tag.match(/value=["']([^"']*)["']/i);
-    const low = name.toLowerCase();
-
-    if (type === 'password' || low.includes('senha') || low.includes('pass')) {
-      passField = name;
-    } else if (type === 'text' && (low.includes('usu') || low.includes('user') || low.includes('login') || low.includes('matr'))) {
-      userField = name;
-    } else if (type === 'hidden' && valM) {
-      params.set(name, valM[1]);
-    }
-  }
-
-  params.set(userField, cfg.sirUser);
-  params.set(passField, cfg.sirPass);
-
-  const postRes = await fetchWithTimeout(loginAction, {
-    method: 'POST',
-    credentials: 'include',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: params.toString(),
-  });
-  const postHtml = await postRes.text();
-  const stillLogin = isLoginPage(postHtml);
-  const { formCount, tableCount } = extractFormStats(postHtml);
-  logs.push(`POST ${shortPath(loginAction)} -> ${postRes.status} ${shortPath(postRes.url || loginAction)} | q:[] f:${formCount} t:${tableCount} login:${stillLogin}`);
-
-  if (stillLogin) {
-    return { ok: false, error: 'Usuário ou senha do SIR inválidos ou bloqueados.' };
-  }
-  return { ok: true };
-}
-
-async function tryReadFromOpenSirTabs(baseUrl, logs) {
-  try {
-    if (!chrome.tabs || !chrome.scripting) return null;
-    const originPattern = `${new URL(baseUrl).origin}/*`;
-    const tabs = await chrome.tabs.query({ url: [originPattern, 'http://10.13.54.150:20020/*'] });
-    for (const tab of tabs) {
-      if (!tab?.id) continue;
-      try {
-        // 1) Tenta usar o próprio frame de filtro da aba aberta para buscar RAL e REC via fetch same-origin
-        const frameResults = await chrome.scripting.executeScript({
-          target: { tabId: tab.id, allFrames: true },
-          func: async () => {
-            const hasTaskTbl = (h) =>
-              Boolean(
-                h &&
-                  /<table\b/i.test(h) &&
-                  (/num\.?\s*recup/i.test(h) ||
-                    /itens recebidos pelo centro funcional/i.test(h) ||
-                    /\b(?:RAL|REC)-\d{4,10}\/\d{4}\b/i.test(h))
-              );
-            const form = document.querySelector('form');
-            const tipoSel = Array.from(document.querySelectorAll('select')).find((s) =>
-              Array.from(s.options).some((o) => /^(RAL|REC)$/i.test((o.value || o.text || '').trim()))
-            );
-            if (form && tipoSel) {
-              const rawAction = form.getAttribute('action') || '';
-              const fallbackListUrl = new URL('/generico/NOVAlistaDeTarefasItensRecebidos.cfm', window.location.origin).toString();
-              const actionUrl = rawAction && /listaDeTarefas/i.test(rawAction)
-                ? new URL(rawAction, window.location.href).toString()
-                : fallbackListUrl;
-              const chunks = [];
-              for (const tipoVal of ['RAL', 'REC']) {
-                const params = new URLSearchParams();
-                for (const el of form.elements) {
-                  if (!el.name) continue;
-                  const low = el.name.toLowerCase();
-                  if (el === tipoSel || low.includes('tipo')) {
-                    const opt = Array.from(tipoSel.options).find((o) => (o.value || o.text || '').toUpperCase().includes(tipoVal));
-                    params.set(el.name, opt ? opt.value : tipoVal);
-                  } else if (
-                    low.includes('cf') ||
-                    low.includes('centro') ||
-                    low.includes('regional') ||
-                    low.includes('area') ||
-                    low.includes('cliente') ||
-                    low.includes('login') ||
-                    low.includes('segmento') ||
-                    low.includes('abertura') ||
-                    low.includes('data') ||
-                    low.startsWith('dt')
-                  ) {
-                    params.set(el.name, '');
-                  } else if (el.type === 'checkbox') {
-                    if (low.includes('receb')) {
-                      params.set(el.name, el.value || 'on');
-                    }
-                  } else if (el.type !== 'reset' && el.type !== 'button') {
-                    params.set(el.name, el.value || '');
-                  }
-                }
-                const candidateUrls = actionUrl === fallbackListUrl ? [actionUrl] : [actionUrl, fallbackListUrl];
-                for (const u of candidateUrls) {
-                  const resp = await fetch(u, {
-                    method: (form.method || 'POST').toUpperCase(),
-                    credentials: 'include',
-                    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-                    body: params.toString(),
-                  });
-                  const html = await resp.text();
-                  if (hasTaskTbl(html)) {
-                    chunks.push(html);
-                    break;
-                  }
-                }
-              }
-              if (chunks.length > 0) {
-                return { kind: 'dual_fetch', html: chunks.join('\n'), tables: chunks.length };
-              }
-            }
-
-            // 2) Fallback: lê a tabela já renderizada neste frame
-            const tables = document.querySelectorAll('table').length;
-            const rows = document.querySelectorAll('tr').length;
-            const txt = (document.body?.innerText || '').toUpperCase();
-            const hasSir = /\b(RAL|REC|QUALIDADE|NUM\.RECUP|CF EXEC)\b/.test(txt) || /\b\d{5,8}\/\d{4}\b/.test(txt);
-            if (tables > 0 && rows > 1 && hasSir) {
-              return { kind: 'dom', tables, rows, html: document.documentElement?.outerHTML || '' };
-            }
-            return null;
-          },
-        });
-
-        const dual = (frameResults || []).find((r) => r?.result?.kind === 'dual_fetch');
-        if (dual?.result?.html) {
-          logs.push(`Coleta RAL+REC via aba aberta (tab ${tab.id}): ${dual.result.tables} listas`);
-          return { html: dual.result.html, tableCount: dual.result.tables };
-        }
-        const doms = (frameResults || []).filter((r) => r?.result?.kind === 'dom');
-        if (doms.length > 0) {
-          const combined = doms.map((d) => d.result.html).join('\n');
-          logs.push(`Fallback DOM aba aberta (tab ${tab.id}): ${doms.length} frame(s)`);
-          return { html: combined, tableCount: doms.reduce((acc, d) => acc + d.result.tables, 0) };
-        }
-      } catch (e) {
-        logs.push(`Leitura da aba ${tab.id} indisponível: ${e?.message || 'erro'}`);
-      }
-    }
-  } catch (e) {
-    logs.push(`Fallback de aba falhou: ${e?.message || 'erro'}`);
-  }
-  return null;
-}
-
-function buildFiltroParams(fHtml, tipoTarget) {
-  const params = new URLSearchParams();
-  // Captura inputs e selects do formulário de filtro
-  const inputRe = /<input\b[^>]*>/gi;
-  let m;
-  while ((m = inputRe.exec(fHtml)) !== null) {
-    const tag = m[0];
-    const nameM = tag.match(/name=["']([^"']+)["']/i);
-    if (!nameM) continue;
-    const name = nameM[1];
-    const lowName = name.toLowerCase();
-    const typeM = tag.match(/type=["']([^"']+)["']/i);
-    const type = (typeM ? typeM[1] : 'text').toLowerCase();
-    const valM = tag.match(/value=["']([^"']*)["']/i);
-
-    if (type === 'checkbox') {
-      if (lowName.includes('receb')) {
-        params.set(name, valM ? valM[1] : 'on');
-      }
-      continue;
-    }
-    if (type === 'reset' || type === 'button') continue;
-    if (
-      lowName.includes('cf') ||
-      lowName.includes('centro') ||
-      lowName.includes('regional') ||
-      lowName.includes('area') ||
-      lowName.includes('cliente') ||
-      lowName.includes('login') ||
-      lowName.includes('segmento') ||
-      lowName.includes('abertura') ||
-      lowName.includes('data') ||
-      lowName.startsWith('dt')
-    ) {
-      params.set(name, '');
-    } else if (valM) {
-      params.set(name, valM[1]);
-    } else {
-      params.set(name, '');
-    }
-  }
-
-  const selectRe = /<select\b[^>]*name=["']([^"']+)["'][^>]*>([\s\S]*?)<\/select>/gi;
-  while ((m = selectRe.exec(fHtml)) !== null) {
-    const name = m[1];
-    const body = m[2];
-    const lowName = name.toLowerCase();
-    if (lowName.includes('tipo') || /\b(RAL|REC)\b/i.test(body)) {
-      const optRe = /<option\b[^>]*value=["']([^"']*)["'][^>]*>([\s\S]*?)<\/option>/gi;
-      let om;
-      let chosen = tipoTarget;
-      while ((om = optRe.exec(body)) !== null) {
-        const ov = om[1];
-        const ot = om[2].replace(/<[^>]+>/g, '').trim().toUpperCase();
-        if (ov.toUpperCase() === tipoTarget || ot.includes(tipoTarget)) {
-          chosen = ov;
-          break;
-        }
-      }
-      params.set(name, chosen);
-    } else if (lowName.includes('cf') || lowName.includes('centro') || lowName.includes('regional') || lowName.includes('area')) {
-      params.set(name, '');
-    }
-  }
-
-  return params;
-}
-
-async function fetchSubFramesIfEmpty(baseHtml, basePageUrl, logs) {
-  const frameRe = /<(?:i?frame)\b[^>]+src=["']([^"']+)["']/gi;
-  let m;
-  const urls = [];
-  while ((m = frameRe.exec(baseHtml)) !== null) {
-    try {
-      urls.push(new URL(m[1], basePageUrl).toString());
-    } catch { /* ignore */ }
-  }
-  for (const fUrl of urls) {
-    try {
-      const fRes = await fetchWithTimeout(fUrl, { credentials: 'include', cache: 'no-store' });
-      const fHtml = await fRes.text();
-      const fStats = extractFormStats(fHtml);
-      logs.push(`FRAME ${shortPath(fUrl)} -> ${fRes.status} | f:${fStats.formCount} t:${fStats.tableCount}`);
-      if (fStats.tableCount > 0 && !isLoginPage(fHtml)) {
-        return { html: fHtml, tableCount: fStats.tableCount };
-      }
-    } catch { /* ignore */ }
-  }
-  return null;
-}
-
-async function fetchSirTasksHtml(baseUrl, logs) {
-  const tasksUrl = `${baseUrl}/generico/NOVAlistaDeTarefasItensRecebidos.cfm`;
-  const framesetUrl = `${baseUrl}/navegacao/framesetNivel1Aplicacao.cfm`;
-  let filtroUrl = `${baseUrl}/generico/frameFiltro.cfm`;
-
-  // 1) Inicializa o frameset principal do SIR (abre após o login no navegador)
-  try {
-    const fsRes = await fetchWithTimeout(framesetUrl, { credentials: 'include', cache: 'no-store' }, 10000);
-    const fsHtml = await fsRes.text();
-    const fsLogin = isLoginPage(fsHtml);
-    logs.push(`GET ${shortPath(framesetUrl)} -> ${fsRes.status} | login:${fsLogin}`);
-    if (fsLogin) {
-      return { loginRequired: true, html: '' };
-    }
-    const frameRe = /<(?:i?frame)\b[^>]+src=["']([^"']+)["']/gi;
-    let fm;
-    while ((fm = frameRe.exec(fsHtml)) !== null) {
-      if (fm[1].toLowerCase().includes('filtro')) {
-        filtroUrl = new URL(fm[1], framesetUrl).toString();
-      }
-    }
-  } catch {
-    // Segue para tentativa direta
-  }
-
-  // 2) Busca o frameFiltro e executa coleta dupla (RAL + QUALIDADE e REC) com todas as CFs
-  const collectedParts = [];
-  let totalTables = 0;
-  try {
-    const fRes = await fetchWithTimeout(filtroUrl, { credentials: 'include', cache: 'no-store' }, 10000);
-    if (fRes.ok) {
-      const fHtml = await fRes.text();
-      if (!isLoginPage(fHtml)) {
-        const formActionMatch = fHtml.match(/<form[^>]+action=["']([^"']+)["']/i);
-        const rawAction = formActionMatch ? formActionMatch[1].trim() : '';
-        const targetAction = rawAction && /listaDeTarefas/i.test(rawAction)
-          ? new URL(rawAction, filtroUrl).toString()
-          : tasksUrl;
-        const postTargets = targetAction === tasksUrl ? [tasksUrl] : [targetAction, tasksUrl];
-
-        for (const tipoTarget of ['RAL', 'REC']) {
-          const params = buildFiltroParams(fHtml, tipoTarget);
-          let collectedThisType = false;
-          for (const postUrl of postTargets) {
-            const postRes = await fetchWithTimeout(postUrl, {
-              method: 'POST',
-              credentials: 'include',
-              headers: {
-                'Content-Type': 'application/x-www-form-urlencoded',
-                Referer: filtroUrl,
-              },
-              body: params.toString(),
-            });
-            if (postRes.ok) {
-              const postHtml = await postRes.text();
-              const postLogin = isLoginPage(postHtml);
-              const postStats = extractFormStats(postHtml);
-              const hasTasks = hasSirTaskTable(postHtml);
-              logs.push(`POST ${shortPath(postUrl)} [${tipoTarget}] -> ${postRes.status} | f:${postStats.formCount} t:${postStats.tableCount} tasks:${hasTasks} login:${postLogin}`);
-              if (!postLogin && hasTasks) {
-                collectedParts.push(postHtml);
-                totalTables += postStats.tableCount;
-                collectedThisType = true;
-                break;
-              }
-            }
-          }
-          if (!collectedThisType) {
-            logs.push(`AVISO: ${tipoTarget} sem tabela de tarefas via POST no filtro.`);
-          }
-        }
-      }
-    }
-  } catch (e) {
-    logs.push(`Filtro ${shortPath(filtroUrl)} falhou: ${e?.message || 'erro'}`);
-  }
-
-  if (collectedParts.length > 0) {
-    return { loginRequired: false, html: collectedParts.join('\n'), tableCount: totalTables };
-  }
-
-  // 3) Fallback direto em NOVAlistaDeTarefasItensRecebidos.cfm
-  const res = await fetchWithTimeout(tasksUrl, { credentials: 'include', cache: 'no-store' });
-  let html = await res.text();
-  let loginFlag = isLoginPage(html);
-  let stats = extractFormStats(html);
-  logs.push(`GET ${shortPath(tasksUrl)} -> ${res.status} ${shortPath(res.url || tasksUrl)} | q:[] f:${stats.formCount} t:${stats.tableCount} login:${loginFlag}`);
-
-  if (!res.ok || loginFlag) {
-    return { loginRequired: true, html: '' };
-  }
-
-  if (stats.tableCount === 0) {
-    const sub = await fetchSubFramesIfEmpty(html, res.url || tasksUrl, logs);
-    if (sub) {
-      html = sub.html;
-      stats.tableCount = sub.tableCount;
-    }
-  }
-  if (stats.tableCount === 0) {
-    const tabRes = await tryReadFromOpenSirTabs(baseUrl, logs);
-    if (tabRes) {
-      html = tabRes.html;
-      stats.tableCount = tabRes.tableCount;
-    }
-  }
-
-  return { loginRequired: false, html, tableCount: stats.tableCount };
-}
-
 async function setBadge(text, color, title) {
-  await chrome.action.setBadgeText({ text });
-  await chrome.action.setBadgeBackgroundColor({ color });
-  if (title) {
-    await chrome.action.setTitle({ title });
-  }
+  try {
+    await chrome.action.setBadgeText({ text });
+    await chrome.action.setBadgeBackgroundColor({ color });
+    if (title) {
+      await chrome.action.setTitle({ title });
+    }
+  } catch { /* ignore */ }
 }
 
 async function runCollection(manual = false, transientCreds = null) {
   const cfg = await getConfig();
   if (transientCreds) {
     if (transientCreds.sirUser) cfg.sirUser = transientCreds.sirUser;
-    if (transientCreds.sirPass) cfg.sirPass = transientCreds.sirPass;
+    if (transientCreds.sirPass) {
+      cfg.sirPass = transientCreds.sirPass;
+      if (chrome.storage.session) {
+        try { await chrome.storage.session.set({ sirPassSession: transientCreds.sirPass }); } catch { /* ignore */ }
+      }
+    }
   }
   if (!cfg.collectorEnabled && !manual) {
     return { ok: false, skipped: true };
@@ -608,8 +601,8 @@ async function runCollection(manual = false, transientCreds = null) {
   }
   if (cfg.collectorEnabled) {
     const existingAlarm = await chrome.alarms.get(ALARM_NAME);
-    if (!existingAlarm) {
-      await chrome.alarms.create(ALARM_NAME, { periodInMinutes: 2 });
+    if (!existingAlarm || existingAlarm.periodInMinutes !== 1) {
+      await chrome.alarms.create(ALARM_NAME, { periodInMinutes: 1 });
     }
   }
 
@@ -628,10 +621,10 @@ async function runCollection(manual = false, transientCreds = null) {
 
   try {
     const candidates = buildNetworkCandidates(cfg);
-    const active = await resolveActiveBase(candidates, logs);
+    const active = await resolveActiveNetwork(candidates, logs);
 
     if (!active.ok) {
-      const msg = 'Não foi possível alcançar o SIR na intranet (REDE 1/REDE 2). Verifique VPN ou rede Claro.';
+      const msg = 'Não foi possível alcançar o SIR na intranet (REDE 1 / REDE 2 / Reserva). Verifique VPN ou rede Claro.';
       await chrome.storage.local.set({
         statusKey: 'error',
         statusLabel: 'SEM REDE SIR',
@@ -645,10 +638,10 @@ async function runCollection(manual = false, transientCreds = null) {
       return { ok: false, error: msg };
     }
 
-    if (active.needsLogin) {
-      if (cfg.authMode === 'login') {
-        logs.push('Sessão SIR ausente; autenticando com credenciais salvas...');
-        const loginRes = await performSirLogin(active.base, active.indexHtml, cfg, logs);
+    if (cfg.authMode === 'login') {
+      if (isLoginPage(active.entryHtml)) {
+        logs.push('Sessão SIR ausente; autenticando com credenciais...');
+        const loginRes = await performSirLogin(active, cfg, logs);
         if (!loginRes.ok) {
           await chrome.storage.local.set({
             statusKey: 'expired',
@@ -657,42 +650,29 @@ async function runCollection(manual = false, transientCreds = null) {
             statusDesc: loginRes.error,
             warningMsg: loginRes.error,
             lastError: loginRes.error,
-            activeNetwork: active.label,
+            activeNetwork: active.network.label,
             diagnosticLog: logs.join('\n'),
           });
           await setBadge('OFF', '#ef4444', `Gestão Rede Externa: ${loginRes.error}`);
           return { ok: false, error: loginRes.error };
         }
-      } else {
-        const msg = `Sessão SIR expirada. Faça login em ${active.base}/index.cfm ou use a aba "Login do SIR".`;
-        await chrome.storage.local.set({
-          statusKey: 'expired',
-          statusLabel: 'SESSÃO EXPIRADA',
-          statusTitle: 'Sessão SIR expirada',
-          statusDesc: 'Entre no SIR pelo navegador ou salve seu usuário na aba Login do SIR.',
-          warningMsg: msg,
-          lastError: msg,
-          activeNetwork: active.label,
-          diagnosticLog: logs.join('\n'),
-        });
-        await setBadge('OFF', '#ef4444', 'Gestão Rede Externa: Sessão SIR expirada');
-        return { ok: false, error: msg };
       }
     }
 
-    let tasksRes = await fetchSirTasksHtml(active.base, logs);
+    let tasksRes = await fetchSirTasksHtml(active.network.base, logs);
 
-    // Se expirou entre o index e a lista, tenta relogar 1 vez no modo login
     if (tasksRes.loginRequired && cfg.authMode === 'login') {
       logs.push('Sessão SIR expirou; reconectando...');
-      const reLogin = await performSirLogin(active.base, active.indexHtml, cfg, logs);
+      const reLogin = await performSirLogin(active, cfg, logs);
       if (reLogin.ok) {
-        tasksRes = await fetchSirTasksHtml(active.base, logs);
+        tasksRes = await fetchSirTasksHtml(active.network.base, logs);
       }
     }
 
     if (tasksRes.loginRequired) {
-      const msg = 'Sessão SIR expirada — faça login novamente.';
+      const msg = cfg.authMode === 'session'
+        ? `Sessão SIR expirada. Faça login em ${active.network.base}/index.cfm ou use a aba "Login do SIR".`
+        : 'Sessão SIR expirada — verifique usuário e senha.';
       await chrome.storage.local.set({
         statusKey: 'expired',
         statusLabel: 'SESSÃO EXPIRADA',
@@ -700,7 +680,7 @@ async function runCollection(manual = false, transientCreds = null) {
         statusDesc: msg,
         warningMsg: msg,
         lastError: msg,
-        activeNetwork: active.label,
+        activeNetwork: active.network.label,
         diagnosticLog: logs.join('\n'),
       });
       await setBadge('OFF', '#ef4444', 'Gestão Rede Externa: Sessão SIR expirada');
@@ -708,8 +688,8 @@ async function runCollection(manual = false, transientCreds = null) {
     }
 
     const counts = countTasksFromHtml(tasksRes.html);
-    if ((tasksRes.tableCount || 0) === 0) {
-      const warn = 'A lista veio sem tabela após consultar o SIR. Tentaremos novamente na próxima coleta.';
+    if ((tasksRes.tableCount || 0) === 0 || !hasSirTaskTable(tasksRes.html)) {
+      const warn = 'A lista veio sem tabela de tarefas após consultar o SIR. Tentaremos novamente em 60s.';
       logs.push(`AVISO: ${warn}`);
       await chrome.storage.local.set({
         statusKey: 'warning',
@@ -717,7 +697,7 @@ async function runCollection(manual = false, transientCreds = null) {
         statusTitle: 'Aguardando retorno da tabela SIR',
         statusDesc: 'O SIR respondeu sem linhas nesta tentativa.',
         warningMsg: warn,
-        activeNetwork: active.label,
+        activeNetwork: active.network.label,
         diagnosticLog: logs.join('\n'),
       });
       await setBadge('0', '#f59e0b', 'Gestão Rede Externa: Lista vazia do SIR');
@@ -734,12 +714,12 @@ async function runCollection(manual = false, transientCreds = null) {
     let resp = null;
     let data = {};
     let lastPortalErr = null;
-    let usedIngestUrl = '';
     const htmlB64 = encodeHtmlForIngest(tasksRes.html);
     const ingestPayload = {
       collector_id: cfg.collectorId,
-      collector_name: cfg.collectorName || undefined,
-      sir_network: active.label,
+      collector_name: cfg.collectorName || cfg.sirUser || undefined,
+      collector_kind: 'extension',
+      sir_network: active.network.label,
       html_b64: htmlB64,
       counts,
       manual,
@@ -756,13 +736,9 @@ async function runCollection(manual = false, transientCreds = null) {
           },
           body: JSON.stringify(ingestPayload),
         });
-        usedIngestUrl = ingestUrl;
         const rawText = await resp.text().catch(() => '');
         try { data = JSON.parse(rawText || '{}'); } catch { data = {}; }
-        logs.push(`POST ${usedIngestUrl} -> ${resp.status} | CFs:[${(data.cfs_collected || []).join(',')}] ativos:${data.active_collectors || 1}`);
-        if (resp.status === 403) {
-          logs.push(`Detalhe 403: ${rawText.slice(0, 140).replace(/\s+/g, ' ')}`);
-        }
+        logs.push(`POST ${ingestUrl} -> ${resp.status} | CFs:[${(data.cfs_collected || []).join(',')}] ativos:${data.active_collectors || 1}`);
         break;
       } catch (e) {
         lastPortalErr = e;
@@ -770,9 +746,8 @@ async function runCollection(manual = false, transientCreds = null) {
       }
     }
 
-    // Se o edge/Cloudflare retornou 403 (ex.: Bot Fight Mode em IP de VPN), envia via aba aberta do portal
     if (!resp || resp.status === 403) {
-      const relay = await postIngestViaOpenPortalTab(cfg.portalUrl, ingestPayload, cfg.syncToken, logs);
+      const relay = await postIngestViaOpenPortalTab(ingestPayload, cfg.syncToken, logs);
       if (relay && relay.ok) {
         resp = { ok: true, status: relay.status };
         data = relay.data || {};
@@ -798,14 +773,14 @@ async function runCollection(manual = false, transientCreds = null) {
       statusKey: 'ok',
       statusLabel: 'SINCRONIZADO',
       statusTitle: 'Coletor ativo e sincronizado',
-      statusDesc: `Atualização automática a cada 2 minutos (${active.label}).`,
+      statusDesc: `Atualização automática a cada 60 segundos (${active.network.label}).`,
       warningMsg: '',
       lastSyncAt: nowStr,
       lastError: '',
       counts: finalCounts,
       cfsCollected: data.cfs_collected || [],
       activeCollectors: data.active_collectors || 1,
-      activeNetwork: active.label,
+      activeNetwork: active.network.label,
       diagnosticLog: logs.join('\n'),
     });
 
@@ -848,7 +823,7 @@ async function syncAlarmState() {
     await setBadge('OFF', '#64748b', 'Gestão Rede Externa: Coletor desligado');
     return false;
   }
-  await chrome.alarms.create(ALARM_NAME, { periodInMinutes: 2 });
+  await chrome.alarms.create(ALARM_NAME, { periodInMinutes: 1 });
   return true;
 }
 
@@ -907,6 +882,9 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg?.action === 'forgetLogin') {
     (async () => {
       await chrome.storage.local.remove(['sirUser', 'sirPass', 'collectorName']);
+      if (chrome.storage.session) {
+        try { await chrome.storage.session.remove(['sirPassSession']); } catch { /* ignore */ }
+      }
       await chrome.storage.local.set({ rememberLogin: false });
       sendResponse({ ok: true });
     })();

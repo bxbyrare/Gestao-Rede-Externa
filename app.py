@@ -20158,10 +20158,16 @@ def api_grafana_sir_ingest():
 
     # Atualiza buffer deste coletor e remove coletores inativos (> 25 min)
     cutoff = now_brt - _grafana_timedelta(minutes=25)
+    c_name = str(body.get('collector_name') or '').strip()[:60]
+    c_kind = str(body.get('collector_kind') or 'extension').strip()[:20]
+    c_net = str(body.get('sir_network') or '').strip()[:30]
     GRAFANA_COLLECTOR_BUFFERS[collector_id] = {
         "ts": now_brt,
         "cfs": set(cfs_local),
         "tickets": parsed_local,
+        "name": c_name,
+        "kind": c_kind,
+        "net": c_net,
     }
     stale_ids = [cid for cid, info in GRAFANA_COLLECTOR_BUFFERS.items() if info["ts"] < cutoff]
     for cid in stale_ids:
@@ -20196,7 +20202,10 @@ def api_grafana_sir_ingest():
             return jsonify({"error": "Sincronização em andamento."}), 409
 
         batch_res = _apply_grafana_ticket_batch(cur, merged_tickets, {"RAL", "REC"}, now_brt)
-        collector_label = f"Coletor SIR ({len(GRAFANA_COLLECTOR_BUFFERS)} ativos)"
+        active_cnt = len(GRAFANA_COLLECTOR_BUFFERS)
+        base_who = c_name or ("Robô SIR" if c_kind == "robot" else "Coletor SIR")
+        net_tag = f" · {c_net}" if c_net else ""
+        collector_label = f"{base_who}{net_tag} ({active_cnt} ativo{'s' if active_cnt != 1 else ''})"[:150]
         cur.execute("""
             INSERT INTO grafana_sync_meta (
                 id, last_sync_at, last_sync_status, last_sync_error,
@@ -20275,6 +20284,30 @@ def api_grafana_sir_extension_zip():
         buf.getvalue(),
         mimetype='application/zip',
         headers={'Content-Disposition': 'attachment; filename="sir-collector-extension.zip"'},
+    )
+
+
+@app.route('/api/grafana/sir-robot.zip', methods=['GET'])
+@login_required
+def api_grafana_sir_robot_zip():
+    """Empacota e entrega o Robô Contínuo SIR (funciona independente do navegador)."""
+    import zipfile
+    robot_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'sir-collector-robot')
+    if not os.path.isdir(robot_dir):
+        return jsonify({"error": "Pasta do robô não encontrada no servidor."}), 404
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, 'w', zipfile.ZIP_DEFLATED) as zf:
+        for fname in os.listdir(robot_dir):
+            if fname.startswith('.env') or fname == '__pycache__':
+                continue
+            fpath = os.path.join(robot_dir, fname)
+            if os.path.isfile(fpath):
+                zf.write(fpath, arcname=os.path.join('sir-collector-robot', fname))
+    buf.seek(0)
+    return Response(
+        buf.getvalue(),
+        mimetype='application/zip',
+        headers={'Content-Disposition': 'attachment; filename="sir-collector-robot.zip"'},
     )
 
 

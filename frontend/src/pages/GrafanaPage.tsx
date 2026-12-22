@@ -1689,10 +1689,20 @@ export default function GrafanaPage() {
             href="/api/grafana/sir-extension.zip"
             download="sir-collector-extension.zip"
             className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/40 text-emerald-200 transition"
-            title="Baixar extensão Chrome/Edge do Coletor SIR para instalar em qualquer notebook"
+            title="Baixar extensão Chrome/Edge do Coletor SIR (v3.0 multi-rede) para instalar em qualquer notebook"
           >
             <Download className="w-3.5 h-3.5" />
-            Coletor SIR (.zip)
+            Extensão Coletor (.zip)
+          </a>
+
+          <a
+            href="/api/grafana/sir-robot.zip"
+            download="sir-collector-robot.zip"
+            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/40 text-sky-200 transition"
+            title="Baixar Robô Contínuo SIR para rodar em segundo plano em qualquer computador mesmo com o navegador fechado"
+          >
+            <Download className="w-3.5 h-3.5" />
+            Robô Contínuo (.zip)
           </a>
 
           <button
