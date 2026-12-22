@@ -469,6 +469,17 @@ async function fetchSirTasksHtml(baseUrl, logs) {
     logs.push(`RAL via frameset falhou: ${e?.message || 'erro'}`);
   }
 
+  // Fallback direto na lista RAL se frameset não respondeu
+  if (!ralHtml) {
+    try {
+      const ralDirectUrl = `${baseUrl}/generico/listaDeTarefasItensRecebidosRAL.cfm?responsavel=&respCF=&dataIni=&dataFim=&prioridade=&durIni=0&durFim=0&tecnico=&n_assumidos=N&cliente=`;
+      const dRes = await sirFetch(ralDirectUrl, {}, logs);
+      if (!dRes.loginFlag && hasSirTaskTable(dRes.html)) {
+        ralHtml = dRes.html;
+      }
+    } catch { /* ignore */ }
+  }
+
   // Fallback para RAL direto no frameFiltro / NOVAlistaDeTarefasItensRecebidos se frameset não respondeu
   if (!ralHtml) {
     try {

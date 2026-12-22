@@ -20156,77 +20156,83 @@ def api_grafana_sir_ingest():
     if not provided_token or not _hmac.compare_digest(provided_token, expected_token):
         return jsonify({"error": "Token de sincronização inválido ou ausente."}), 401
 
-    body = request.get_json(silent=True) or {}
-    collector_id = str(body.get('collector_id') or 'default')[:80]
-    html = ''
-    html_b64 = body.get('html_b64') or ''
-    if isinstance(html_b64, str) and html_b64.strip():
-        import base64 as _b64
-        try:
-            html = _b64.b64decode(html_b64.strip()).decode('utf-8', errors='replace')
-        except Exception:
-            return jsonify({"error": "Payload html_b64 inválido."}), 400
-    else:
-        html = body.get('html') or ''
-    if not isinstance(html, str) or not html.strip():
-        return jsonify({"error": "HTML do SIR vazio."}), 400
-
-    now_brt = _grafana_now_brt()
-    raw_rows = _sgo_extract_html_table_rows(html.encode('utf-8', errors='ignore'))
-    if not raw_rows:
-        return jsonify({"error": "Nenhuma tabela encontrada no HTML do SIR."}), 400
-
-    ral_rows, rec_rows = _sir_table_rows_to_dicts(raw_rows)
-
-    # Separa linhas RAL (inclui QUALIDADE) e REC
-    parsed_local = {}
-    if ral_rows:
-        _parse_grafana_rows_to_tickets(ral_rows, "RAL", parsed_local)
-    if rec_rows:
-        _parse_grafana_rows_to_tickets(rec_rows, "REC", parsed_local)
-
-    cfs_local = sorted({v.get("cf") for v in parsed_local.values() if v.get("cf")})
-
-    # Atualiza buffer deste coletor e remove coletores inativos (> 25 min)
-    cutoff = now_brt - _grafana_timedelta(minutes=25)
-    c_name = str(body.get('collector_name') or '').strip()[:60]
-    c_kind = str(body.get('collector_kind') or 'extension').strip()[:20]
-    c_net = str(body.get('sir_network') or '').strip()[:30]
-    GRAFANA_COLLECTOR_BUFFERS[collector_id] = {
-        "ts": now_brt,
-        "cfs": set(cfs_local),
-        "tickets": parsed_local,
-        "name": c_name,
-        "kind": c_kind,
-        "net": c_net,
-    }
-    stale_ids = [cid for cid, info in GRAFANA_COLLECTOR_BUFFERS.items() if info["ts"] < cutoff]
-    for cid in stale_ids:
-        GRAFANA_COLLECTOR_BUFFERS.pop(cid, None)
-
-    # Mescla todos os coletores ativos por CF (coletor mais recente prevalece na sua CF)
-    merged_tickets = {}
-    ordered_collectors = sorted(GRAFANA_COLLECTOR_BUFFERS.values(), key=lambda x: x["ts"])
-    for c_info in ordered_collectors:
-        for tkey, tval in c_info["tickets"].items():
-            merged_tickets[tkey] = tval
-
-    if not merged_tickets:
-        return jsonify({
-            "success": True,
-            "db_saved": True,
-            "saved_at": saved_at_str,
-            "cfs_collected": cfs_local,
-            "active_collectors": len(GRAFANA_COLLECTOR_BUFFERS),
-            "raw_rows_count": len(raw_rows),
-            "counts": {"ral": 0, "rec": 0, "qual": 0, "assoc": 0},
-            "warning": "Tabela recebida sem linhas válidas de RAL/REC.",
-        }), 200
-
+    stage = "parse_json"
     conn = None
     cur = None
     locked = False
     try:
+        body = request.get_json(silent=True) or {}
+        collector_id = str(body.get('collector_id') or 'default')[:80]
+        html = ''
+        html_b64 = body.get('html_b64') or ''
+        stage = "decode_html"
+        if isinstance(html_b64, str) and html_b64.strip():
+            import base64 as _b64
+            try:
+                html = _b64.b64decode(html_b64.strip()).decode('utf-8', errors='replace')
+            except Exception:
+                return jsonify({"error": "Payload html_b64 inválido."}), 400
+        else:
+            html = body.get('html') or ''
+        if not isinstance(html, str) or not html.strip():
+            return jsonify({"error": "HTML do SIR vazio."}), 400
+
+        now_brt = _grafana_now_brt()
+        saved_at_str = now_brt.strftime("%d/%m/%Y %H:%M:%S")
+        stage = "extract_rows"
+        raw_rows = _sgo_extract_html_table_rows(html.encode('utf-8', errors='ignore'))
+        if not raw_rows:
+            return jsonify({"error": "Nenhuma tabela encontrada no HTML do SIR."}), 400
+
+        stage = "parse_tickets"
+        ral_rows, rec_rows = _sir_table_rows_to_dicts(raw_rows)
+
+        # Separa linhas RAL (inclui QUALIDADE) e REC
+        parsed_local = {}
+        if ral_rows:
+            _parse_grafana_rows_to_tickets(ral_rows, "RAL", parsed_local)
+        if rec_rows:
+            _parse_grafana_rows_to_tickets(rec_rows, "REC", parsed_local)
+
+        cfs_local = sorted({v.get("cf") for v in parsed_local.values() if v.get("cf")})
+
+        # Atualiza buffer deste coletor e remove coletores inativos (> 25 min)
+        cutoff = now_brt - _grafana_timedelta(minutes=25)
+        c_name = str(body.get('collector_name') or '').strip()[:60]
+        c_kind = str(body.get('collector_kind') or 'extension').strip()[:20]
+        c_net = str(body.get('sir_network') or '').strip()[:30]
+        GRAFANA_COLLECTOR_BUFFERS[collector_id] = {
+            "ts": now_brt,
+            "cfs": set(cfs_local),
+            "tickets": parsed_local,
+            "name": c_name,
+            "kind": c_kind,
+            "net": c_net,
+        }
+        stale_ids = [cid for cid, info in GRAFANA_COLLECTOR_BUFFERS.items() if info["ts"] < cutoff]
+        for cid in stale_ids:
+            GRAFANA_COLLECTOR_BUFFERS.pop(cid, None)
+
+        # Mescla todos os coletores ativos por CF (coletor mais recente prevalece na sua CF)
+        merged_tickets = {}
+        ordered_collectors = sorted(GRAFANA_COLLECTOR_BUFFERS.values(), key=lambda x: x["ts"])
+        for c_info in ordered_collectors:
+            for tkey, tval in c_info["tickets"].items():
+                merged_tickets[tkey] = tval
+
+        if not merged_tickets:
+            return jsonify({
+                "success": True,
+                "db_saved": False,
+                "saved_at": saved_at_str,
+                "cfs_collected": cfs_local,
+                "active_collectors": len(GRAFANA_COLLECTOR_BUFFERS),
+                "raw_rows_count": len(raw_rows),
+                "counts": {"ral": 0, "rec": 0, "qual": 0, "assoc": 0},
+                "warning": "Tabela recebida sem linhas válidas de RAL/REC.",
+            }), 200
+
+        stage = "db_connect"
         conn = get_db()
         cur = conn.cursor()
         _ensure_grafana_sync_meta_cols(cur)
@@ -20236,11 +20242,12 @@ def api_grafana_sir_ingest():
         if not locked:
             return jsonify({"error": "Sincronização em andamento."}), 409
 
+        stage = "db_apply"
         batch_res = _apply_grafana_ticket_batch(cur, merged_tickets, {"RAL", "REC"}, now_brt)
         active_cnt = len(GRAFANA_COLLECTOR_BUFFERS)
         net_tag = f" · {c_net}" if c_net else ""
-        saved_at_str = now_brt.strftime("%d/%m/%Y %H:%M:%S")
         collector_label = f"Atualizado pelo coletor · {saved_at_str}{net_tag}"[:150]
+        stage = "db_meta"
         cur.execute("""
             INSERT INTO grafana_sync_meta (
                 id, last_sync_at, last_sync_status, last_sync_error,
@@ -20285,8 +20292,10 @@ def api_grafana_sir_ingest():
         if conn:
             try: conn.rollback()
             except Exception: pass
-        print("[SIR INGEST ERROR]", e)
-        return jsonify({"error": f"Falha na ingestão SIR: {type(e).__name__}"}), 500
+        import traceback as _tb
+        _tb.print_exc()
+        print(f"[SIR INGEST ERROR stage={stage}]", e)
+        return jsonify({"error": f"Falha na ingestão SIR ({stage}): {type(e).__name__}: {str(e)[:120]}"}), 500
     finally:
         if locked and cur and conn:
             try:
