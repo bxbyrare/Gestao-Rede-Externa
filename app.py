@@ -20140,9 +20140,9 @@ def _sir_fallback_row_dict(cells):
                 if m_short:
                     num_recup = m_short.group(1)
         if not cf_exec:
-            m_cf = re.search(r"\b(R[CT]/[A-Z0-9]+/[A-Z0-9]{2,5}(?:/[A-Z0-9]+)*)\b", up)
+            m_cf = re.search(r"\b(R[CT]\s*/\s*[A-Z0-9]+\s*/\s*[A-Z0-9]{2,5}(?:\s*/\s*[A-Z0-9]+)*)", up)
             if m_cf:
-                cf_exec = m_cf.group(1)
+                cf_exec = re.sub(r"\s*/\s*", "/", m_cf.group(1)).strip()
         if not abertura:
             m_dt = re.search(r"\b(\d{2}/\d{2}/\d{4}\s+\d{2}:\d{2}(?::\d{2})?)\b", c)
             if m_dt:
@@ -20358,6 +20358,7 @@ def api_grafana_sir_ingest():
                 merged_tickets[tkey] = tval
 
         if not merged_tickets:
+            sample_rows = [r[:6] for r in raw_rows if isinstance(r, (list, tuple)) and len(r) >= 4][:3]
             return jsonify({
                 "success": True,
                 "db_saved": False,
@@ -20367,6 +20368,7 @@ def api_grafana_sir_ingest():
                 "raw_rows_count": len(raw_rows),
                 "ral_rows_count": len(ral_rows),
                 "rec_rows_count": len(rec_rows),
+                "sample_rows": sample_rows,
                 "counts": {"ral": 0, "rec": 0, "qual": 0, "assoc": 0},
                 "warning": f"Tabela recebida sem linhas válidas de RAL/REC (raw:{len(raw_rows)} ral:{len(ral_rows)} rec:{len(rec_rows)}).",
             }), 200
