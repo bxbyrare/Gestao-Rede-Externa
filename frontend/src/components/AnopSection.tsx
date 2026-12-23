@@ -1150,13 +1150,13 @@ function AnopReincidenciasTab() {
           <table className="w-full text-xs text-left border-collapse">
             <thead>
               <tr className="bg-white/[0.04] text-slate-300 border-b border-white/10">
-                <th className="py-2.5 px-3 font-bold text-center">#</th>
-                <th className="py-2.5 px-3 font-bold">Trecho</th>
-                <th className="py-2.5 px-3 font-bold text-center">Repetições</th>
-                <th className="py-2.5 px-3 font-bold min-w-[340px] w-[380px]">Causas Identificadas</th>
-                <th className="py-2.5 px-3 font-bold">SubCluster</th>
-                <th className="py-2.5 px-3 font-bold">Logradouro</th>
-                <th className="py-2.5 px-3 font-bold text-center">1ª → Última</th>
+                <th className="py-2.5 px-3 font-bold text-center w-[48px]">#</th>
+                <th className="py-2.5 px-3 font-bold w-[170px]">Trecho</th>
+                <th className="py-2.5 px-3 font-bold text-center w-[105px]">Repetições</th>
+                <th className="py-2.5 px-3 font-bold w-[260px]">Causas Identificadas</th>
+                <th className="py-2.5 px-3 font-bold w-[140px]">SubCluster</th>
+                <th className="py-2.5 px-3 font-bold w-[220px]">Logradouro</th>
+                <th className="py-2.5 px-3 font-bold text-center w-[175px]">1ª → Última</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-white/5">
@@ -1175,47 +1175,80 @@ function AnopReincidenciasTab() {
               ) : (
                 items.map((it, idx) => {
                   const isExpanded = expandedTrecho === it.trecho;
+                  const topCausa = it.causas[0];
+                  const extraCausas = Math.max(0, it.causas.length - 1);
                   return (
-                    <tr
-                      key={it.trecho}
-                      onClick={() => setExpandedTrecho(isExpanded ? null : it.trecho)}
-                      className="hover:bg-white/[0.03] cursor-pointer transition-colors"
-                    >
-                      <td className="py-2.5 px-3 text-center font-mono text-slate-400">{idx + 1}</td>
-                      <td className="py-2.5 px-3 font-mono font-bold text-white whitespace-nowrap">
-                        <div>{it.trecho}</div>
-                        {isExpanded && it.chamados.length > 0 && (
-                          <div className="text-[10px] font-normal text-sky-300 mt-1 max-w-xs whitespace-normal">
-                            RECs: {it.chamados.join(', ')}
-                          </div>
-                        )}
-                      </td>
-                      <td className="py-2.5 px-3 text-center">
-                        <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-extrabold font-mono bg-red-500/20 text-red-300 border border-red-500/40">
-                          {it.reincidencias}x
-                        </span>
-                      </td>
-                      <td className="py-2.5 px-3 min-w-[340px] max-w-[440px]">
-                        <div className="flex flex-wrap gap-1.5 items-center">
-                          {it.causas.map((c) => (
-                            <span
-                              key={c.causa}
-                              className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-amber-500/15 text-amber-200 border border-amber-500/30 text-[11px] leading-tight whitespace-nowrap"
-                            >
-                              <span>{c.causa}</span>
-                              <strong className="text-amber-100">({c.qtd})</strong>
-                            </span>
-                          ))}
-                        </div>
-                      </td>
-                      <td className="py-2.5 px-3 text-slate-300 whitespace-nowrap">{it.subclusters}</td>
-                      <td className="py-2.5 px-3 text-slate-400 max-w-xs truncate" title={it.logradouro}>
-                        {it.logradouro}
-                      </td>
-                      <td className="py-2.5 px-3 text-center font-mono text-slate-300 whitespace-nowrap">
-                        {it.primeira_data} → {it.ultima_data}
-                      </td>
-                    </tr>
+                    <>
+                      <tr
+                        key={it.trecho}
+                        onClick={() => setExpandedTrecho(isExpanded ? null : it.trecho)}
+                        className="hover:bg-white/[0.03] cursor-pointer transition-colors align-middle h-11"
+                        title="Clique para ver todas as causas e RECs"
+                      >
+                        <td className="py-2 px-3 text-center font-mono text-slate-400 whitespace-nowrap">{idx + 1}</td>
+                        <td className="py-2 px-3 font-mono font-bold text-white whitespace-nowrap max-w-[170px] truncate">
+                          {it.trecho}
+                        </td>
+                        <td className="py-2 px-3 text-center whitespace-nowrap">
+                          <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-extrabold font-mono bg-red-500/20 text-red-300 border border-red-500/40">
+                            {it.reincidencias}x
+                          </span>
+                        </td>
+                        <td className="py-2 px-3 max-w-[260px] whitespace-nowrap">
+                          {topCausa ? (
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-200 border border-amber-500/30 text-[11px] truncate max-w-[195px]"
+                                title={it.causas.map((c) => `${c.causa} (${c.qtd})`).join(', ')}
+                              >
+                                <span className="truncate">{topCausa.causa}</span>
+                                <strong className="text-amber-100 shrink-0">({topCausa.qtd})</strong>
+                              </span>
+                              {extraCausas > 0 && (
+                                <span className="text-[10px] font-bold text-slate-300 bg-white/[0.06] border border-white/10 px-1.5 py-0.5 rounded shrink-0">
+                                  +{extraCausas}
+                                </span>
+                              )}
+                            </div>
+                          ) : (
+                            <span className="text-slate-500">-</span>
+                          )}
+                        </td>
+                        <td className="py-2 px-3 text-slate-300 whitespace-nowrap max-w-[140px] truncate" title={it.subclusters}>
+                          {it.subclusters}
+                        </td>
+                        <td className="py-2 px-3 text-slate-400 whitespace-nowrap max-w-[220px] truncate" title={it.logradouro}>
+                          {it.logradouro}
+                        </td>
+                        <td className="py-2 px-3 text-center font-mono text-slate-300 whitespace-nowrap">
+                          {it.primeira_data} → {it.ultima_data}
+                        </td>
+                      </tr>
+                      {isExpanded && (
+                        <tr key={`${it.trecho}-details`} className="bg-white/[0.02]">
+                          <td colSpan={7} className="px-4 py-3 space-y-2">
+                            <div className="flex flex-wrap gap-1.5 items-center">
+                              <span className="text-[11px] font-bold text-slate-400 mr-1">Todas as causas:</span>
+                              {it.causas.map((c) => (
+                                <span
+                                  key={c.causa}
+                                  className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-amber-500/15 text-amber-200 border border-amber-500/30 text-[11px]"
+                                >
+                                  <span>{c.causa}</span>
+                                  <strong className="text-amber-100">({c.qtd})</strong>
+                                </span>
+                              ))}
+                            </div>
+                            {it.chamados.length > 0 && (
+                              <div className="text-[11px] text-sky-300">
+                                <strong className="text-slate-400 mr-1">RECs:</strong>
+                                {it.chamados.join(', ')}
+                              </div>
+                            )}
+                          </td>
+                        </tr>
+                      )}
+                    </>
                   );
                 })
               )}
