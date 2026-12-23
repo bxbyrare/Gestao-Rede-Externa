@@ -405,7 +405,7 @@ export default function RelatorioPage() {
   const canUpload = hasPermission(user, 'relatorio.create') || hasPermission(user, 'relatorio.edit');
   const canEdit = hasPermission(user, 'relatorio.edit') || hasPermission(user, 'relatorio.create');
 
-  const [reportTab, setReportTab] = useState<'wfc' | 'dimensionamento' | 'anop'>('wfc');
+  const [reportTab, setReportTab] = useState<'wfc' | 'dimensionamento' | 'anop' | 'bfm'>('wfc');
   const [wfcView, setWfcView] = useState<'graficos' | 'base'>('graficos');
   const [loading, setLoading] = useState(true);
   const [savingRowId, setSavingRowId] = useState<number | null>(null);
@@ -922,6 +922,18 @@ export default function RelatorioPage() {
             <MessageSquareText className="w-4 h-4" />
             ANOP
           </button>
+          <button
+            type="button"
+            onClick={() => setReportTab('bfm')}
+            className={`px-5 py-2 rounded-xl text-sm font-bold transition-all flex items-center gap-2 cursor-pointer ${
+              reportTab === 'bfm'
+                ? 'bg-red-500/15 text-red-400 border border-red-500/30'
+                : 'text-slate-400 hover:text-slate-200 hover:bg-white/[0.04]'
+            }`}
+          >
+            <TrendingUp className="w-4 h-4" />
+            WFC (BFM)
+          </button>
         </div>
 
         {reportTab === 'wfc' && uploadMeta && (
@@ -958,6 +970,8 @@ export default function RelatorioPage() {
         <DimensionamentoTab canEdit={canUpload} />
       ) : reportTab === 'anop' ? (
         <AnopSection />
+      ) : reportTab === 'bfm' ? (
+        <BfmReportTab />
       ) : (
         <>
           {errorMsg && (
@@ -2284,6 +2298,341 @@ function DimensionamentoTab({ canEdit }: { canEdit: boolean }) {
           </table>
         </div>
       </Card>
+    </div>
+  );
+}
+
+interface BfmMonthMeta {
+  slot_key: string;
+  label: string;
+  year: number;
+  month: number;
+  filename: string;
+  uploaded_at: string;
+}
+
+interface BfmReportResponse {
+  ok: boolean;
+  available_months: BfmMonthMeta[];
+  selected_months: string[];
+  data_gerado: string;
+  total_qtd: number;
+  top_area: { area: string; qtd: number } | null;
+  top_gestor: { gestor: string; qtd: number; area: string } | null;
+  top_tecnico: { tecnico: string; gestor: string; qtd: number; area: string } | null;
+  area_summary: { area: string; qtd: number }[];
+  gestor_ranking: { gestor: string; qtd: number; area: string }[];
+  tecnico_ranking: { tecnico: string; gestor: string; qtd: number; area: string }[];
+}
+
+function BfmReportTab() {
+  const [selectedMonths, setSelectedMonths] = useState<string[]>([]);
+  const [viewMode, setViewMode] = useState<'gestor' | 'tecnico'>('gestor');
+  const [areaFilter, setAreaFilter] = useState('');
+  const [search, setSearch] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [data, setData] = useState<BfmReportResponse | null>(null);
+  const [errorMsg, setErrorMsg] = useState('');
+
+  const loadBfm = async (monthsArr: string[], areaVal: string, searchVal: string) => {
+    setLoading(true);
+    setErrorMsg('');
+    try {
+      const res = await api.get<BfmReportResponse>('/api/relatorio/bfm', {
+        months: monthsArr.length > 0 ? monthsArr.join(',') : undefined,
+        area: areaVal || undefined,
+        search: searchVal.trim() || undefined,
+      });
+      setData(res);
+    } catch (err) {
+      setErrorMsg(err instanceof ApiError ? err.message : 'Erro ao carregar relatório BFM.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    const t = setTimeout(() => {
+      loadBfm(selectedMonths, areaFilter, search);
+    }, 150);
+    return () => clearTimeout(t);
+  }, [selectedMonths, areaFilter, search]);
+
+  const toggleMonth = (slotKey: string) => {
+    setSelectedMonths((prev) =>
+      prev.includes(slotKey) ? prev.filter((x) => x !== slotKey) : [...prev, slotKey],
+    );
+  };
+
+  const handleExportCsv = () => {
+    const params = new URLSearchParams();
+    if (selectedMonths.length > 0) params.set('months', selectedMonths.join(','));
+    if (areaFilter) params.set('area', areaFilter);
+    if (search.trim()) params.set('search', search.trim());
+    params.set('view', viewMode);
+    window.location.href = `/api/relatorio/bfm/export?${params.toString()}`;
+  };
+
+  return (
+    <div className="space-y-5">
+      {/* Filtros: Mês, Visão (Gestor / Técnico), Área, Busca */}
+      <Card className="p-4 bg-[#0F1422] border-white/10 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 className="text-sm font-bold text-white">Relatório do BFM (Base de Dados → BFM)</h3>
+            <p className="text-xs text-slate-400">
+              Ranking de quem mais sobe informações no BFM por Área, Gestor, Técnico e Mês.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center p-1 rounded-xl bg-[#090D16] border border-white/10">
+              <button
+                type="button"
+                onClick={() => setViewMode('gestor')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
+                  viewMode === 'gestor'
+                    ? 'bg-red-500/20 text-red-300 border border-red-500/40'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                Por Gestor
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('tecnico')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
+                  viewMode === 'tecnico'
+                    ? 'bg-red-500/20 text-red-300 border border-red-500/40'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                Por Técnico
+              </button>
+            </div>
+            <Button
+              variant="outline"
+              onClick={handleExportCsv}
+              className="text-xs border-white/10 hover:border-emerald-500/40"
+            >
+              <Download className="w-3.5 h-3.5 mr-1.5 text-emerald-400" />
+              Exportar CSV
+            </Button>
+          </div>
+        </div>
+
+        {/* Seleção de Meses carregados na aba Base de Dados -> BFM */}
+        <div className="space-y-1.5">
+          <div className="text-[11px] font-semibold text-slate-400">
+            Meses carregados no BFM (selecione 1 ou mais, ou deixe em Todos):
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            <button
+              type="button"
+              onClick={() => setSelectedMonths([])}
+              className={`px-3 py-1 rounded-lg text-xs font-bold border transition cursor-pointer ${
+                selectedMonths.length === 0
+                  ? 'bg-red-500/20 text-red-300 border-red-500/40'
+                  : 'bg-white/[0.03] text-slate-400 border-white/10 hover:text-white'
+              }`}
+            >
+              Todos ({data?.available_months.length ?? 0})
+            </button>
+            {(data?.available_months || []).map((m) => {
+              const active = selectedMonths.includes(m.slot_key);
+              return (
+                <button
+                  key={m.slot_key}
+                  type="button"
+                  onClick={() => toggleMonth(m.slot_key)}
+                  title={`${m.filename} (${m.uploaded_at})`}
+                  className={`px-3 py-1 rounded-lg text-xs font-bold border transition cursor-pointer ${
+                    active
+                      ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                      : 'bg-white/[0.03] text-slate-300 border-white/10 hover:border-white/25'
+                  }`}
+                >
+                  {m.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label className="text-[11px] font-semibold text-slate-400 block mb-1">Filtrar por Área</label>
+            <Select
+              value={areaFilter}
+              onChange={(e) => setAreaFilter(e.target.value)}
+              className="bg-[#090D16] border-white/10 text-slate-100 text-xs"
+            >
+              <option value="">Todas as Áreas</option>
+              <option value="Capital">Capital</option>
+              <option value="Interior">Interior</option>
+              <option value="FTTH">FTTH</option>
+              <option value="Madrugada">Madrugada</option>
+            </Select>
+          </div>
+          <div>
+            <label className="text-[11px] font-semibold text-slate-400 block mb-1">
+              Buscar Gestor, Técnico ou Área
+            </label>
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <Input
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Digite o nome do gestor ou técnico..."
+                className="pl-8 bg-[#090D16] border-white/10 text-slate-100 text-xs"
+              />
+            </div>
+          </div>
+        </div>
+      </Card>
+
+      {errorMsg && (
+        <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-300">
+          {errorMsg}
+        </div>
+      )}
+
+      {/* KPIs de destaque */}
+      {data && (
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          <Card className="p-4 bg-[#0F1422] border-white/10 border-l-4 border-l-red-500">
+            <div className="text-[10px] uppercase tracking-wider text-slate-400 font-bold">
+              Área que Mais Sobe
+            </div>
+            <div className="text-lg font-extrabold text-white mt-1 truncate">
+              {data.top_area ? `${data.top_area.area} (${data.top_area.qtd})` : '-'}
+            </div>
+          </Card>
+          <Card className="p-4 bg-[#0F1422] border-white/10 border-l-4 border-l-amber-500">
+            <div className="text-[10px] uppercase tracking-wider text-slate-400 font-bold">
+              1º Lugar — Gestor
+            </div>
+            <div className="text-sm font-extrabold text-amber-300 mt-1 truncate" title={data.top_gestor?.gestor || ''}>
+              {data.top_gestor ? `${data.top_gestor.gestor} (${data.top_gestor.qtd})` : '-'}
+            </div>
+          </Card>
+          <Card className="p-4 bg-[#0F1422] border-white/10 border-l-4 border-l-sky-500">
+            <div className="text-[10px] uppercase tracking-wider text-slate-400 font-bold">
+              1º Lugar — Técnico
+            </div>
+            <div className="text-sm font-extrabold text-sky-300 mt-1 truncate" title={data.top_tecnico?.tecnico || ''}>
+              {data.top_tecnico ? `${data.top_tecnico.tecnico} (${data.top_tecnico.qtd})` : '-'}
+            </div>
+          </Card>
+          <Card className="p-4 bg-[#0F1422] border-white/10 border-l-4 border-l-emerald-500">
+            <div className="text-[10px] uppercase tracking-wider text-slate-400 font-bold">
+              Total Subido (Qtd)
+            </div>
+            <div className="text-lg font-extrabold text-emerald-400 font-mono mt-1">
+              {data.total_qtd.toLocaleString('pt-BR')}
+            </div>
+          </Card>
+        </div>
+      )}
+
+      {loading ? (
+        <div className="p-10 text-center text-sm text-slate-400 flex items-center justify-center gap-2">
+          <Loader2 className="w-4 h-4 animate-spin text-red-400" />
+          Processando bases BFM...
+        </div>
+      ) : !data || data.available_months.length === 0 ? (
+        <Card className="p-10 text-center bg-[#0F1422] border-white/10 space-y-2">
+          <FileSpreadsheet className="w-10 h-10 mx-auto text-red-400/70" />
+          <div className="text-sm font-bold text-white">Nenhuma base BFM carregada</div>
+          <p className="text-xs text-slate-400">
+            Carregue os arquivos mensais na aba <strong className="text-slate-200">Base de Dados → BFM</strong> para gerar o ranking e o relatório do BFM.
+          </p>
+        </Card>
+      ) : (
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-5 items-start">
+          {/* Ranking Principal (GESTOR ou TÉCNICO) */}
+          <Card className="lg:col-span-2 overflow-hidden bg-[#0F1422] border-white/10">
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs text-left border-collapse">
+                <thead>
+                  <tr className="bg-red-600 text-white font-bold uppercase tracking-wider">
+                    <th className="py-2.5 px-3 text-center w-12">#</th>
+                    <th className="py-2.5 px-3">{viewMode === 'tecnico' ? 'TÉCNICO' : 'GESTOR'}</th>
+                    {viewMode === 'tecnico' && <th className="py-2.5 px-3">GESTOR</th>}
+                    <th className="py-2.5 px-3 text-right w-20">Qtd</th>
+                    <th className="py-2.5 px-3 w-36">Area</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-white/5">
+                  {viewMode === 'tecnico' ? (
+                    data.tecnico_ranking.length === 0 ? (
+                      <tr>
+                        <td colSpan={5} className="py-8 text-center text-slate-400">
+                          Nenhum técnico encontrado com os filtros aplicados.
+                        </td>
+                      </tr>
+                    ) : (
+                      data.tecnico_ranking.map((r, idx) => (
+                        <tr key={`${r.tecnico}-${r.gestor}-${idx}`} className="hover:bg-white/[0.03]">
+                          <td className="py-2 px-3 text-center font-mono text-slate-400">{idx + 1}</td>
+                          <td className="py-2 px-3 font-semibold text-white">{r.tecnico}</td>
+                          <td className="py-2 px-3 text-slate-300">{r.gestor}</td>
+                          <td className="py-2 px-3 text-right font-mono font-bold text-slate-100">{r.qtd}</td>
+                          <td className="py-2 px-3 text-slate-300">{r.area}</td>
+                        </tr>
+                      ))
+                    )
+                  ) : data.gestor_ranking.length === 0 ? (
+                    <tr>
+                      <td colSpan={4} className="py-8 text-center text-slate-400">
+                        Nenhum gestor encontrado com os filtros aplicados.
+                      </td>
+                    </tr>
+                  ) : (
+                    data.gestor_ranking.map((r, idx) => (
+                      <tr key={`${r.gestor}-${idx}`} className="hover:bg-white/[0.03]">
+                        <td className="py-2 px-3 text-center font-mono text-slate-400">{idx + 1}</td>
+                        <td className="py-2 px-3 font-semibold text-white">{r.gestor}</td>
+                        <td className="py-2 px-3 text-right font-mono font-bold text-slate-100">{r.qtd}</td>
+                        <td className="py-2 px-3 text-slate-300">{r.area}</td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </Card>
+
+          {/* Resumo Lateral: Relatório do BFM + Data - Gerado */}
+          <div className="space-y-4">
+            <Card className="overflow-hidden bg-[#0F1422] border-white/10">
+              <div className="bg-red-600 text-white text-center font-bold text-sm py-2 px-3 border-b border-red-700">
+                Relatório do BFM
+              </div>
+              <table className="w-full text-xs border-collapse">
+                <thead>
+                  <tr className="bg-red-600/90 text-white font-bold">
+                    <th className="py-2 px-3 text-left">Area</th>
+                    <th className="py-2 px-3 text-right">Qtd</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-white/10">
+                  {data.area_summary.map((a) => (
+                    <tr key={a.area} className="hover:bg-white/[0.03]">
+                      <td className="py-2 px-3 font-semibold text-slate-200">{a.area}</td>
+                      <td className="py-2 px-3 text-right font-mono font-bold text-white">{a.qtd}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </Card>
+
+            <Card className="p-3 bg-[#0F1422] border-white/10 flex items-center justify-between text-xs">
+              <span className="font-bold text-slate-300">Data - Gerado</span>
+              <span className="font-mono font-bold text-white">{data.data_gerado}</span>
+            </Card>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

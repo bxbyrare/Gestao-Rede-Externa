@@ -27161,6 +27161,308 @@ def delete_anop_ia_plan(plan_id):
         return jsonify({"error": "Erro ao remover plano salvo."}), 500
 
 
+def _norm_bfm_header(val):
+    import unicodedata as _ud
+    s = " ".join(str(val or "").split()).strip().lower()
+    return "".join(ch for ch in _ud.normalize("NFKD", s) if not _ud.combining(ch))
+
+
+def _norm_bfm_area(raw_area):
+    s = " ".join(str(raw_area or "").split()).strip()
+    if not s or s in ("0", "0.0", "-", "NA", "N/A", "#N/A", "None"):
+        return "0"
+    u = s.upper()
+    if "CAPITAL" in u:
+        return "Capital"
+    if "INTERIOR" in u:
+        return "Interior"
+    if "FTTH" in u:
+        return "FTTH"
+    if "MADRUGADA" in u:
+        return "Madrugada"
+    return s
+
+
+def _parse_bfm_file_bytes(raw_bytes, filename):
+    """Lê planilha BFM (.xlsx/.xlsm/.xls/.csv) e extrai linhas com gestor, tecnico, area e qtd."""
+    fname = (filename or "").lower()
+    raw_table = []
+
+    if fname.endswith((".xlsx", ".xlsm")):
+        import openpyxl
+        wb = openpyxl.load_workbook(io.BytesIO(raw_bytes), read_only=True, data_only=True)
+        try:
+            ws = wb.active
+            for r in ws.iter_rows(values_only=True):
+                raw_table.append(["" if c is None else c for c in r])
+        finally:
+            wb.close()
+    elif fname.endswith(".xls"):
+        import xlrd
+        book = xlrd.open_workbook(file_contents=raw_bytes)
+        sheet = book.sheet_by_index(0)
+        for r_idx in range(sheet.nrows):
+            raw_table.append([sheet.cell_value(r_idx, c_idx) for c_idx in range(sheet.ncols)])
+    else:
+        text = None
+        for enc in ("utf-8-sig", "utf-8", "latin-1"):
+            try:
+                text = raw_bytes.decode(enc)
+                break
+            except UnicodeDecodeError:
+                continue
+        if text is None:
+            text = raw_bytes.decode("utf-8-sig", errors="replace")
+        first_line = text.splitlines()[0] if text.splitlines() else ""
+        delim = ";" if first_line.count(";") >= first_line.count(",") else ","
+        if "\t" in first_line and first_line.count("\t") > first_line.count(delim):
+            delim = "\t"
+        raw_table = list(csv.reader(io.StringIO(text), delimiter=delim))
+
+    if not raw_table:
+        return []
+
+    header_idx = 0
+    gestor_col = None
+    tecnico_col = None
+    area_col = None
+    qtd_col = None
+
+    for r_i, row in enumerate(raw_table[:25]):
+        norm_cells = [_norm_bfm_header(c) for c in row]
+        g_c = t_c = a_c = q_c = None
+        for idx, h in enumerate(norm_cells):
+            if not h:
+                continue
+            if g_c is None and any(k in h for k in ("gestor", "supervisor", "lider", "coordenador")):
+                g_c = idx
+            if t_c is None and any(k in h for k in ("tecnico", "colaborador", "executor", "funcionario", "nome")):
+                if "gestor" not in h and "supervisor" not in h:
+                    t_c = idx
+            if a_c is None and any(k in h for k in ("area", "regional", "cluster", "turno")):
+                a_c = idx
+            if q_c is None and h in ("qtd", "quantidade", "total", "qtde"):
+                q_c = idx
+        if g_c is not None or t_c is not None:
+            header_idx = r_i
+            gestor_col, tecnico_col, area_col, qtd_col = g_c, t_c, a_c, q_c
+            break
+
+    if gestor_col is None and tecnico_col is None:
+        return []
+
+    extracted = []
+    for row in raw_table[header_idx + 1:]:
+        if not row or not any(str(c or "").strip() for c in row):
+            continue
+        gestor_val = str(row[gestor_col] if gestor_col is not None and gestor_col < len(row) else "").strip()
+        tecnico_val = str(row[tecnico_col] if tecnico_col is not None and tecnico_col < len(row) else "").strip()
+        area_raw = row[area_col] if area_col is not None and area_col < len(row) else ""
+        area_val = _norm_bfm_area(area_raw)
+
+        # Ignora linha de totalizador no final da planilha
+        g_up = gestor_val.upper()
+        t_up = tecnico_val.upper()
+        if g_up in ("TOTAL", "TOTAL GERAL", "SUBTOTAL") or t_up in ("TOTAL", "TOTAL GERAL", "SUBTOTAL"):
+            continue
+        if not gestor_val and not tecnico_val:
+            continue
+
+        qtd_val = 1
+        if qtd_col is not None and qtd_col < len(row):
+            raw_q = str(row[qtd_col] or "").strip().replace(",", ".")
+            if raw_q:
+                try:
+                    qtd_val = int(round(float(raw_q)))
+                except Exception:
+                    qtd_val = 1
+
+        extracted.append({
+            "gestor": gestor_val or "Não informado",
+            "tecnico": tecnico_val or gestor_val or "Não informado",
+            "area": area_val,
+            "qtd": max(0, qtd_val),
+        })
+    return extracted
+
+
+def _compute_bfm_report(cur, selected_slots=None, area_filter="", search=""):
+    cur.execute("""
+        SELECT slot_key, label, year, month, filename, uploaded_at, file_data
+        FROM base_de_dados_files
+        WHERE slot_key LIKE 'bfm_%'
+        ORDER BY year DESC NULLS LAST, month DESC NULLS LAST;
+    """)
+    bfm_files = cur.fetchall() or []
+
+    available_months = []
+    latest_date_str = ""
+    for f in bfm_files:
+        ua = f.get("uploaded_at")
+        ua_str = ua.strftime("%d/%m/%Y") if hasattr(ua, "strftime") else str(ua or "")[:10]
+        if not latest_date_str and ua_str:
+            latest_date_str = ua_str
+        available_months.append({
+            "slot_key": f["slot_key"],
+            "label": f["label"],
+            "year": f["year"],
+            "month": f["month"],
+            "filename": f["filename"],
+            "uploaded_at": ua.strftime("%d/%m/%Y %H:%M") if hasattr(ua, "strftime") else str(ua or ""),
+        })
+
+    slot_set = {s.strip() for s in (selected_slots or []) if s and s.strip()}
+    active_files = [f for f in bfm_files if not slot_set or f["slot_key"] in slot_set]
+
+    gestor_map = {}
+    tecnico_map = {}
+    area_totals = {"Capital": 0, "Interior": 0, "FTTH": 0, "Madrugada": 0}
+    other_area_totals = {}
+    total_records = 0
+
+    area_filter_norm = str(area_filter or "").strip().lower()
+    search_norm = str(search or "").strip().lower()
+
+    for f in active_files:
+        fdata = f.get("file_data")
+        if not fdata:
+            continue
+        parsed_rows = _parse_bfm_file_bytes(bytes(fdata), f.get("filename"))
+        for r in parsed_rows:
+            g_name = r["gestor"]
+            t_name = r["tecnico"]
+            a_name = r["area"]
+            qtd = r["qtd"]
+
+            if area_filter_norm and a_name.lower() != area_filter_norm:
+                continue
+            if search_norm and search_norm not in f"{g_name} {t_name} {a_name}".lower():
+                continue
+
+            total_records += qtd
+
+            if a_name in area_totals:
+                area_totals[a_name] += qtd
+            elif a_name != "0":
+                other_area_totals[a_name] = other_area_totals.get(a_name, 0) + qtd
+
+            g_key = g_name.upper()
+            if g_key not in gestor_map:
+                gestor_map[g_key] = {"gestor": g_name, "qtd": 0, "areas": {}}
+            gestor_map[g_key]["qtd"] += qtd
+            gestor_map[g_key]["areas"][a_name] = gestor_map[g_key]["areas"].get(a_name, 0) + qtd
+
+            t_key = (t_name.upper(), g_key)
+            if t_key not in tecnico_map:
+                tecnico_map[t_key] = {"tecnico": t_name, "gestor": g_name, "qtd": 0, "areas": {}}
+            tecnico_map[t_key]["qtd"] += qtd
+            tecnico_map[t_key]["areas"][a_name] = tecnico_map[t_key]["areas"].get(a_name, 0) + qtd
+
+    gestor_ranking = []
+    for gv in gestor_map.values():
+        dom_area = max(gv["areas"].items(), key=lambda x: (x[0] != "0", x[1]))[0] if gv["areas"] else "0"
+        gestor_ranking.append({
+            "gestor": gv["gestor"],
+            "qtd": gv["qtd"],
+            "area": dom_area,
+        })
+    gestor_ranking.sort(key=lambda x: (-x["qtd"], x["gestor"]))
+
+    tecnico_ranking = []
+    for tv in tecnico_map.values():
+        dom_area = max(tv["areas"].items(), key=lambda x: (x[0] != "0", x[1]))[0] if tv["areas"] else "0"
+        tecnico_ranking.append({
+            "tecnico": tv["tecnico"],
+            "gestor": tv["gestor"],
+            "qtd": tv["qtd"],
+            "area": dom_area,
+        })
+    tecnico_ranking.sort(key=lambda x: (-x["qtd"], x["tecnico"]))
+
+    area_summary = [
+        {"area": k, "qtd": area_totals[k]}
+        for k in ("Capital", "Interior", "FTTH", "Madrugada")
+    ]
+    for k, v in sorted(other_area_totals.items(), key=lambda x: (-x[1], x[0])):
+        area_summary.append({"area": k, "qtd": v})
+
+    non_zero_areas = [a for a in area_summary if a["qtd"] > 0]
+    top_area = max(non_zero_areas, key=lambda x: x["qtd"]) if non_zero_areas else None
+
+    return {
+        "available_months": available_months,
+        "selected_months": [f["slot_key"] for f in active_files],
+        "data_gerado": latest_date_str or _grafana_now_brt().strftime("%d/%m/%Y"),
+        "total_qtd": total_records,
+        "top_area": top_area,
+        "top_gestor": gestor_ranking[0] if gestor_ranking else None,
+        "top_tecnico": tecnico_ranking[0] if tecnico_ranking else None,
+        "area_summary": area_summary,
+        "gestor_ranking": gestor_ranking,
+        "tecnico_ranking": tecnico_ranking,
+    }
+
+
+@app.route('/api/relatorio/bfm', methods=['GET'])
+@login_required
+def api_get_relatorio_bfm():
+    months_raw = (request.args.get('months') or '').strip()
+    selected_slots = [m.strip() for m in months_raw.split(',') if m.strip()] if months_raw else []
+    area_filter = (request.args.get('area') or '').strip()
+    search = (request.args.get('search') or '').strip()
+
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        _ensure_base_de_dados_tables(cur)
+        data = _compute_bfm_report(cur, selected_slots=selected_slots, area_filter=area_filter, search=search)
+        cur.close()
+        return jsonify({"ok": True, **data}), 200
+    except Exception as e:
+        print("Error computing BFM report:", e)
+        traceback.print_exc()
+        return jsonify({"error": "Erro ao gerar relatório BFM."}), 500
+
+
+@app.route('/api/relatorio/bfm/export', methods=['GET'])
+@login_required
+def api_export_relatorio_bfm():
+    months_raw = (request.args.get('months') or '').strip()
+    selected_slots = [m.strip() for m in months_raw.split(',') if m.strip()] if months_raw else []
+    area_filter = (request.args.get('area') or '').strip()
+    search = (request.args.get('search') or '').strip()
+    view_mode = (request.args.get('view') or 'gestor').strip().lower()
+
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        _ensure_base_de_dados_tables(cur)
+        data = _compute_bfm_report(cur, selected_slots=selected_slots, area_filter=area_filter, search=search)
+        cur.close()
+
+        output = io.StringIO()
+        output.write('\ufeff')
+        writer = safe_csv_writer(output, delimiter=';')
+        if view_mode == 'tecnico':
+            writer.writerow(['Posicao', 'TECNICO', 'GESTOR', 'Qtd', 'Area'])
+            for idx, r in enumerate(data['tecnico_ranking'], start=1):
+                writer.writerow([idx, r['tecnico'], r['gestor'], r['qtd'], r['area']])
+        else:
+            writer.writerow(['Posicao', 'GESTOR', 'Qtd', 'Area'])
+            for idx, r in enumerate(data['gestor_ranking'], start=1):
+                writer.writerow([idx, r['gestor'], r['qtd'], r['area']])
+
+        fname = f"relatorio_bfm_{view_mode}_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}.csv"
+        return Response(
+            output.getvalue().encode('utf-8-sig'),
+            mimetype="text/csv",
+            headers={"Content-Disposition": f"attachment; filename={fname}"},
+        )
+    except Exception as e:
+        print("Error exporting BFM report:", e)
+        return jsonify({"error": "Erro ao exportar relatório BFM."}), 500
+
+
 if __name__ == '__main__':
     port = int(os.environ.get("PORT", 5000))
     print(f"[BOOT] Servidor Claro Gestao iniciado na porta {port} em tempo recorde!", flush=True)
