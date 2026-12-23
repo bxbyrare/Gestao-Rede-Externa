@@ -3954,7 +3954,7 @@ def _resolve_required_permission(path, method):
         return 'relatorio.delete'
 
     # Base de Dados (Relatórios HFC/RAL/REC e Indicadores SLA 2025-2027)
-    if p == '/api/base-de-dados/upload' and method == 'POST':
+    if p in ('/api/base-de-dados/upload', '/api/base-de-dados/upload-chunk', '/api/base-de-dados/upload-finalize') and method == 'POST':
         return 'base_de_dados.create'
     if p.startswith('/api/base-de-dados/') and method in ('PUT', 'POST'):
         return 'base_de_dados.edit'
@@ -24236,7 +24236,9 @@ _BASE_DE_DADOS_YEARS = (2025, 2026, 2027)
 _BASE_DE_DADOS_ALLOWED_EXTS = {
     'xlsx', 'xls', 'xlsm', 'xlsb', 'csv', 'txt', 'ods', 'zip', 'pdf', 'json', 'tsv',
 }
-_BASE_DE_DADOS_MAX_BYTES = 50 * 1024 * 1024  # 50 MB
+import tempfile
+_BASE_DE_DADOS_MAX_BYTES = 200 * 1024 * 1024  # 200 MB
+_BASE_DE_DADOS_CHUNK_ROOT = os.path.join(tempfile.gettempdir(), 'base_de_dados_chunks')
 
 
 def _build_base_de_dados_slots():
@@ -24326,6 +24328,159 @@ def api_list_base_de_dados():
         return jsonify({"error": "Erro ao carregar metadados da Base de Dados."}), 500
 
 
+def _save_base_de_dados_payload(slot_key, raw_bytes, raw_name, content_type):
+    """Valida, persiste arquivo em base_de_dados_files e sincroniza Buscador/Dimensionamento."""
+    ext = raw_name.rsplit('.', 1)[-1].lower() if '.' in raw_name else ''
+    if not ext or ext not in _BASE_DE_DADOS_ALLOWED_EXTS:
+        return jsonify({
+            "error": "Formato não permitido. Envie planilhas ou arquivos (.xlsx, .xls, .xlsm, .xlsb, .csv, .txt, .ods, .zip, .pdf, .json)."
+        }), 400
+    if not raw_bytes:
+        return jsonify({"error": "O arquivo enviado está vazio."}), 400
+    if len(raw_bytes) > _BASE_DE_DADOS_MAX_BYTES:
+        return jsonify({"error": "O arquivo excede o limite máximo de 200 MB."}), 400
+
+    safe_name = raw_name[:255]
+    safe_ct = (content_type or 'application/octet-stream')[:150]
+    slot_meta = _BASE_DE_DADOS_SLOTS[slot_key]
+    uploader_name = (session.get('username') or '')[:150]
+    uploader_user_id = session.get('user_id')
+
+    conn = get_db()
+    cur = conn.cursor()
+    _ensure_base_de_dados_tables(cur)
+    cur.execute("""
+        INSERT INTO base_de_dados_files (
+            slot_key, category, label, year, month, filename, content_type,
+            file_size, file_data, uploaded_by, uploaded_by_name, uploaded_at
+        )
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, CURRENT_TIMESTAMP)
+        ON CONFLICT (slot_key) DO UPDATE SET
+            category = EXCLUDED.category,
+            label = EXCLUDED.label,
+            year = EXCLUDED.year,
+            month = EXCLUDED.month,
+            filename = EXCLUDED.filename,
+            content_type = EXCLUDED.content_type,
+            file_size = EXCLUDED.file_size,
+            file_data = EXCLUDED.file_data,
+            uploaded_by = EXCLUDED.uploaded_by,
+            uploaded_by_name = EXCLUDED.uploaded_by_name,
+            uploaded_at = CURRENT_TIMESTAMP
+        RETURNING slot_key, category, label, year, month, filename, content_type,
+                  file_size, uploaded_by_name, uploaded_at;
+    """, (
+        slot_key,
+        slot_meta['category'],
+        slot_meta['label'],
+        slot_meta['year'],
+        slot_meta['month'],
+        safe_name,
+        safe_ct,
+        len(raw_bytes),
+        psycopg2.Binary(raw_bytes),
+        uploader_user_id,
+        uploader_name,
+    ))
+    saved = cur.fetchone()
+
+    buscador_topic = {
+        'relatorio_ral': 'RAL',
+        'relatorio_rec': 'REC',
+        'relatorio_hfc': 'HFC',
+    }.get(slot_key)
+    buscador_synced = False
+    buscador_count = 0
+
+    def _run_buscador_and_dim_sync(sync_bytes, run_buscador):
+        c_conn = None
+        c_cur = None
+        tmp_path = None
+        try:
+            c_conn = get_db()
+            c_cur = c_conn.cursor()
+            if run_buscador and buscador_topic and ext in {'xlsx', 'xlsm', 'xls', 'csv'}:
+                t_fd, tmp_path = tempfile.mkstemp(suffix=f'.{ext}')
+                os.write(t_fd, sync_bytes)
+                os.close(t_fd)
+                _sync_buscador_topic_from_file(c_cur, buscador_topic, tmp_path, safe_name, uploader_name)
+            _ensure_dimensionamento_tables(c_cur)
+            _dim_aggregate_from_db(c_cur)
+            c_conn.commit()
+        except Exception as bg_err:
+            print(f"Warning background sync [{slot_key}]:", bg_err)
+        finally:
+            if tmp_path and os.path.exists(tmp_path):
+                try:
+                    os.remove(tmp_path)
+                except Exception:
+                    pass
+            if c_cur:
+                try:
+                    c_cur.close()
+                except Exception:
+                    pass
+            if c_conn:
+                try:
+                    c_conn.close()
+                except Exception:
+                    pass
+
+    # Arquivos pequenos (<= 5 MB) sincronizam inline; arquivos maiores sincronizam em background para evitar timeout
+    sync_inline = bool(buscador_topic and ext in {'xlsx', 'xlsm', 'xls', 'csv'} and len(raw_bytes) <= 5 * 1024 * 1024)
+    if sync_inline:
+        tmp_fd, tmp_path = tempfile.mkstemp(suffix=f'.{ext}')
+        try:
+            os.write(tmp_fd, raw_bytes)
+            os.close(tmp_fd)
+            cur.execute("SAVEPOINT sp_buscador_sync;")
+            buscador_count = _sync_buscador_topic_from_file(
+                cur, buscador_topic, tmp_path, safe_name, uploader_name
+            )
+            if buscador_count > 0:
+                cur.execute("RELEASE SAVEPOINT sp_buscador_sync;")
+                buscador_synced = True
+            else:
+                cur.execute("ROLLBACK TO SAVEPOINT sp_buscador_sync;")
+        except Exception as sync_err:
+            print(f"Warning syncing buscador [{buscador_topic}] from base_de_dados:", sync_err)
+            try:
+                cur.execute("ROLLBACK TO SAVEPOINT sp_buscador_sync;")
+            except Exception:
+                pass
+        finally:
+            try:
+                if os.path.exists(tmp_path):
+                    os.remove(tmp_path)
+            except Exception:
+                pass
+
+    conn.commit()
+    cur.close()
+    conn.close()
+
+    if slot_key in ('relatorio_ral', 'relatorio_rec', 'relatorio_hfc'):
+        threading.Thread(
+            target=_run_buscador_and_dim_sync,
+            args=(raw_bytes, not sync_inline),
+            daemon=True,
+        ).start()
+
+    log_action(
+        uploader_user_id,
+        uploader_name,
+        f"Carregou Base de Dados [{slot_meta['label']}]: {safe_name} ({len(raw_bytes)} bytes)"
+        + (f" · Buscador {buscador_topic} atualizado ({buscador_count} registros)" if buscador_synced else "")
+    )
+    return jsonify({
+        "success": True,
+        "file": _serialize_base_de_dados_row(saved),
+        "buscador_synced": buscador_synced,
+        "buscador_topic": buscador_topic,
+        "buscador_count": buscador_count,
+    }), 201
+
+
 @app.route('/api/base-de-dados/upload', methods=['POST'], strict_slashes=False)
 @login_required
 def api_upload_base_de_dados():
@@ -24339,139 +24494,107 @@ def api_upload_base_de_dados():
             return jsonify({"error": "Nenhum arquivo selecionado."}), 400
 
         raw_name = os.path.basename(file.filename.replace('\\', '/')).strip()
-        ext = raw_name.rsplit('.', 1)[-1].lower() if '.' in raw_name else ''
-        if not ext or ext not in _BASE_DE_DADOS_ALLOWED_EXTS:
-            return jsonify({
-                "error": "Formato não permitido. Envie planilhas ou arquivos (.xlsx, .xls, .xlsm, .xlsb, .csv, .txt, .ods, .zip, .pdf, .json)."
-            }), 400
-
         raw_bytes = file.read()
-        if not raw_bytes:
-            return jsonify({"error": "O arquivo enviado está vazio."}), 400
-        if len(raw_bytes) > _BASE_DE_DADOS_MAX_BYTES:
-            return jsonify({"error": "O arquivo excede o limite máximo de 50 MB."}), 400
-
-        safe_name = raw_name[:255]
-        content_type = (file.mimetype or 'application/octet-stream')[:150]
-        slot_meta = _BASE_DE_DADOS_SLOTS[slot_key]
-        uploader_name = (session.get('username') or '')[:150]
-
-        conn = get_db()
-        cur = conn.cursor()
-        _ensure_base_de_dados_tables(cur)
-        cur.execute("""
-            INSERT INTO base_de_dados_files (
-                slot_key, category, label, year, month, filename, content_type,
-                file_size, file_data, uploaded_by, uploaded_by_name, uploaded_at
-            )
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, CURRENT_TIMESTAMP)
-            ON CONFLICT (slot_key) DO UPDATE SET
-                category = EXCLUDED.category,
-                label = EXCLUDED.label,
-                year = EXCLUDED.year,
-                month = EXCLUDED.month,
-                filename = EXCLUDED.filename,
-                content_type = EXCLUDED.content_type,
-                file_size = EXCLUDED.file_size,
-                file_data = EXCLUDED.file_data,
-                uploaded_by = EXCLUDED.uploaded_by,
-                uploaded_by_name = EXCLUDED.uploaded_by_name,
-                uploaded_at = CURRENT_TIMESTAMP
-            RETURNING slot_key, category, label, year, month, filename, content_type,
-                      file_size, uploaded_by_name, uploaded_at;
-        """, (
-            slot_key,
-            slot_meta['category'],
-            slot_meta['label'],
-            slot_meta['year'],
-            slot_meta['month'],
-            safe_name,
-            content_type,
-            len(raw_bytes),
-            psycopg2.Binary(raw_bytes),
-            session.get('user_id'),
-            uploader_name,
-        ))
-        saved = cur.fetchone()
-
-        buscador_topic = {
-            'relatorio_ral': 'RAL',
-            'relatorio_rec': 'REC',
-            'relatorio_hfc': 'HFC',
-        }.get(slot_key)
-        buscador_synced = False
-        buscador_count = 0
-
-        if buscador_topic and ext in {'xlsx', 'xlsm', 'xls', 'csv'}:
-            import tempfile
-            tmp_fd, tmp_path = tempfile.mkstemp(suffix=f'.{ext}')
-            try:
-                os.write(tmp_fd, raw_bytes)
-                os.close(tmp_fd)
-                cur.execute("SAVEPOINT sp_buscador_sync;")
-                buscador_count = _sync_buscador_topic_from_file(
-                    cur, buscador_topic, tmp_path, safe_name, uploader_name
-                )
-                if buscador_count > 0:
-                    cur.execute("RELEASE SAVEPOINT sp_buscador_sync;")
-                    buscador_synced = True
-                else:
-                    cur.execute("ROLLBACK TO SAVEPOINT sp_buscador_sync;")
-            except Exception as sync_err:
-                print(f"Warning syncing buscador [{buscador_topic}] from base_de_dados:", sync_err)
-                try:
-                    cur.execute("ROLLBACK TO SAVEPOINT sp_buscador_sync;")
-                except Exception:
-                    pass
-            finally:
-                try:
-                    if os.path.exists(tmp_path):
-                        os.remove(tmp_path)
-                except Exception:
-                    pass
-
-        conn.commit()
-        cur.close()
-        conn.close()
-
-        if slot_key in ('relatorio_ral', 'relatorio_rec', 'relatorio_hfc'):
-            def _bg_warm_dim_cache():
-                c_conn = None
-                c_cur = None
-                try:
-                    c_conn = get_db()
-                    c_cur = c_conn.cursor()
-                    _ensure_dimensionamento_tables(c_cur)
-                    _dim_aggregate_from_db(c_cur)
-                    c_conn.commit()
-                except Exception as w_err:
-                    print("Warning warming dimensionamento cache:", w_err)
-                finally:
-                    if c_cur:
-                        try: c_cur.close()
-                        except Exception: pass
-                    if c_conn:
-                        try: c_conn.close()
-                        except Exception: pass
-            threading.Thread(target=_bg_warm_dim_cache, daemon=True).start()
-
-        log_action(
-            session.get('user_id'),
-            session.get('username'),
-            f"Carregou Base de Dados [{slot_meta['label']}]: {safe_name} ({len(raw_bytes)} bytes)"
-            + (f" · Buscador {buscador_topic} atualizado ({buscador_count} registros)" if buscador_synced else "")
-        )
-        return jsonify({
-            "success": True,
-            "file": _serialize_base_de_dados_row(saved),
-            "buscador_synced": buscador_synced,
-            "buscador_topic": buscador_topic,
-            "buscador_count": buscador_count,
-        }), 201
+        return _save_base_de_dados_payload(slot_key, raw_bytes, raw_name, file.mimetype)
     except Exception as e:
         print("Error uploading base_de_dados:", e)
         traceback.print_exc()
         return jsonify({"error": "Erro ao salvar arquivo na Base de Dados."}), 500
+
+
+@app.route('/api/base-de-dados/upload-chunk', methods=['POST'], strict_slashes=False)
+@login_required
+def api_upload_base_de_dados_chunk():
+    try:
+        slot_key = (request.form.get('slot_key') or '').strip()
+        if slot_key not in _BASE_DE_DADOS_SLOTS:
+            return jsonify({"error": "Slot de base de dados inválido."}), 400
+
+        upload_id = (request.form.get('upload_id') or '').strip()
+        if not re.fullmatch(r'[a-zA-Z0-9_-]{8,64}', upload_id):
+            return jsonify({"error": "Identificador de upload inválido."}), 400
+
+        try:
+            chunk_index = int(request.form.get('chunk_index', -1))
+            total_chunks = int(request.form.get('total_chunks', -1))
+        except (TypeError, ValueError):
+            return jsonify({"error": "Índices de parte inválidos."}), 400
+
+        if chunk_index < 0 or total_chunks <= 0 or chunk_index >= total_chunks or total_chunks > 250:
+            return jsonify({"error": "Parâmetros de parte fora do intervalo permitido."}), 400
+
+        chunk_file = request.files.get('chunk')
+        if not chunk_file:
+            return jsonify({"error": "Parte do arquivo ausente."}), 400
+
+        chunk_bytes = chunk_file.read()
+        if not chunk_bytes or len(chunk_bytes) > 10 * 1024 * 1024:
+            return jsonify({"error": "Tamanho da parte inválido."}), 400
+
+        upload_dir = os.path.join(_BASE_DE_DADOS_CHUNK_ROOT, upload_id)
+        os.makedirs(upload_dir, exist_ok=True)
+        part_path = os.path.join(upload_dir, f"part_{chunk_index:05d}")
+        with open(part_path, 'wb') as pf:
+            pf.write(chunk_bytes)
+
+        return jsonify({"success": True, "chunk_index": chunk_index}), 200
+    except Exception as e:
+        print("Error uploading base_de_dados chunk:", e)
+        return jsonify({"error": "Erro ao receber parte do arquivo."}), 500
+
+
+@app.route('/api/base-de-dados/upload-finalize', methods=['POST'], strict_slashes=False)
+@login_required
+def api_upload_base_de_dados_finalize():
+    upload_dir = None
+    try:
+        data = request.get_json(silent=True) or {}
+        slot_key = str(data.get('slot_key') or '').strip()
+        if slot_key not in _BASE_DE_DADOS_SLOTS:
+            return jsonify({"error": "Slot de base de dados inválido."}), 400
+
+        upload_id = str(data.get('upload_id') or '').strip()
+        if not re.fullmatch(r'[a-zA-Z0-9_-]{8,64}', upload_id):
+            return jsonify({"error": "Identificador de upload inválido."}), 400
+
+        try:
+            total_chunks = int(data.get('total_chunks', 0))
+        except (TypeError, ValueError):
+            return jsonify({"error": "Total de partes inválido."}), 400
+        if total_chunks <= 0 or total_chunks > 250:
+            return jsonify({"error": "Quantidade de partes inválida."}), 400
+
+        raw_name = os.path.basename(str(data.get('filename') or '').replace('\\', '/')).strip()
+        if not raw_name:
+            return jsonify({"error": "Nome do arquivo inválido."}), 400
+        content_type = str(data.get('content_type') or 'application/octet-stream')[:150]
+
+        upload_dir = os.path.join(_BASE_DE_DADOS_CHUNK_ROOT, upload_id)
+        if not os.path.isdir(upload_dir):
+            return jsonify({"error": "Partes do upload não encontradas no servidor. Tente enviar novamente."}), 400
+
+        buf = bytearray()
+        for idx in range(total_chunks):
+            part_path = os.path.join(upload_dir, f"part_{idx:05d}")
+            if not os.path.exists(part_path):
+                return jsonify({"error": f"Parte {idx + 1}/{total_chunks} ausente. Reenvie o arquivo."}), 400
+            with open(part_path, 'rb') as pf:
+                buf.extend(pf.read())
+            if len(buf) > _BASE_DE_DADOS_MAX_BYTES:
+                return jsonify({"error": "O arquivo excede o limite máximo de 200 MB."}), 400
+
+        return _save_base_de_dados_payload(slot_key, bytes(buf), raw_name, content_type)
+    except Exception as e:
+        print("Error finalizing base_de_dados upload:", e)
+        traceback.print_exc()
+        return jsonify({"error": "Erro ao finalizar envio do arquivo."}), 500
+    finally:
+        if upload_dir and os.path.isdir(upload_dir):
+            try:
+                import shutil
+                shutil.rmtree(upload_dir, ignore_errors=True)
+            except Exception:
+                pass
 
 
 @app.route('/api/base-de-dados/<slot_key>/download', methods=['GET'], strict_slashes=False)
