@@ -25435,6 +25435,9 @@ def _ensure_anop_table(cur):
         "ALTER TABLE anop_records ALTER COLUMN esert4h TYPE VARCHAR(80);",
         "ALTER TABLE anop_records ALTER COLUMN esert6h TYPE VARCHAR(80);",
         "ALTER TABLE anop_records ALTER COLUMN horario_fechamento TYPE TEXT;",
+        "ALTER TABLE anop_records ADD COLUMN IF NOT EXISTS nota_rede_externa TEXT DEFAULT '';",
+        "ALTER TABLE anop_records ADD COLUMN IF NOT EXISTS analise_at_bkb TEXT DEFAULT '';",
+        "ALTER TABLE anop_records ADD COLUMN IF NOT EXISTS nota_at_bkb TEXT DEFAULT '';",
     ):
         try:
             cur.execute("SAVEPOINT sp_anop_alter;")
@@ -25620,7 +25623,10 @@ def _serialize_anop_row(r):
         'esert6h': r.get('esert6h') or '',
         'horario_fechamento': r.get('horario_fechamento') or '',
         'responsabilidade': r.get('responsabilidade') or '',
+        'nota_rede_externa': r.get('nota_rede_externa') or '',
         'acao': r.get('acao') or '',
+        'analise_at_bkb': r.get('analise_at_bkb') or '',
+        'nota_at_bkb': r.get('nota_at_bkb') or '',
         'created_by_name': r.get('created_by_name') or '',
         'updated_by_name': r.get('updated_by_name') or '',
         'created_at': ca.isoformat() if hasattr(ca, 'isoformat') else str(ca or ''),
@@ -25825,14 +25831,20 @@ def api_update_relatorio_anop(row_id):
         cur.execute("""
             UPDATE anop_records
             SET responsabilidade = %s,
+                nota_rede_externa = %s,
                 acao = %s,
+                analise_at_bkb = %s,
+                nota_at_bkb = %s,
                 updated_by_name = %s,
                 updated_at = CURRENT_TIMESTAMP
             WHERE id = %s
             RETURNING *;
         """, (
             str(data.get('responsabilidade') or '').strip(),
+            str(data.get('nota_rede_externa') or '').strip(),
             str(data.get('acao') or '').strip(),
+            str(data.get('analise_at_bkb') or '').strip(),
+            str(data.get('nota_at_bkb') or '').strip(),
             actor,
             row_id,
         ))
@@ -25882,14 +25894,16 @@ def api_export_relatorio_anop():
         writer = safe_csv_writer(output, delimiter=';')
         writer.writerow([
             'Ticket', 'RAL', 'REC', 'Horario e data', 'Cidade',
-            'STATUS', 'Responsabilidade', 'Ação',
+            'STATUS', 'Análise da Rede Externa', 'Nota Rede Externa',
+            'Ação', 'Análise AT/BKB', 'Nota AT/BKB',
         ])
         for r in rows:
             s = _serialize_anop_row(r)
             writer.writerow([
                 s['referencia'], s['impacto_ral'], s['impacto_rec'],
                 s['horario_abertura'], s['cidade'], s['status'],
-                s['responsabilidade'], s['acao'],
+                s['responsabilidade'], s['nota_rede_externa'],
+                s['acao'], s['analise_at_bkb'], s['nota_at_bkb'],
             ])
 
         filename = f"anop_planilha_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}.csv"
@@ -26264,6 +26278,18 @@ def _parse_buscador_rec_date(col3_val, col7_val):
     return None
 
 
+def _normalize_reincidencia_causa(raw_causa):
+    s = str(raw_causa or '').strip()
+    if not s or s == '-':
+        return 'Não informada'
+    import unicodedata as _ud
+    norm = ''.join(ch for ch in _ud.normalize('NFKD', s.lower()) if not _ud.combining(ch))
+    norm_clean = re.sub(r'[\s\-_/]+', ' ', norm).strip()
+    if 'fibra quebrada' in norm_clean or 'quebra de fibra' in norm_clean or 'quebrada fibra' in norm_clean:
+        return 'Fibra Quebrada'
+    return s
+
+
 def _compute_anop_reincidencias(cur, period='12m', date_from_s='', date_to_s='', search='', causa_filter='', min_reps=2):
     cur.execute("""
         SELECT col1, col2, col3, col4, col6, col7, col8, col9
@@ -26317,9 +26343,7 @@ def _compute_anop_reincidencias(cur, period='12m', date_from_s='', date_to_s='',
             if d_to and dt > d_to:
                 continue
 
-        causa = str(r.get('col9') or '').strip()
-        if not causa or causa == '-':
-            causa = 'Não informada'
+        causa = _normalize_reincidencia_causa(r.get('col9'))
         causas_all_set.add(causa)
 
         if causa_filter and causa.lower() != causa_filter.lower():

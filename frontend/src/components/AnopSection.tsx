@@ -15,11 +15,13 @@ import {
   Repeat,
   Search,
   Sparkles,
+  StickyNote,
   Trash2,
   TrendingDown,
   TrendingUp,
   Upload,
   Wrench,
+  X,
 } from 'lucide-react';
 import { api, ApiError } from '../api/client';
 import { Button, Card, Input, Select } from './ui';
@@ -47,7 +49,10 @@ export interface AnopRecord {
   esert6h: string;
   horario_fechamento: string;
   responsabilidade: string;
+  nota_rede_externa: string;
   acao: string;
+  analise_at_bkb: string;
+  nota_at_bkb: string;
   created_by_name: string;
   updated_by_name: string;
   created_at: string;
@@ -111,16 +116,28 @@ export default function AnopSection() {
   const [filterPendencia, setFilterPendencia] = useState<'all' | 'sem_resp' | 'sem_acao'>('all');
   const [sortBy, setSortBy] = useState<AnopSortBy>('date_desc');
 
-  // Rascunhos locais das duas colunas editáveis (responsabilidade / acao)
-  const [drafts, setDrafts] = useState<Record<number, { responsabilidade: string; acao: string }>>({});
+  // Rascunhos locais das colunas editáveis
+  const [drafts, setDrafts] = useState<
+    Record<number, { responsabilidade: string; nota_rede_externa: string; acao: string; analise_at_bkb: string; nota_at_bkb: string }>
+  >({});
+  const [noteModal, setNoteModal] = useState<{
+    row: AnopRecord;
+    field: 'nota_rede_externa' | 'nota_at_bkb';
+    title: string;
+    value: string;
+  } | null>(null);
+  const [statusModal, setStatusModal] = useState<{ ticket: string; status: string } | null>(null);
   const txtFileRef = useRef<HTMLInputElement | null>(null);
 
   function syncDrafts(list: AnopRecord[]) {
-    const next: Record<number, { responsabilidade: string; acao: string }> = {};
+    const next: Record<number, { responsabilidade: string; nota_rede_externa: string; acao: string; analise_at_bkb: string; nota_at_bkb: string }> = {};
     for (const r of list) {
       next[r.id] = {
         responsabilidade: r.responsabilidade || '',
+        nota_rede_externa: r.nota_rede_externa || '',
         acao: r.acao || '',
+        analise_at_bkb: r.analise_at_bkb || '',
+        nota_at_bkb: r.nota_at_bkb || '',
       };
     }
     setDrafts(next);
@@ -207,18 +224,30 @@ export default function AnopSection() {
     }
   }
 
-  async function saveRowFields(row: AnopRecord) {
+  async function saveRowFields(
+    row: AnopRecord,
+    overrideDraft?: { responsabilidade: string; nota_rede_externa: string; acao: string; analise_at_bkb: string; nota_at_bkb: string },
+  ) {
     if (!canEdit) return;
-    const d = drafts[row.id];
+    const d = overrideDraft || drafts[row.id];
     if (!d) return;
-    if (d.responsabilidade === (row.responsabilidade || '') && d.acao === (row.acao || '')) {
+    if (
+      d.responsabilidade === (row.responsabilidade || '') &&
+      d.nota_rede_externa === (row.nota_rede_externa || '') &&
+      d.acao === (row.acao || '') &&
+      d.analise_at_bkb === (row.analise_at_bkb || '') &&
+      d.nota_at_bkb === (row.nota_at_bkb || '')
+    ) {
       return;
     }
     setSavingId(row.id);
     try {
       const res = await api.put<{ success: boolean; row: AnopRecord }>(`/api/relatorio/anop/${row.id}`, {
         responsabilidade: d.responsabilidade,
+        nota_rede_externa: d.nota_rede_externa,
         acao: d.acao,
+        analise_at_bkb: d.analise_at_bkb,
+        nota_at_bkb: d.nota_at_bkb,
       });
       if (res?.row) {
         setRows((prev) => prev.map((x) => (x.id === row.id ? res.row : x)));
@@ -230,7 +259,7 @@ export default function AnopSection() {
     } catch (err) {
       setFeedback({
         type: 'error',
-        text: err instanceof ApiError ? err.message : 'Erro ao salvar Responsabilidade/Ação.',
+        text: err instanceof ApiError ? err.message : 'Erro ao salvar análises e notas.',
       });
     } finally {
       setSavingId(null);
@@ -293,7 +322,13 @@ export default function AnopSection() {
       if (filterCidade && r.cidade.trim() !== filterCidade) return false;
       if (filterGrupo && r.grupo.trim() !== filterGrupo) return false;
       if (filterMotivo && r.motivo_prejuizo.trim() !== filterMotivo) return false;
-      const d = drafts[r.id] || { responsabilidade: r.responsabilidade, acao: r.acao };
+      const d = drafts[r.id] || {
+        responsabilidade: r.responsabilidade || '',
+        nota_rede_externa: r.nota_rede_externa || '',
+        acao: r.acao || '',
+        analise_at_bkb: r.analise_at_bkb || '',
+        nota_at_bkb: r.nota_at_bkb || '',
+      };
       if (filterPendencia === 'sem_resp' && d.responsabilidade.trim() !== '') return false;
       if (filterPendencia === 'sem_acao' && d.acao.trim() !== '') return false;
       if (q) {
@@ -307,7 +342,10 @@ export default function AnopSection() {
           r.status,
           r.causa,
           d.responsabilidade,
+          d.nota_rede_externa,
           d.acao,
+          d.analise_at_bkb,
+          d.nota_at_bkb,
         ]
           .join(' ')
           .toLowerCase();
@@ -456,7 +494,7 @@ export default function AnopSection() {
         </Card>
         <Card className="p-4 border-l-4 border-l-amber-500">
           <div className="text-[11px] font-bold uppercase tracking-wider text-neutral-400">
-            Sem Responsabilidade
+            Sem Análise Rede Externa
           </div>
           <div className="text-2xl font-extrabold text-amber-400 mt-1 tabular-nums">{summary.semResp}</div>
           <div className="text-[11px] text-neutral-400 mt-0.5">Aguardando preenchimento</div>
@@ -483,7 +521,7 @@ export default function AnopSection() {
                   Importar Conversa do WhatsApp (COP REDE INFORMA)
                 </h3>
                 <p className="text-xs text-neutral-400">
-                  Cole mensagens abaixo ou envie o arquivo .zip / .txt exportado do WhatsApp. Mensagens com a mesma Referência atualizam o registro preservando Responsabilidade e Ação.
+                  Cole mensagens abaixo ou envie o arquivo .zip / .txt exportado do WhatsApp. Mensagens com a mesma Referência atualizam o registro preservando Análises, Notas e Ação.
                 </p>
               </div>
             </div>
@@ -529,7 +567,7 @@ export default function AnopSection() {
           <Input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Buscar referência, designação, status, responsabilidade ou ação..."
+            placeholder="Buscar referência, designação, status, análise ou ação..."
             className="pl-10"
           />
         </div>
@@ -576,7 +614,7 @@ export default function AnopSection() {
           className="max-w-[180px]"
         >
           <option value="all">Todas análises</option>
-          <option value="sem_resp">Sem Responsabilidade</option>
+          <option value="sem_resp">Sem Análise Rede Externa</option>
           <option value="sem_acao">Sem Ação</option>
         </Select>
         <Button variant="outline" onClick={loadRows} disabled={loading} className="text-xs border-white/10">
@@ -631,84 +669,156 @@ export default function AnopSection() {
                   </span>
                 </th>
                 <th className="py-3 px-3 whitespace-nowrap">Cidade</th>
-                <th className="py-3 px-3 min-w-[280px]">STATUS</th>
-                <th className="py-3 px-3 min-w-[190px] bg-amber-500/10 text-amber-300">Responsabilidade</th>
-                <th className="py-3 px-3 min-w-[220px] bg-sky-500/10 text-sky-300">Ação</th>
+                <th className="py-3 px-3 w-[230px] max-w-[230px]">STATUS</th>
+                <th className="py-3 px-3 min-w-[220px] bg-amber-500/10 text-amber-300 whitespace-nowrap">Análise da Rede Externa</th>
+                <th className="py-3 px-3 min-w-[185px] bg-sky-500/10 text-sky-300 whitespace-nowrap">Ação</th>
+                <th className="py-3 px-3 min-w-[215px] bg-purple-500/10 text-purple-300 whitespace-nowrap">Análise AT/BKB</th>
                 {canDelete && <th className="py-3 px-2 text-center">Rem.</th>}
               </tr>
             </thead>
             <tbody className="divide-y divide-white/[0.06]">
               {loading ? (
                 <tr>
-                  <td colSpan={canDelete ? 9 : 8} className="py-10 text-center text-slate-400">
+                  <td colSpan={canDelete ? 10 : 9} className="py-10 text-center text-slate-400">
                     <Loader2 className="w-5 h-5 animate-spin inline mr-2" />
                     Carregando planilha ANOP...
                   </td>
                 </tr>
               ) : filteredRows.length === 0 ? (
                 <tr>
-                  <td colSpan={canDelete ? 9 : 8} className="py-10 text-center text-slate-400">
+                  <td colSpan={canDelete ? 10 : 9} className="py-10 text-center text-slate-400">
                     Nenhum registro ANOP encontrado. Cole uma conversa do WhatsApp ou envie o .zip/.txt acima para iniciar a planilha.
                   </td>
                 </tr>
               ) : (
                 filteredRows.map((r) => {
-                  const d = drafts[r.id] || { responsabilidade: r.responsabilidade || '', acao: r.acao || '' };
+                  const d = drafts[r.id] || {
+                    responsabilidade: r.responsabilidade || '',
+                    nota_rede_externa: r.nota_rede_externa || '',
+                    acao: r.acao || '',
+                    analise_at_bkb: r.analise_at_bkb || '',
+                    nota_at_bkb: r.nota_at_bkb || '',
+                  };
                   const isSaving = savingId === r.id;
                   const isSaved = savedId === r.id;
+                  const hasNotaExt = Boolean(d.nota_rede_externa.trim());
+                  const hasNotaAt = Boolean(d.nota_at_bkb.trim());
 
                   return (
-                    <tr key={r.id} className="hover:bg-white/[0.02] align-top">
-                      <td className="py-2.5 px-3 whitespace-nowrap font-mono font-semibold text-amber-300" title={r.designacao || ''}>
+                    <tr key={r.id} className="hover:bg-white/[0.02] align-middle h-11">
+                      <td className="py-2 px-3 whitespace-nowrap font-mono font-semibold text-amber-300" title={r.designacao || ''}>
                         {r.referencia || '-'}
                       </td>
-                      <td className="py-2.5 px-3 text-center font-mono font-bold text-red-300 tabular-nums">
+                      <td className="py-2 px-3 text-center font-mono font-bold text-red-300 tabular-nums">
                         {r.impacto_ral}
                       </td>
-                      <td className="py-2.5 px-3 text-center font-mono font-bold text-sky-300 tabular-nums">
+                      <td className="py-2 px-3 text-center font-mono font-bold text-sky-300 tabular-nums">
                         {r.impacto_rec}
                       </td>
-                      <td className="py-2.5 px-3 whitespace-nowrap text-slate-300">
+                      <td className="py-2 px-3 whitespace-nowrap text-slate-300">
                         {r.horario_abertura || '-'}
                       </td>
-                      <td className="py-2.5 px-3 whitespace-nowrap font-bold text-white">
+                      <td className="py-2 px-3 whitespace-nowrap font-bold text-white">
                         {r.cidade || '-'}
                       </td>
-                      <td className="py-2.5 px-3 text-slate-200 leading-relaxed">
-                        {r.status || '-'}
+                      <td className="py-2 px-3 max-w-[230px]">
+                        <button
+                          type="button"
+                          onClick={() => r.status && setStatusModal({ ticket: r.referencia || `#${r.id}`, status: r.status })}
+                          title={r.status || '-'}
+                          className="block w-full truncate text-left text-slate-200 hover:text-white cursor-pointer"
+                        >
+                          {r.status || '-'}
+                        </button>
                       </td>
-                      <td className="py-2 px-2.5 bg-amber-500/[0.04]">
-                        <input
-                          type="text"
-                          disabled={!canEdit}
-                          value={d.responsabilidade}
-                          onChange={(e) =>
-                            setDrafts((prev) => ({
-                              ...prev,
-                              [r.id]: { ...d, responsabilidade: e.target.value },
-                            }))
-                          }
-                          onBlur={() => saveRowFields(r)}
-                          placeholder="Definir responsabilidade..."
-                          className="w-full rounded-lg bg-[#0B0F19] border border-white/15 px-2.5 py-1.5 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-amber-400/60 disabled:opacity-60"
-                        />
-                      </td>
-                      <td className="py-2 px-2.5 bg-sky-500/[0.04]">
+                      <td className="py-1.5 px-2.5 bg-amber-500/[0.04]">
                         <div className="flex items-center gap-1.5">
                           <input
                             type="text"
                             disabled={!canEdit}
-                            value={d.acao}
+                            value={d.responsabilidade}
                             onChange={(e) =>
                               setDrafts((prev) => ({
                                 ...prev,
-                                [r.id]: { ...d, acao: e.target.value },
+                                [r.id]: { ...d, responsabilidade: e.target.value },
                               }))
                             }
                             onBlur={() => saveRowFields(r)}
-                            placeholder="Definir ação..."
-                            className="w-full rounded-lg bg-[#0B0F19] border border-white/15 px-2.5 py-1.5 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-sky-400/60 disabled:opacity-60"
+                            placeholder="Análise rede externa..."
+                            className="w-full rounded-lg bg-[#0B0F19] border border-white/15 px-2.5 py-1.5 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-amber-400/60 disabled:opacity-60"
                           />
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setNoteModal({
+                                row: r,
+                                field: 'nota_rede_externa',
+                                title: `Nota — Análise da Rede Externa (${r.referencia || `#${r.id}`})`,
+                                value: d.nota_rede_externa,
+                              })
+                            }
+                            title={hasNotaExt ? `Nota: ${d.nota_rede_externa}` : 'Incluir nota'}
+                            className={`p-1.5 rounded-lg border shrink-0 transition cursor-pointer ${
+                              hasNotaExt
+                                ? 'bg-amber-500/20 border-amber-400/50 text-amber-300'
+                                : 'bg-white/[0.03] border-white/10 text-slate-400 hover:text-amber-300 hover:border-amber-400/30'
+                            }`}
+                          >
+                            <StickyNote className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </td>
+                      <td className="py-1.5 px-2.5 bg-sky-500/[0.04]">
+                        <input
+                          type="text"
+                          disabled={!canEdit}
+                          value={d.acao}
+                          onChange={(e) =>
+                            setDrafts((prev) => ({
+                              ...prev,
+                              [r.id]: { ...d, acao: e.target.value },
+                            }))
+                          }
+                          onBlur={() => saveRowFields(r)}
+                          placeholder="Definir ação..."
+                          className="w-full rounded-lg bg-[#0B0F19] border border-white/15 px-2.5 py-1.5 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-sky-400/60 disabled:opacity-60"
+                        />
+                      </td>
+                      <td className="py-1.5 px-2.5 bg-purple-500/[0.04]">
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            type="text"
+                            disabled={!canEdit}
+                            value={d.analise_at_bkb}
+                            onChange={(e) =>
+                              setDrafts((prev) => ({
+                                ...prev,
+                                [r.id]: { ...d, analise_at_bkb: e.target.value },
+                              }))
+                            }
+                            onBlur={() => saveRowFields(r)}
+                            placeholder="Análise AT/BKB..."
+                            className="w-full rounded-lg bg-[#0B0F19] border border-white/15 px-2.5 py-1.5 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-purple-400/60 disabled:opacity-60"
+                          />
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setNoteModal({
+                                row: r,
+                                field: 'nota_at_bkb',
+                                title: `Nota — Análise AT/BKB (${r.referencia || `#${r.id}`})`,
+                                value: d.nota_at_bkb,
+                              })
+                            }
+                            title={hasNotaAt ? `Nota: ${d.nota_at_bkb}` : 'Incluir nota'}
+                            className={`p-1.5 rounded-lg border shrink-0 transition cursor-pointer ${
+                              hasNotaAt
+                                ? 'bg-purple-500/20 border-purple-400/50 text-purple-300'
+                                : 'bg-white/[0.03] border-white/10 text-slate-400 hover:text-purple-300 hover:border-purple-400/30'
+                            }`}
+                          >
+                            <StickyNote className="w-3.5 h-3.5" />
+                          </button>
                           {isSaving && <Loader2 className="w-3.5 h-3.5 animate-spin text-sky-400 shrink-0" />}
                           {!isSaving && isSaved && <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />}
                         </div>
@@ -738,6 +848,85 @@ export default function AnopSection() {
           </table>
         </div>
       </Card>
+
+      {noteModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+          <div className="w-full max-w-md rounded-2xl bg-[#0F1422] border border-white/15 p-5 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between gap-3">
+              <h4 className="text-sm font-bold text-white flex items-center gap-2">
+                <StickyNote className="w-4 h-4 text-amber-400" />
+                {noteModal.title}
+              </h4>
+              <button
+                type="button"
+                onClick={() => setNoteModal(null)}
+                className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <textarea
+              rows={5}
+              disabled={!canEdit}
+              value={noteModal.value}
+              onChange={(e) => setNoteModal((prev) => (prev ? { ...prev, value: e.target.value } : null))}
+              placeholder="Escreva a nota detalhada aqui..."
+              className="w-full rounded-xl bg-[#0B0F19] border border-white/15 px-3 py-2.5 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-amber-400/60"
+            />
+            <div className="flex justify-end gap-2">
+              <Button variant="outline" onClick={() => setNoteModal(null)} className="text-xs border-white/10">
+                Fechar
+              </Button>
+              {canEdit && (
+                <Button
+                  onClick={async () => {
+                    const target = noteModal;
+                    const curr = drafts[target.row.id] || {
+                      responsabilidade: target.row.responsabilidade || '',
+                      nota_rede_externa: target.row.nota_rede_externa || '',
+                      acao: target.row.acao || '',
+                      analise_at_bkb: target.row.analise_at_bkb || '',
+                      nota_at_bkb: target.row.nota_at_bkb || '',
+                    };
+                    const updated = { ...curr, [target.field]: target.value };
+                    setDrafts((prev) => ({ ...prev, [target.row.id]: updated }));
+                    setNoteModal(null);
+                    await saveRowFields(target.row, updated);
+                  }}
+                  className="text-xs bg-emerald-600 hover:bg-emerald-500 text-white"
+                >
+                  Salvar Nota
+                </Button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {statusModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+          <div className="w-full max-w-lg rounded-2xl bg-[#0F1422] border border-white/15 p-5 space-y-3 shadow-2xl">
+            <div className="flex items-center justify-between gap-3">
+              <h4 className="text-sm font-bold text-white">STATUS Completo — {statusModal.ticket}</h4>
+              <button
+                type="button"
+                onClick={() => setStatusModal(null)}
+                className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-xs text-slate-200 leading-relaxed whitespace-pre-wrap bg-[#0B0F19] border border-white/10 rounded-xl p-3">
+              {statusModal.status}
+            </p>
+            <div className="flex justify-end">
+              <Button variant="outline" onClick={() => setStatusModal(null)} className="text-xs border-white/10">
+                Fechar
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
         </>
       )}
     </div>
@@ -964,7 +1153,7 @@ function AnopReincidenciasTab() {
                 <th className="py-2.5 px-3 font-bold text-center">#</th>
                 <th className="py-2.5 px-3 font-bold">Trecho</th>
                 <th className="py-2.5 px-3 font-bold text-center">Repetições</th>
-                <th className="py-2.5 px-3 font-bold">Causas Identificadas</th>
+                <th className="py-2.5 px-3 font-bold min-w-[340px] w-[380px]">Causas Identificadas</th>
                 <th className="py-2.5 px-3 font-bold">SubCluster</th>
                 <th className="py-2.5 px-3 font-bold">Logradouro</th>
                 <th className="py-2.5 px-3 font-bold text-center">1ª → Última</th>
@@ -1006,14 +1195,15 @@ function AnopReincidenciasTab() {
                           {it.reincidencias}x
                         </span>
                       </td>
-                      <td className="py-2.5 px-3">
-                        <div className="flex flex-wrap gap-1">
+                      <td className="py-2.5 px-3 min-w-[340px] max-w-[440px]">
+                        <div className="flex flex-wrap gap-1.5 items-center">
                           {it.causas.map((c) => (
                             <span
                               key={c.causa}
-                              className="px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-200 border border-amber-500/30 text-[11px]"
+                              className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-amber-500/15 text-amber-200 border border-amber-500/30 text-[11px] leading-tight whitespace-nowrap"
                             >
-                              {c.causa} (<strong>{c.qtd}</strong>)
+                              <span>{c.causa}</span>
+                              <strong className="text-amber-100">({c.qtd})</strong>
                             </span>
                           ))}
                         </div>
