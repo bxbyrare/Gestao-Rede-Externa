@@ -932,7 +932,7 @@ export default function RelatorioPage() {
             }`}
           >
             <TrendingUp className="w-4 h-4" />
-            WFC (BFM)
+            BFM
           </button>
         </div>
 
