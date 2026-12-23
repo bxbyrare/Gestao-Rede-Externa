@@ -7,9 +7,11 @@ import {
   CheckCircle2,
   Download,
   FileText,
+  Flame,
   Loader2,
   MessageSquareText,
   RefreshCw,
+  Repeat,
   Search,
   Trash2,
   Upload,
@@ -85,6 +87,7 @@ export default function AnopSection() {
   const canEdit = hasPermission(user, 'relatorio.edit');
   const canDelete = hasPermission(user, 'relatorio.delete');
 
+  const [anopSubTab, setAnopSubTab] = useState<'base' | 'reincidencias'>('base');
   const [rows, setRows] = useState<AnopRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [importing, setImporting] = useState(false);
@@ -348,6 +351,37 @@ export default function AnopSection() {
 
   return (
     <div className="space-y-5">
+      <div className="flex items-center gap-2 border-b border-white/10 pb-3 flex-wrap">
+        <button
+          type="button"
+          onClick={() => setAnopSubTab('base')}
+          className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 cursor-pointer ${
+            anopSubTab === 'base'
+              ? 'bg-red-500/15 text-red-400 border border-red-500/30'
+              : 'text-slate-400 hover:text-slate-200 hover:bg-white/[0.04] border border-transparent'
+          }`}
+        >
+          <MessageSquareText className="w-4 h-4" />
+          Base ANOP
+        </button>
+        <button
+          type="button"
+          onClick={() => setAnopSubTab('reincidencias')}
+          className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 cursor-pointer ${
+            anopSubTab === 'reincidencias'
+              ? 'bg-red-500/15 text-red-400 border border-red-500/30'
+              : 'text-slate-400 hover:text-slate-200 hover:bg-white/[0.04] border border-transparent'
+          }`}
+        >
+          <Repeat className="w-4 h-4" />
+          Reincidências (REC)
+        </button>
+      </div>
+
+      {anopSubTab === 'reincidencias' ? (
+        <AnopReincidenciasTab />
+      ) : (
+        <>
       <input
         ref={txtFileRef}
         type="file"
@@ -677,6 +711,301 @@ export default function AnopSection() {
                           </button>
                         </td>
                       )}
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+      </Card>
+        </>
+      )}
+    </div>
+  );
+}
+
+interface ReincidenciaItem {
+  trecho: string;
+  reincidencias: number;
+  causas: { causa: string; qtd: number }[];
+  causas_text: string;
+  subclusters: string;
+  logradouro: string;
+  chamados: string[];
+  primeira_data: string;
+  ultima_data: string;
+}
+
+interface ReincidenciasResponse {
+  items: ReincidenciaItem[];
+  causas_options: string[];
+  total_recs_period: number;
+  total_trechos: number;
+}
+
+function AnopReincidenciasTab() {
+  const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [data, setData] = useState<ReincidenciasResponse | null>(null);
+
+  const [period, setPeriod] = useState<'12m' | '6m' | '3m' | 'current' | 'all' | 'custom'>('12m');
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
+  const [search, setSearch] = useState('');
+  const [causaFilter, setCausaFilter] = useState('');
+  const [minReps, setMinReps] = useState('2');
+  const [expandedTrecho, setExpandedTrecho] = useState<string | null>(null);
+
+  function loadReincidencias() {
+    setLoading(true);
+    setErrorMsg(null);
+    api
+      .get<ReincidenciasResponse>('/api/relatorio/anop/reincidencias', {
+        period,
+        date_from: period === 'custom' && dateFrom ? dateFrom : undefined,
+        date_to: period === 'custom' && dateTo ? dateTo : undefined,
+        search: search.trim() || undefined,
+        causa: causaFilter || undefined,
+        min_reps: minReps,
+      })
+      .then(setData)
+      .catch((err) => {
+        setErrorMsg(err instanceof ApiError ? err.message : 'Erro ao carregar reincidências de REC.');
+      })
+      .finally(() => setLoading(false));
+  }
+
+  useEffect(() => {
+    const t = setTimeout(loadReincidencias, search ? 280 : 0);
+    return () => clearTimeout(t);
+  }, [period, dateFrom, dateTo, search, causaFilter, minReps]);
+
+  function handleExportCsv() {
+    const q = new URLSearchParams();
+    q.set('period', period);
+    if (period === 'custom' && dateFrom) q.set('date_from', dateFrom);
+    if (period === 'custom' && dateTo) q.set('date_to', dateTo);
+    if (search.trim()) q.set('search', search.trim());
+    if (causaFilter) q.set('causa', causaFilter);
+    q.set('min_reps', minReps);
+    window.location.href = `/api/relatorio/anop/reincidencias/export?${q.toString()}`;
+  }
+
+  const items = data?.items || [];
+  const topTrecho = items[0] || null;
+
+  return (
+    <div className="space-y-4">
+      {/* Filtros do Modo Reincidência */}
+      <Card className="p-4 bg-[#0F1422] border-white/10 space-y-3">
+        <div className="flex items-center justify-between gap-3 flex-wrap">
+          <div>
+            <h3 className="text-sm font-bold text-white flex items-center gap-2">
+              <Flame className="w-4 h-4 text-red-400" />
+              Modo Reincidência — Base REC do Buscador (por Trecho)
+            </h3>
+            <p className="text-[11px] text-slate-400 mt-0.5">
+              Identifica os trechos (ex.: RJO/IP/39568) que mais repetiram no período selecionado e suas respectivas causas.
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <Button
+              variant="outline"
+              onClick={loadReincidencias}
+              className="border-white/10 text-slate-200 text-xs"
+            >
+              <RefreshCw className="w-3.5 h-3.5 mr-1.5" /> Atualizar
+            </Button>
+            <Button
+              onClick={handleExportCsv}
+              className="bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold"
+            >
+              <Download className="w-3.5 h-3.5 mr-1.5" /> Exportar (.csv)
+            </Button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end">
+          <div>
+            <label className="text-[11px] font-semibold text-slate-400 block mb-1">Período</label>
+            <Select
+              value={period}
+              onChange={(e) => setPeriod(e.target.value as any)}
+              className="bg-[#090D16] border-white/10 text-slate-100 text-xs"
+            >
+              <option value="12m">Último 1 Ano (12 meses)</option>
+              <option value="6m">Últimos 6 Meses</option>
+              <option value="3m">Últimos 3 Meses</option>
+              <option value="current">Mês Corrente</option>
+              <option value="all">Todo o Histórico</option>
+              <option value="custom">Período Personalizado</option>
+            </Select>
+          </div>
+
+          <div>
+            <label className="text-[11px] font-semibold text-slate-400 block mb-1">Causa</label>
+            <Select
+              value={causaFilter}
+              onChange={(e) => setCausaFilter(e.target.value)}
+              className="bg-[#090D16] border-white/10 text-slate-100 text-xs"
+            >
+              <option value="">Todas as Causas</option>
+              {(data?.causas_options || []).map((c) => (
+                <option key={c} value={c}>
+                  {c}
+                </option>
+              ))}
+            </Select>
+          </div>
+
+          <div>
+            <label className="text-[11px] font-semibold text-slate-400 block mb-1">Mín. Repetições</label>
+            <Select
+              value={minReps}
+              onChange={(e) => setMinReps(e.target.value)}
+              className="bg-[#090D16] border-white/10 text-slate-100 text-xs"
+            >
+              <option value="2">2 ou mais vezes</option>
+              <option value="3">3 ou mais vezes</option>
+              <option value="5">5 ou mais vezes</option>
+              <option value="10">10 ou mais vezes</option>
+              <option value="1">Todas (1+)</option>
+            </Select>
+          </div>
+
+          <div>
+            <label className="text-[11px] font-semibold text-slate-400 block mb-1">Buscar Trecho / Causa</label>
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <Input
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Ex: RJO/IP/39568, curto circuito..."
+                className="pl-8 bg-[#090D16] border-white/10 text-slate-100 text-xs"
+              />
+            </div>
+          </div>
+        </div>
+
+        {period === 'custom' && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+            <div>
+              <label className="text-[11px] font-semibold text-slate-400 block mb-1">Data Inicial</label>
+              <Input
+                type="date"
+                value={dateFrom}
+                onChange={(e) => setDateFrom(e.target.value)}
+                className="bg-[#090D16] border-white/10 text-slate-100 text-xs"
+              />
+            </div>
+            <div>
+              <label className="text-[11px] font-semibold text-slate-400 block mb-1">Data Final</label>
+              <Input
+                type="date"
+                value={dateTo}
+                onChange={(e) => setDateTo(e.target.value)}
+                className="bg-[#090D16] border-white/10 text-slate-100 text-xs"
+              />
+            </div>
+          </div>
+        )}
+      </Card>
+
+      {/* KPIs */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <Card className="p-4 bg-[#0F1422] border-white/10">
+          <div className="text-[10px] uppercase tracking-wider text-slate-400 font-bold">Trechos Reincidentes</div>
+          <div className="text-2xl font-extrabold text-white font-mono mt-1">{data?.total_trechos ?? 0}</div>
+        </Card>
+        <Card className="p-4 bg-[#0F1422] border-white/10">
+          <div className="text-[10px] uppercase tracking-wider text-slate-400 font-bold">RECs no Período</div>
+          <div className="text-2xl font-extrabold text-sky-300 font-mono mt-1">{data?.total_recs_period ?? 0}</div>
+        </Card>
+        <Card className="p-4 bg-[#0F1422] border-red-500/30">
+          <div className="text-[10px] uppercase tracking-wider text-red-300 font-bold">Maior Reincidência</div>
+          <div className="text-lg font-extrabold text-red-400 font-mono mt-1 truncate" title={topTrecho?.trecho || ''}>
+            {topTrecho ? `${topTrecho.trecho} · ${topTrecho.reincidencias}x` : '-'}
+          </div>
+        </Card>
+      </div>
+
+      {errorMsg && (
+        <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-300">
+          {errorMsg}
+        </div>
+      )}
+
+      {/* Tabela de Reincidências */}
+      <Card className="overflow-hidden bg-[#0F1422] border-white/10">
+        <div className="overflow-x-auto">
+          <table className="w-full text-xs text-left border-collapse">
+            <thead>
+              <tr className="bg-white/[0.04] text-slate-300 border-b border-white/10">
+                <th className="py-2.5 px-3 font-bold text-center">#</th>
+                <th className="py-2.5 px-3 font-bold">Trecho</th>
+                <th className="py-2.5 px-3 font-bold text-center">Repetições</th>
+                <th className="py-2.5 px-3 font-bold">Causas Identificadas</th>
+                <th className="py-2.5 px-3 font-bold">SubCluster</th>
+                <th className="py-2.5 px-3 font-bold">Logradouro</th>
+                <th className="py-2.5 px-3 font-bold text-center">1ª → Última</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-white/5">
+              {loading ? (
+                <tr>
+                  <td colSpan={7} className="py-10 text-center text-slate-400">
+                    Analisando base de RECs do Buscador...
+                  </td>
+                </tr>
+              ) : items.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="py-10 text-center text-slate-400">
+                    Nenhuma reincidência encontrada para os filtros selecionados.
+                  </td>
+                </tr>
+              ) : (
+                items.map((it, idx) => {
+                  const isExpanded = expandedTrecho === it.trecho;
+                  return (
+                    <tr
+                      key={it.trecho}
+                      onClick={() => setExpandedTrecho(isExpanded ? null : it.trecho)}
+                      className="hover:bg-white/[0.03] cursor-pointer transition-colors"
+                    >
+                      <td className="py-2.5 px-3 text-center font-mono text-slate-400">{idx + 1}</td>
+                      <td className="py-2.5 px-3 font-mono font-bold text-white whitespace-nowrap">
+                        <div>{it.trecho}</div>
+                        {isExpanded && it.chamados.length > 0 && (
+                          <div className="text-[10px] font-normal text-sky-300 mt-1 max-w-xs whitespace-normal">
+                            RECs: {it.chamados.join(', ')}
+                          </div>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-3 text-center">
+                        <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-extrabold font-mono bg-red-500/20 text-red-300 border border-red-500/40">
+                          {it.reincidencias}x
+                        </span>
+                      </td>
+                      <td className="py-2.5 px-3">
+                        <div className="flex flex-wrap gap-1">
+                          {it.causas.map((c) => (
+                            <span
+                              key={c.causa}
+                              className="px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-200 border border-amber-500/30 text-[11px]"
+                            >
+                              {c.causa} (<strong>{c.qtd}</strong>)
+                            </span>
+                          ))}
+                        </div>
+                      </td>
+                      <td className="py-2.5 px-3 text-slate-300 whitespace-nowrap">{it.subclusters}</td>
+                      <td className="py-2.5 px-3 text-slate-400 max-w-xs truncate" title={it.logradouro}>
+                        {it.logradouro}
+                      </td>
+                      <td className="py-2.5 px-3 text-center font-mono text-slate-300 whitespace-nowrap">
+                        {it.primeira_data} → {it.ultima_data}
+                      </td>
                     </tr>
                   );
                 })

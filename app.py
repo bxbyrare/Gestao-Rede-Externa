@@ -12448,10 +12448,10 @@ def api_update_user(user_id):
 import unicodedata
 
 BUSCADOR_COLUMN_MAPS = {
-    'RAL': ['Bairro', 'RalAno', 'Tipo Equip', 'Bandeira', 'Distância', 'Ref', 'Logradouro', 'Data', 'Status'],
-    'REC': ['Bairro', 'Chamado', 'Tecnologia', 'Tipo', 'Distância', 'Ref', 'Logradouro', 'Data', 'Status'],
-    'HFC': ['Bairro', 'Ticket T', 'Nodename', 'Node', 'Distância', 'Ref', 'Logradouro', 'Data', 'Status'],
-    'GPON': ['Bairro', 'Ticket T', 'OLT', 'Slot PON', 'Distância', 'Ref', 'Logradouro', 'Data', 'Status']
+    'RAL': ['Trecho', 'RalAno', 'Tipo Equip', 'Bandeira', 'Distância', 'Ref', 'Logradouro', 'Data', 'Status'],
+    'REC': ['Trecho', 'Chamado', 'Tecnologia', 'Tipo', 'Distância', 'Ref', 'Logradouro', 'Data', 'Status'],
+    'HFC': ['Trecho', 'Ticket T', 'Nodename', 'Node', 'Distância', 'Ref', 'Logradouro', 'Data', 'Status'],
+    'GPON': ['Trecho', 'Ticket T', 'OLT', 'Slot PON', 'Distância', 'Ref', 'Logradouro', 'Data', 'Status']
 }
 
 def normalize_text_key(txt):
@@ -19155,7 +19155,7 @@ def _purge_grafana_bs_recs(cur):
     """)
 
 def _grafana_extract_cf(cf_exec_raw):
-    parts = [p.strip().upper() for p in (cf_exec_raw or "").split("/")]
+    parts = [p.strip().upper() for p in (cf_exec_raw or "").split("/") if p.strip()]
     if len(parts) < 3:
         return None
     area_prefix = parts[1]
@@ -19272,7 +19272,7 @@ def _parse_grafana_rows_to_tickets(rows, kind, parsed_tickets):
                 "abertura_dt": _grafana_parse_abertura(abertura_raw),
                 "duracao_raw": (row.get("Duração") or "")[:60],
                 "resp_code": (row.get("Resp.") or "")[:40],
-                "tecnico_csv": (row.get("Técn.") or "")[:120],
+                "tecnico_csv": (row.get("Técn.") or row.get("Técnico") or "")[:120],
                 "anatel": (row.get("Anatel") or "")[:30],
                 "prejuizo": (row.get("Prejuízo") or "")[:30],
             }
@@ -20063,169 +20063,153 @@ def api_grafana_sync():
 GRAFANA_COLLECTOR_BUFFERS = {}
 
 
-def _norm_sir_header_key(h):
+def _sir_extract_html_table_rows(html_text):
+    """Extrai linhas de tabelas HTML do SIR suportando tabelas aninhadas, &nbsp; e tags internas."""
+    from html.parser import HTMLParser
+
+    class _SirTableParser(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.rows = []
+            self._row_stack = []
+            self._cell_stack = []
+            self._skip_depth = 0
+
+        def handle_starttag(self, tag, attrs):
+            t = tag.lower()
+            if t in ("script", "style"):
+                self._skip_depth += 1
+                return
+            if self._skip_depth > 0:
+                return
+            if t == "tr":
+                self._row_stack.append([])
+            elif t in ("td", "th") and self._row_stack:
+                self._cell_stack.append([])
+            elif t == "br" and self._cell_stack:
+                self._cell_stack[-1].append(" ")
+
+        def handle_endtag(self, tag):
+            t = tag.lower()
+            if t in ("script", "style"):
+                if self._skip_depth > 0:
+                    self._skip_depth -= 1
+                return
+            if self._skip_depth > 0:
+                return
+            if t in ("td", "th") and self._cell_stack:
+                raw_txt = "".join(self._cell_stack.pop()).replace("\x00", "").replace("\xa0", " ")
+                cell_text = " ".join(raw_txt.split())
+                if self._row_stack:
+                    self._row_stack[-1].append(cell_text)
+            elif t == "tr" and self._row_stack:
+                row = self._row_stack.pop()
+                if any(c != "" for c in row):
+                    self.rows.append(row)
+                    if self._cell_stack:
+                        self._cell_stack[-1].append(" " + " ".join(c for c in row if c) + " ")
+
+        def handle_data(self, data):
+            if self._skip_depth > 0 or not data:
+                return
+            if self._cell_stack:
+                self._cell_stack[-1].append(data)
+
+    if isinstance(html_text, (bytes, bytearray)):
+        raw_bytes = bytes(html_text)
+        text = None
+        for enc in ("utf-8-sig", "utf-8", "cp1252", "latin-1"):
+            try:
+                text = raw_bytes.decode(enc)
+                break
+            except UnicodeDecodeError:
+                continue
+        if text is None:
+            text = raw_bytes.decode("utf-8-sig", errors="replace")
+    else:
+        text = str(html_text or "")
+
+    parser = _SirTableParser()
+    parser.feed(text.replace("\x00", ""))
+    parser.close()
+    return parser.rows
+
+
+def _sir_canonical_header(header_cell):
+    """Normaliza variações de cabeçalho do SIR (espaços, &nbsp;, pontos, acentos) para as chaves padrão."""
+    raw = " ".join(str(header_cell or "").replace("\xa0", " ").split()).strip()
+    if not raw:
+        return ""
     import unicodedata as _ud
-    s = _ud.normalize("NFKD", str(h or "")).encode("ascii", "ignore").decode("ascii")
-    s = re.sub(r"[^a-z0-9]+", "", s.lower())
+    norm = "".join(
+        ch for ch in _ud.normalize("NFKD", raw.lower())
+        if not _ud.combining(ch)
+    )
+    compact = re.sub(r"[\s.:_-]+", "", norm)
     mapping = {
         "numrecup": "Num.Recup.",
-        "nrecup": "Num.Recup.",
+        "norecup": "Num.Recup.",
+        "numrec": "Num.Recup.",
         "numerorecup": "Num.Recup.",
         "recup": "Num.Recup.",
         "cfexec": "CF Exec.",
+        "cfexecucao": "CF Exec.",
         "cf": "CF Exec.",
-        "abertura": "Abertura",
-        "dtabertura": "Abertura",
-        "designacao": "Designação",
         "tiporal": "Tipo Ral",
-        "cliente": "Cliente",
-        "anorm": "Anorm.",
+        "tipo": "Tipo Ral",
+        "designacao": "Designação",
+        "abertura": "Abertura",
         "duracao": "Duração",
+        "anorm": "Anorm.",
         "resp": "Resp.",
         "tecn": "Técn.",
         "tecnico": "Técnico",
+        "cliente": "Cliente",
         "anatel": "Anatel",
         "prejuizo": "Prejuízo",
+        "item": "Item",
+        "ass": "Ass.",
+        "prior": "Prior.",
+        "pontos": "Pontos",
     }
-    return mapping.get(s, str(h or "").strip())
+    return mapping.get(compact, raw)
 
 
-def _sir_extract_html_table_rows_tolerant(html_text):
-    """Extrai linhas de tabelas HTML do SIR mesmo quando <tr>, <td> ou <th> não são fechados (ColdFusion)."""
-    import html as _html
-    text = str(html_text or "").replace("\x00", "")
-    text = re.sub(r"<!--[\s\S]*?-->", " ", text)
-    text = re.sub(r"<script\b[^>]*>[\s\S]*?</script>", " ", text, flags=re.IGNORECASE)
-    text = re.sub(r"<style\b[^>]*>[\s\S]*?</style>", " ", text, flags=re.IGNORECASE)
-
-    # Quebra por <tr ...> sem depender de </tr>
-    tr_chunks = re.split(r"<tr\b[^>]*>", text, flags=re.IGNORECASE)
-    rows = []
-    for chunk in tr_chunks[1:]:
-        # Para no fechamento da linha ou fim de tabela para não vazar rodapé
-        chunk = re.split(r"</tr>|</table>", chunk, maxsplit=1, flags=re.IGNORECASE)[0]
-        cell_chunks = re.split(r"<t[dh]\b[^>]*>", chunk, flags=re.IGNORECASE)
-        if len(cell_chunks) <= 1:
-            continue
-        cells = []
-        for c in cell_chunks[1:]:
-            c = re.split(r"</t[dh]>", c, maxsplit=1, flags=re.IGNORECASE)[0]
-            c = re.sub(r"<br\s*/?>", " ", c, flags=re.IGNORECASE)
-            c = re.sub(r"<[^>]+>", " ", c)
-            c = _html.unescape(c).replace("\xa0", " ")
-            c = re.sub(r"\s+", " ", c).strip()
-            cells.append(c)
-        if any(cells):
-            rows.append(cells)
-    return rows
+_SIR_TICKET_RE = re.compile(r"\b(?:RAL|REC)\s*-\s*\d{3,10}\s*/\s*\d{4}\b", re.IGNORECASE)
+_SIR_NUM_ONLY_RE = re.compile(r"\b\d{4,10}/\d{4}\b")
+_SIR_CF_RE = re.compile(r"\bR[A-Z0-9]+/[A-Z0-9\s]{2,10}/[A-Z0-9\s]{2,10}(?:/[A-Z0-9\s]+)*", re.IGNORECASE)
+_SIR_DT_RE = re.compile(r"\b\d{2}/\d{2}/\d{4}[\s\-]+\d{2}:\d{2}\b")
 
 
-def _sir_fallback_row_dict(cells):
-    """Extrai um ticket SIR por padrão de célula caso o cabeçalho da tabela não tenha sido detectado."""
-    num_recup = ""
-    cf_exec = ""
-    abertura = ""
-    is_qual = False
-    is_rec = False
-    is_ral = False
-
-    for c in cells:
-        up = c.upper()
-        if not num_recup:
-            m_num = re.search(r"\b((?:RAL|REC)-\d{4,10}/\d{4})\b", up)
-            if m_num:
-                num_recup = m_num.group(1)
-            else:
-                m_short = re.search(r"\b(\d{5,8}/\d{4})\b", up)
-                if m_short:
-                    num_recup = m_short.group(1)
-        if not cf_exec:
-            m_cf = re.search(r"\b(R[CT]\s*/\s*[A-Z0-9]+\s*/\s*[A-Z0-9]{2,5}(?:\s*/\s*[A-Z0-9]+)*)", up)
-            if m_cf:
-                cf_exec = re.sub(r"\s*/\s*", "/", m_cf.group(1)).strip()
-        if not abertura:
-            m_dt = re.search(r"\b(\d{2}/\d{2}/\d{4}\s+\d{2}:\d{2}(?::\d{2})?)\b", c)
-            if m_dt:
-                abertura = m_dt.group(1)
-        if "QUALIDADE" in up or "QUAL." in up:
-            is_qual = True
-
-    if not num_recup or not cf_exec:
-        return None, None
-
-    if num_recup.startswith("REC-"):
-        is_rec = True
-    elif num_recup.startswith("RAL-"):
-        is_ral = True
-    elif len(cells) >= 9 and not any(x in " ".join(cells).upper() for x in ("FOTÔNICA", "FOTONICA", "BACKBONE", "COLETOR", "QUALIDADE")):
-        is_rec = True
-    else:
-        is_ral = True
-
-    row_dict = {
-        "Num.Recup.": num_recup,
-        "CF Exec.": cf_exec,
-        "Abertura": abertura,
-    }
-    if is_qual:
-        row_dict["Tipo Ral"] = "QUALIDADE"
-    elif is_rec:
-        # Layout típico REC: Prior, Pontos, Num.Recup., Cliente, Designação, Abertura, CF Exec., Resp., Técn.
-        if len(cells) >= 5:
-            row_dict["Cliente"] = cells[3] if "REC-" in (cells[2].upper() if len(cells) > 2 else "") else ""
-            row_dict["Designação"] = cells[4] if len(cells) > 4 else ""
-        if len(cells) >= 8:
-            row_dict["Resp."] = cells[7]
-        if len(cells) >= 9:
-            row_dict["Técn."] = cells[8]
-    else:
-        # Layout típico RAL: Designação, Tipo Ral, Anorm., Num.Recup., Abertura, Duração, Item, CF Exec., Ass., Técn., Resp., Anatel, Prejuízo
-        if len(cells) >= 4 and "RAL-" in cells[3].upper():
-            row_dict["Designação"] = cells[0]
-            row_dict["Tipo Ral"] = cells[1]
-            row_dict["Anorm."] = cells[2]
-            row_dict["Duração"] = cells[5] if len(cells) > 5 else ""
-            row_dict["Técn."] = cells[9] if len(cells) > 9 else ""
-            row_dict["Resp."] = cells[10] if len(cells) > 10 else ""
-            row_dict["Anatel"] = cells[11] if len(cells) > 11 else ""
-            row_dict["Prejuízo"] = cells[12] if len(cells) > 12 else ""
-
-    return ("REC" if is_rec else "RAL"), row_dict
+def _sir_normalize_ticket_str(val):
+    return re.sub(r"\s+", "", str(val or "")).upper()
 
 
-def _sir_table_rows_to_dicts(raw_rows):
+def _sir_table_rows_to_dicts(raw_rows, default_kind=None):
     """Converte linhas de tabela HTML (list[list[str]]) do SIR em dicts compatíveis com _parse_grafana_rows_to_tickets."""
     ral_rows = []
     rec_rows = []
-    seen_keys = set()
     headers = None
-    for row in raw_rows:
+    for row in (raw_rows or []):
         if isinstance(row, dict):
-            normed = {_norm_sir_header_key(k): v for k, v in row.items()}
-            num = str(normed.get("Num.Recup.") or "").strip()
-            cf = str(normed.get("CF Exec.") or "").strip()
-            if not num or not cf:
-                continue
-            is_rec = num.upper().startswith("REC-") or (bool(normed.get("Cliente")) and not normed.get("Tipo Ral"))
-            kind_key = ("REC" if is_rec else "RAL", num.upper())
-            if kind_key in seen_keys:
-                continue
-            seen_keys.add(kind_key)
-            if is_rec:
-                rec_rows.append(normed)
+            if default_kind == "REC":
+                rec_rows.append(row)
+            elif default_kind == "RAL":
+                ral_rows.append(row)
+            elif row.get("Cliente") and not row.get("Tipo Ral"):
+                rec_rows.append(row)
             else:
-                ral_rows.append(normed)
+                ral_rows.append(row)
             continue
         if not isinstance(row, (list, tuple)) or len(row) < 3:
             continue
-        cells = [str(c or "").strip() for c in row]
-        joined_low = " ".join(cells).lower()
-        joined_norm = re.sub(r"[^a-z0-9]+", "", joined_low)
-        # Detecta linha de cabeçalho do SIR (RAL ou REC)
-        if ("numrecup" in joined_norm or "cfexec" in joined_norm) and (
-            "abertura" in joined_norm or "designa" in joined_norm or "resp" in joined_norm or "cliente" in joined_norm
-        ):
-            headers = [_norm_sir_header_key(c) for c in cells]
+        cells = [" ".join(str(c or "").replace("\xa0", " ").split()) for c in row]
+        canon_cells = [_sir_canonical_header(c) for c in cells]
+        canon_set = set(canon_cells)
+
+        # Detecta linha real de cabeçalho da tabela de tarefas do SIR
+        if "Num.Recup." in canon_set and ("CF Exec." in canon_set or "Abertura" in canon_set or "Designação" in canon_set):
+            headers = canon_cells
             continue
 
         row_dict = {}
@@ -20234,28 +20218,69 @@ def _sir_table_rows_to_dicts(raw_rows):
                 if h and idx < len(cells):
                     row_dict[h] = cells[idx]
 
-        if row_dict.get("Num.Recup.") and row_dict.get("CF Exec."):
-            num = str(row_dict["Num.Recup."]).strip()
-            is_rec = num.upper().startswith("REC-") or (bool(row_dict.get("Cliente")) and not row_dict.get("Tipo Ral"))
-            kind_key = ("REC" if is_rec else "RAL", num.upper())
-            if kind_key not in seen_keys:
-                seen_keys.add(kind_key)
-                if is_rec:
-                    rec_rows.append(row_dict)
-                else:
-                    ral_rows.append(row_dict)
+        # Fallback por padrão de conteúdo caso o cabeçalho esteja ausente ou desalinhado
+        num_raw = row_dict.get("Num.Recup.") or ""
+        m_full = _SIR_TICKET_RE.search(num_raw)
+        m_num = _SIR_NUM_ONLY_RE.search(num_raw) if not m_full else None
+        if m_full:
+            num_val = _sir_normalize_ticket_str(m_full.group(0))
+            row_dict["Num.Recup."] = num_val
+        elif m_num:
+            num_val = _sir_normalize_ticket_str(m_num.group(0))
+            row_dict["Num.Recup."] = num_val
+        else:
+            num_val = ""
+            for c in cells:
+                m = _SIR_TICKET_RE.search(c)
+                if m:
+                    num_val = _sir_normalize_ticket_str(m.group(0))
+                    row_dict["Num.Recup."] = num_val
+                    break
+            if not num_val:
+                for c in cells:
+                    m = _SIR_NUM_ONLY_RE.search(c)
+                    if m:
+                        num_val = _sir_normalize_ticket_str(m.group(0))
+                        row_dict["Num.Recup."] = num_val
+                        break
+        if not num_val:
             continue
 
-        # Fallback por padrão de célula se o cabeçalho não bateu ou colunas deslocaram
-        fb_kind, fb_dict = _sir_fallback_row_dict(cells)
-        if fb_dict:
-            kind_key = (fb_kind, str(fb_dict["Num.Recup."]).strip().upper())
-            if kind_key not in seen_keys:
-                seen_keys.add(kind_key)
-                if fb_kind == "REC":
-                    rec_rows.append(fb_dict)
-                else:
-                    ral_rows.append(fb_dict)
+        cf_val = row_dict.get("CF Exec.") or ""
+        if "/" not in cf_val or not _grafana_extract_cf(cf_val):
+            for c in cells:
+                m_cf = _SIR_CF_RE.search(c)
+                if m_cf:
+                    cand_cf = m_cf.group(0).strip()
+                    if _grafana_extract_cf(cand_cf):
+                        row_dict["CF Exec."] = cand_cf
+                        break
+                    if not row_dict.get("CF Exec."):
+                        row_dict["CF Exec."] = cand_cf
+
+        if not (row_dict.get("Abertura") or "").strip():
+            for c in cells:
+                if _SIR_DT_RE.search(c):
+                    row_dict["Abertura"] = c
+                    break
+
+        num_up = num_val.upper()
+        if num_up.startswith("REC-"):
+            rec_rows.append(row_dict)
+        elif num_up.startswith("RAL-"):
+            ral_rows.append(row_dict)
+        elif default_kind == "REC":
+            rec_rows.append(row_dict)
+        elif default_kind == "RAL":
+            ral_rows.append(row_dict)
+        elif "Cliente" in row_dict and "Tipo Ral" not in row_dict:
+            rec_rows.append(row_dict)
+        elif headers and "Cliente" in headers and "Tipo Ral" not in headers:
+            rec_rows.append(row_dict)
+        else:
+            if not row_dict.get("Tipo Ral") and any("QUALIDADE" in c.upper() for c in cells):
+                row_dict["Tipo Ral"] = "QUALIDADE"
+            ral_rows.append(row_dict)
     return ral_rows, rec_rows
 
 
@@ -20286,94 +20311,99 @@ def api_grafana_sir_ingest():
     if not provided_token or not _hmac.compare_digest(provided_token, expected_token):
         return jsonify({"error": "Token de sincronização inválido ou ausente."}), 401
 
-    stage = "parse_json"
+    body = request.get_json(silent=True) or {}
+    collector_id = str(body.get('collector_id') or 'default')[:80]
+    html = ''
+    html_b64 = body.get('html_b64') or ''
+    if isinstance(html_b64, str) and html_b64.strip():
+        import base64 as _b64
+        try:
+            html = _b64.b64decode(html_b64.strip()).decode('utf-8', errors='replace')
+        except Exception:
+            return jsonify({"error": "Payload html_b64 inválido."}), 400
+    else:
+        html = body.get('html') or ''
+
+    body_rec_rows = body.get('rec_rows') if isinstance(body.get('rec_rows'), list) else []
+    body_ral_rows = body.get('ral_rows') if isinstance(body.get('ral_rows'), list) else []
+    body_rows = body.get('rows') if isinstance(body.get('rows'), list) else []
+
+    if (not isinstance(html, str) or not html.strip()) and not body_rec_rows and not body_ral_rows and not body_rows:
+        return jsonify({"error": "HTML do SIR vazio."}), 400
+
+    now_brt = _grafana_now_brt()
+    raw_rows = _sir_extract_html_table_rows(html) if (isinstance(html, str) and html.strip()) else []
+    if not raw_rows and not body_rec_rows and not body_ral_rows and not body_rows:
+        return jsonify({"error": "Nenhuma tabela encontrada no HTML do SIR."}), 400
+
+    ral_rows, rec_rows = _sir_table_rows_to_dicts(raw_rows) if raw_rows else ([], [])
+
+    if body_ral_rows:
+        ral_extra, _ = _sir_table_rows_to_dicts(body_ral_rows, default_kind="RAL")
+        if len(ral_extra) > len(ral_rows):
+            ral_rows = ral_extra
+    if body_rec_rows:
+        _, rec_extra = _sir_table_rows_to_dicts(body_rec_rows, default_kind="REC")
+        if len(rec_extra) > len(rec_rows):
+            rec_rows = rec_extra
+
+    if not ral_rows and not rec_rows and body_rows:
+        ral_from_rows, rec_from_rows = _sir_table_rows_to_dicts(body_rows)
+        ral_rows = ral_from_rows
+        rec_rows = rec_from_rows
+        if not raw_rows:
+            raw_rows = body_rows
+
+    # Separa linhas RAL (inclui QUALIDADE) e REC
+    parsed_local = {}
+    if ral_rows:
+        _parse_grafana_rows_to_tickets(ral_rows, "RAL", parsed_local)
+    if rec_rows:
+        _parse_grafana_rows_to_tickets(rec_rows, "REC", parsed_local)
+
+    cfs_local = sorted({v.get("cf") for v in parsed_local.values() if v.get("cf")})
+
+    # Atualiza buffer deste coletor e remove coletores inativos (> 25 min)
+    cutoff = now_brt - _grafana_timedelta(minutes=25)
+    c_name = str(body.get('collector_name') or '').strip()[:60]
+    c_kind = str(body.get('collector_kind') or 'extension').strip()[:20]
+    c_net = str(body.get('sir_network') or '').strip()[:30]
+    GRAFANA_COLLECTOR_BUFFERS[collector_id] = {
+        "ts": now_brt,
+        "cfs": set(cfs_local),
+        "tickets": parsed_local,
+        "name": c_name,
+        "kind": c_kind,
+        "net": c_net,
+    }
+    stale_ids = [cid for cid, info in GRAFANA_COLLECTOR_BUFFERS.items() if info["ts"] < cutoff]
+    for cid in stale_ids:
+        GRAFANA_COLLECTOR_BUFFERS.pop(cid, None)
+
+    # Mescla todos os coletores ativos por CF (coletor mais recente prevalece na sua CF)
+    merged_tickets = {}
+    ordered_collectors = sorted(GRAFANA_COLLECTOR_BUFFERS.values(), key=lambda x: x["ts"])
+    for c_info in ordered_collectors:
+        for tkey, tval in c_info["tickets"].items():
+            merged_tickets[tkey] = tval
+
+    if not merged_tickets:
+        return jsonify({
+            "success": True,
+            "db_saved": False,
+            "warning": f"Tabela recebida sem linhas válidas de RAL/REC (raw:{len(raw_rows)} ral:{len(ral_rows)} rec:{len(rec_rows)}).",
+            "cfs_collected": cfs_local,
+            "active_collectors": len(GRAFANA_COLLECTOR_BUFFERS),
+            "raw_rows_count": len(raw_rows),
+            "ral_rows_count": len(ral_rows),
+            "rec_rows_count": len(rec_rows),
+            "counts": {"ral": 0, "rec": 0, "qual": 0, "assoc": 0},
+        }), 200
+
     conn = None
     cur = None
     locked = False
     try:
-        body = request.get_json(silent=True) or {}
-        collector_id = str(body.get('collector_id') or 'default')[:80]
-        direct_rows = body.get('rows') if isinstance(body.get('rows'), list) else []
-        html = ''
-        html_b64 = body.get('html_b64') or ''
-        stage = "decode_html"
-        if isinstance(html_b64, str) and html_b64.strip():
-            import base64 as _b64
-            try:
-                html = _b64.b64decode(html_b64.strip()).decode('utf-8', errors='replace')
-            except Exception:
-                return jsonify({"error": "Payload html_b64 inválido."}), 400
-        else:
-            html = body.get('html') or ''
-        if (not isinstance(html, str) or not html.strip()) and not direct_rows:
-            return jsonify({"error": "HTML do SIR vazio."}), 400
-
-        now_brt = _grafana_now_brt()
-        saved_at_str = now_brt.strftime("%d/%m/%Y %H:%M:%S")
-        stage = "extract_rows"
-        raw_rows = list(direct_rows)
-        if isinstance(html, str) and html.strip():
-            tolerant_rows = _sir_extract_html_table_rows_tolerant(html)
-            if tolerant_rows:
-                raw_rows.extend(tolerant_rows)
-            else:
-                raw_rows.extend(_sgo_extract_html_table_rows(html.encode('utf-8', errors='ignore')))
-        if not raw_rows:
-            return jsonify({"error": "Nenhuma tabela encontrada no HTML do SIR."}), 400
-
-        stage = "parse_tickets"
-        ral_rows, rec_rows = _sir_table_rows_to_dicts(raw_rows)
-
-        # Separa linhas RAL (inclui QUALIDADE) e REC
-        parsed_local = {}
-        if ral_rows:
-            _parse_grafana_rows_to_tickets(ral_rows, "RAL", parsed_local)
-        if rec_rows:
-            _parse_grafana_rows_to_tickets(rec_rows, "REC", parsed_local)
-
-        cfs_local = sorted({v.get("cf") for v in parsed_local.values() if v.get("cf")})
-
-        # Atualiza buffer deste coletor e remove coletores inativos (> 25 min)
-        cutoff = now_brt - _grafana_timedelta(minutes=25)
-        c_name = str(body.get('collector_name') or '').strip()[:60]
-        c_kind = str(body.get('collector_kind') or 'extension').strip()[:20]
-        c_net = str(body.get('sir_network') or '').strip()[:30]
-        GRAFANA_COLLECTOR_BUFFERS[collector_id] = {
-            "ts": now_brt,
-            "cfs": set(cfs_local),
-            "tickets": parsed_local,
-            "name": c_name,
-            "kind": c_kind,
-            "net": c_net,
-        }
-        stale_ids = [cid for cid, info in GRAFANA_COLLECTOR_BUFFERS.items() if info["ts"] < cutoff]
-        for cid in stale_ids:
-            GRAFANA_COLLECTOR_BUFFERS.pop(cid, None)
-
-        # Mescla todos os coletores ativos por CF (coletor mais recente prevalece na sua CF)
-        merged_tickets = {}
-        ordered_collectors = sorted(GRAFANA_COLLECTOR_BUFFERS.values(), key=lambda x: x["ts"])
-        for c_info in ordered_collectors:
-            for tkey, tval in c_info["tickets"].items():
-                merged_tickets[tkey] = tval
-
-        if not merged_tickets:
-            sample_rows = [r[:6] for r in raw_rows if isinstance(r, (list, tuple)) and len(r) >= 4][:3]
-            return jsonify({
-                "success": True,
-                "db_saved": False,
-                "saved_at": saved_at_str,
-                "cfs_collected": cfs_local,
-                "active_collectors": len(GRAFANA_COLLECTOR_BUFFERS),
-                "raw_rows_count": len(raw_rows),
-                "ral_rows_count": len(ral_rows),
-                "rec_rows_count": len(rec_rows),
-                "sample_rows": sample_rows,
-                "counts": {"ral": 0, "rec": 0, "qual": 0, "assoc": 0},
-                "warning": f"Tabela recebida sem linhas válidas de RAL/REC (raw:{len(raw_rows)} ral:{len(ral_rows)} rec:{len(rec_rows)}).",
-            }), 200
-
-        stage = "db_connect"
         conn = get_db()
         cur = conn.cursor()
         _ensure_grafana_sync_meta_cols(cur)
@@ -20383,12 +20413,8 @@ def api_grafana_sir_ingest():
         if not locked:
             return jsonify({"error": "Sincronização em andamento."}), 409
 
-        stage = "db_apply"
         batch_res = _apply_grafana_ticket_batch(cur, merged_tickets, {"RAL", "REC"}, now_brt)
-        active_cnt = len(GRAFANA_COLLECTOR_BUFFERS)
-        net_tag = f" · {c_net}" if c_net else ""
-        collector_label = f"Atualizado pelo coletor · {saved_at_str}{net_tag}"[:150]
-        stage = "db_meta"
+        collector_label = "robo"
         cur.execute("""
             INSERT INTO grafana_sync_meta (
                 id, last_sync_at, last_sync_status, last_sync_error,
@@ -20419,7 +20445,7 @@ def api_grafana_sir_ingest():
         return jsonify({
             "success": True,
             "db_saved": True,
-            "saved_at": saved_at_str,
+            "saved_at": now_brt.strftime("%H:%M:%S"),
             "cfs_collected": cfs_local,
             "active_collectors": len(GRAFANA_COLLECTOR_BUFFERS),
             "counts": {
@@ -20433,10 +20459,8 @@ def api_grafana_sir_ingest():
         if conn:
             try: conn.rollback()
             except Exception: pass
-        import traceback as _tb
-        _tb.print_exc()
-        print(f"[SIR INGEST ERROR stage={stage}]", e)
-        return jsonify({"error": f"Falha na ingestão SIR ({stage}): {type(e).__name__}: {str(e)[:120]}"}), 500
+        print("[SIR INGEST ERROR]", e)
+        return jsonify({"error": f"Falha na ingestão SIR: {type(e).__name__}"}), 500
     finally:
         if locked and cur and conn:
             try:
@@ -21714,32 +21738,36 @@ def _sgo_extract_html_table_rows(raw_bytes):
         def __init__(self):
             super().__init__()
             self.rows = []
-            self._row_stack = []
-            self._cell_stack = []
+            self._cur_row = None
+            self._cur_cell = None
+            self._in_cell = False
 
         def handle_starttag(self, tag, attrs):
             t = tag.lower()
             if t == "tr":
-                self._row_stack.append([])
-            elif t in ("td", "th") and self._row_stack:
-                self._cell_stack.append([])
-            elif t == "br" and self._cell_stack:
-                self._cell_stack[-1].append(" ")
+                self._cur_row = []
+            elif t in ("td", "th") and self._cur_row is not None:
+                self._in_cell = True
+                self._cur_cell = []
+            elif t == "br" and self._in_cell and self._cur_cell is not None:
+                self._cur_cell.append(" ")
 
         def handle_endtag(self, tag):
             t = tag.lower()
-            if t in ("td", "th") and self._cell_stack:
-                cell_text = "".join(self._cell_stack.pop() or []).replace("\x00", "").strip()
-                if self._row_stack:
-                    self._row_stack[-1].append(cell_text)
-            elif t == "tr" and self._row_stack:
-                row = self._row_stack.pop()
-                if any(c != "" for c in row):
-                    self.rows.append(row)
+            if t in ("td", "th") and self._in_cell:
+                self._in_cell = False
+                cell_text = "".join(self._cur_cell or []).replace("\x00", "").strip()
+                if self._cur_row is not None:
+                    self._cur_row.append(cell_text)
+                self._cur_cell = None
+            elif t == "tr" and self._cur_row is not None:
+                if any(c != "" for c in self._cur_row):
+                    self.rows.append(self._cur_row)
+                self._cur_row = None
 
         def handle_data(self, data):
-            if self._cell_stack and data:
-                self._cell_stack[-1].append(data)
+            if self._in_cell and self._cur_cell is not None and data:
+                self._cur_cell.append(data)
 
     text = None
     for enc in ("utf-8-sig", "utf-8", "cp1252", "latin-1"):
@@ -22509,15 +22537,37 @@ def api_sgo_manual_upload():
         return jsonify({"error": f"Falha ao processar a planilha SGO enviada ({type(e).__name__})."}), 500
 
 
+@app.route('/api/sgo/sgo-extension.zip', methods=['GET'])
+@login_required
+def api_sgo_extension_zip():
+    """Empacota e entrega a extensão Chrome/Edge sgo-collector-extension para instalação em qualquer notebook."""
+    import zipfile
+    ext_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'sgo-collector-extension')
+    if not os.path.isdir(ext_dir):
+        return jsonify({"error": "Pasta da extensão SGO não encontrada no servidor."}), 404
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, 'w', zipfile.ZIP_DEFLATED) as zf:
+        for fname in os.listdir(ext_dir):
+            fpath = os.path.join(ext_dir, fname)
+            if os.path.isfile(fpath):
+                zf.write(fpath, arcname=os.path.join('sgo-collector-extension', fname))
+    buf.seek(0)
+    return Response(
+        buf.getvalue(),
+        mimetype='application/zip',
+        headers={'Content-Disposition': 'attachment; filename="sgo-collector-extension.zip"'},
+    )
+
+
 @app.route('/api/sgo/auto-ingest', methods=['POST'], strict_slashes=False)
 def api_sgo_auto_ingest():
     """
-    Endpoint automático para integração sem interferência humana (Power Automate / Task Scheduler / RPA).
-    Autenticado via header `X-SGO-Sync-Token` (ou `Authorization: Bearer <token>`) igual à env `SGO_SYNC_TOKEN`.
+    Endpoint automático para integração sem interferência humana (Coletor SGO / Power Automate / RPA).
+    Autenticado via header `X-SGO-Sync-Token` (ou `Authorization: Bearer <token>`) igual à env `SGO_SYNC_TOKEN` (ou `GRAFANA_SYNC_TOKEN`).
     Aceita arquivo multipart (`sgo_file`/`file`), JSON (`html`/`csv`) ou corpo bruto HTML/CSV.
     """
     import hmac as _hmac
-    expected_token = (os.environ.get('SGO_SYNC_TOKEN') or '').strip()
+    expected_token = (os.environ.get('SGO_SYNC_TOKEN') or os.environ.get('GRAFANA_SYNC_TOKEN') or '').strip()
     if not expected_token:
         return jsonify({"error": "SGO_SYNC_TOKEN não configurado no servidor."}), 503
 
@@ -22553,8 +22603,10 @@ def api_sgo_auto_ingest():
         if raw_rows == 0 or not parsed_tickets:
             return jsonify({"error": "Nenhum incidente SGO válido encontrado no conteúdo enviado."}), 400
 
-        uploader = _sgo_clean_str(request.headers.get('X-SGO-Source') or 'Automação SGO', 150) or 'Automação SGO'
+        uploader = _sgo_clean_str(request.headers.get('X-SGO-Source') or 'Coletor SGO', 150) or 'Coletor SGO'
         payload, status_code = _ingest_sgo_parsed_batch(parsed_tickets, uploader, now_brt, force_priority=False)
+        if status_code == 200:
+            log_action(None, uploader, f"Base SGO atualizada automaticamente ({len(parsed_tickets)} incidentes ativos)")
         return jsonify(payload), status_code
     except ValueError as ve:
         return jsonify({"error": str(ve)}), 400
@@ -25969,6 +26021,253 @@ def api_export_infra_presenca():
         if conn:
             try: conn.close()
             except Exception: pass
+
+
+# --------------------------------------------------------------------------
+# RELATÓRIO -> ANOP -> REINCIDÊNCIAS (BASE REC DO BUSCADOR)
+# --------------------------------------------------------------------------
+def _parse_buscador_rec_date(col3_val, col7_val):
+    for raw in (col3_val, col7_val):
+        s = str(raw or '').strip()
+        if not s or s == '-':
+            continue
+        s_date = s.split(' ')[0].split('T')[0].strip()
+        for fmt in ('%d/%m/%Y', '%Y-%m-%d', '%d-%m-%Y', '%d/%m/%y', '%Y/%m/%d'):
+            try:
+                dt = datetime.datetime.strptime(s_date, fmt).date()
+                if 2000 <= dt.year <= 2100:
+                    return dt
+            except Exception:
+                pass
+        m_my = re.match(r'^(\d{1,2})/(\d{2,4})$', s_date)
+        if m_my:
+            mo = int(m_my.group(1))
+            yr_raw = int(m_my.group(2))
+            yr = 2000 + yr_raw if yr_raw < 100 else yr_raw
+            if 1 <= mo <= 12 and 2000 <= yr <= 2100:
+                return datetime.date(yr, mo, 1)
+    return None
+
+
+def _compute_anop_reincidencias(cur, period='12m', date_from_s='', date_to_s='', search='', causa_filter='', min_reps=2):
+    cur.execute("""
+        SELECT col1, col2, col3, col4, col6, col7, col8, col9
+        FROM fault_searcher_records
+        WHERE topic = 'REC';
+    """)
+    rows = cur.fetchall()
+
+    today = datetime.date.today()
+    d_from = None
+    d_to = None
+    if period == 'custom':
+        try:
+            if date_from_s:
+                d_from = datetime.datetime.strptime(date_from_s, '%Y-%m-%d').date()
+        except Exception:
+            pass
+        try:
+            if date_to_s:
+                d_to = datetime.datetime.strptime(date_to_s, '%Y-%m-%d').date()
+        except Exception:
+            pass
+    elif period == 'current':
+        d_from = today.replace(day=1)
+        d_to = today
+    elif period == '3m':
+        d_from = today - datetime.timedelta(days=92)
+        d_to = today
+    elif period == '6m':
+        d_from = today - datetime.timedelta(days=183)
+        d_to = today
+    elif period == '12m':
+        d_from = today - datetime.timedelta(days=365)
+        d_to = today
+
+    grouped = {}
+    causas_all_set = set()
+    total_recs_period = 0
+
+    for r in rows:
+        trecho = str(r.get('col1') or '').strip()
+        if not trecho or trecho == '-' or trecho.upper() in ('NA', 'N/A', '#N/A'):
+            continue
+
+        dt = _parse_buscador_rec_date(r.get('col3'), r.get('col7'))
+        if (d_from or d_to):
+            if dt is None:
+                continue
+            if d_from and dt < d_from:
+                continue
+            if d_to and dt > d_to:
+                continue
+
+        causa = str(r.get('col9') or '').strip()
+        if not causa or causa == '-':
+            causa = 'Não informada'
+        causas_all_set.add(causa)
+
+        if causa_filter and causa.lower() != causa_filter.lower():
+            continue
+
+        total_recs_period += 1
+        key = trecho.upper()
+        if key not in grouped:
+            grouped[key] = {
+                'trecho': trecho,
+                'reincidencias': 0,
+                'causas_map': {},
+                'subclusters': set(),
+                'logradouros': {},
+                'chamados': [],
+                'min_dt': dt,
+                'max_dt': dt,
+            }
+        g = grouped[key]
+        g['reincidencias'] += 1
+        g['causas_map'][causa] = g['causas_map'].get(causa, 0) + 1
+
+        subc = str(r.get('col4') or '').strip()
+        if subc and subc != '-':
+            g['subclusters'].add(subc)
+
+        logr = str(r.get('col6') or '').strip()
+        if logr and logr != '-':
+            g['logradouros'][logr] = g['logradouros'].get(logr, 0) + 1
+
+        chamado = str(r.get('col2') or '').strip()
+        if chamado and chamado != '-' and len(g['chamados']) < 30 and chamado not in g['chamados']:
+            g['chamados'].append(chamado)
+
+        if dt:
+            if g['min_dt'] is None or dt < g['min_dt']:
+                g['min_dt'] = dt
+            if g['max_dt'] is None or dt > g['max_dt']:
+                g['max_dt'] = dt
+
+    search_low = search.strip().lower()
+    items = []
+    for g in grouped.values():
+        if g['reincidencias'] < min_reps:
+            continue
+
+        causas_sorted = sorted(g['causas_map'].items(), key=lambda x: (-x[1], x[0]))
+        causas_list = [{'causa': c, 'qtd': q} for c, q in causas_sorted]
+        causas_text = ', '.join(f"{c} ({q})" for c, q in causas_sorted)
+        subclusters_text = ', '.join(sorted(g['subclusters'])) if g['subclusters'] else '-'
+        top_logradouro = max(g['logradouros'].items(), key=lambda x: x[1])[0] if g['logradouros'] else '-'
+
+        if search_low:
+            hay = f"{g['trecho']} {causas_text} {subclusters_text} {top_logradouro} {' '.join(g['chamados'])}".lower()
+            if search_low not in hay:
+                continue
+
+        items.append({
+            'trecho': g['trecho'],
+            'reincidencias': g['reincidencias'],
+            'causas': causas_list,
+            'causas_text': causas_text,
+            'subclusters': subclusters_text,
+            'logradouro': top_logradouro,
+            'chamados': g['chamados'],
+            'primeira_data': g['min_dt'].strftime('%d/%m/%Y') if g['min_dt'] else '-',
+            'ultima_data': g['max_dt'].strftime('%d/%m/%Y') if g['max_dt'] else '-',
+        })
+
+    items.sort(key=lambda x: (-x['reincidencias'], x['trecho']))
+    return {
+        'items': items,
+        'causas_options': sorted(causas_all_set, key=lambda s: s.lower()),
+        'total_recs_period': total_recs_period,
+        'total_trechos': len(items),
+    }
+
+
+@app.route('/api/relatorio/anop/reincidencias', methods=['GET'], strict_slashes=False)
+@login_required
+def api_get_anop_reincidencias():
+    try:
+        period = (request.args.get('period') or '12m').strip().lower()
+        date_from = (request.args.get('date_from') or '').strip()
+        date_to = (request.args.get('date_to') or '').strip()
+        search = (request.args.get('search') or '').strip()
+        causa = (request.args.get('causa') or '').strip()
+        min_reps = request.args.get('min_reps', default=2, type=int) or 1
+
+        conn = get_db()
+        cur = conn.cursor()
+        res = _compute_anop_reincidencias(
+            cur,
+            period=period,
+            date_from_s=date_from,
+            date_to_s=date_to,
+            search=search,
+            causa_filter=causa,
+            min_reps=max(1, min_reps),
+        )
+        cur.close()
+        conn.close()
+        return jsonify(res), 200
+    except Exception as e:
+        print("Error fetching ANOP reincidencias:", e)
+        traceback.print_exc()
+        return jsonify({"error": "Erro ao calcular reincidências de REC."}), 500
+
+
+@app.route('/api/relatorio/anop/reincidencias/export', methods=['GET'], strict_slashes=False)
+@login_required
+def api_export_anop_reincidencias():
+    try:
+        period = (request.args.get('period') or '12m').strip().lower()
+        date_from = (request.args.get('date_from') or '').strip()
+        date_to = (request.args.get('date_to') or '').strip()
+        search = (request.args.get('search') or '').strip()
+        causa = (request.args.get('causa') or '').strip()
+        min_reps = request.args.get('min_reps', default=2, type=int) or 1
+
+        conn = get_db()
+        cur = conn.cursor()
+        res = _compute_anop_reincidencias(
+            cur,
+            period=period,
+            date_from_s=date_from,
+            date_to_s=date_to,
+            search=search,
+            causa_filter=causa,
+            min_reps=max(1, min_reps),
+        )
+        cur.close()
+        conn.close()
+
+        output = io.StringIO()
+        output.write('\ufeff')
+        writer = safe_csv_writer(output, delimiter=';')
+        writer.writerow([
+            "Posição", "Trecho", "Reincidências", "Causas", "Área / SubCluster",
+            "Logradouro / Endereço", "Primeira Ocorrência", "Última Ocorrência", "Chamados (REC)"
+        ])
+        for idx, it in enumerate(res['items'], start=1):
+            writer.writerow([
+                idx,
+                it['trecho'],
+                it['reincidencias'],
+                it['causas_text'],
+                it['subclusters'],
+                it['logradouro'],
+                it['primeira_data'],
+                it['ultima_data'],
+                ', '.join(it['chamados']),
+            ])
+
+        filename = f"anop_reincidencias_rec_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}.csv"
+        return Response(
+            output.getvalue().encode('utf-8-sig'),
+            mimetype="text/csv",
+            headers={"Content-Disposition": f"attachment; filename={filename}"},
+        )
+    except Exception as e:
+        print("Error exporting ANOP reincidencias:", e)
+        return jsonify({"error": "Erro ao exportar reincidências de REC."}), 500
 
 
 if __name__ == '__main__':
