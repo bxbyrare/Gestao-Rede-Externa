@@ -26552,6 +26552,45 @@ def _match_preventiva_area(area_name, text_upper):
     return False
 
 
+def _ensure_anop_ia_plans_table(cur):
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS anop_ia_plans (
+            id SERIAL PRIMARY KEY,
+            title VARCHAR(255) NOT NULL,
+            period VARCHAR(30) DEFAULT '12m',
+            area_filter VARCHAR(120) DEFAULT '',
+            rec_source_name VARCHAR(255) DEFAULT '',
+            notes TEXT DEFAULT '',
+            summary_json JSONB DEFAULT '{}'::jsonb,
+            proposals_json JSONB DEFAULT '[]'::jsonb,
+            reincidencias_json JSONB DEFAULT '[]'::jsonb,
+            causes_json JSONB DEFAULT '[]'::jsonb,
+            created_by_id INT,
+            created_by_name VARCHAR(150) DEFAULT '',
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        );
+    """)
+
+
+def _serialize_anop_ia_plan(p):
+    ca = p.get("created_at")
+    return {
+        "id": p["id"],
+        "title": p.get("title") or "",
+        "period": p.get("period") or "12m",
+        "area_filter": p.get("area_filter") or "",
+        "rec_source_name": p.get("rec_source_name") or "",
+        "notes": p.get("notes") or "",
+        "summary": p.get("summary_json") or {},
+        "proposals": p.get("proposals_json") or [],
+        "reincidencias": p.get("reincidencias_json") or [],
+        "causes": p.get("causes_json") or [],
+        "created_by_name": p.get("created_by_name") or "",
+        "created_at": ca.strftime("%d/%m/%Y %H:%M") if hasattr(ca, "strftime") else str(ca or ""),
+        "created_at_iso": ca.isoformat() if hasattr(ca, "isoformat") else str(ca or ""),
+    }
+
+
 def _compute_anop_ia(conn, period_days=None, area_filter=""):
     from datetime import timedelta
 
@@ -26565,9 +26604,59 @@ def _compute_anop_ia(conn, period_days=None, area_filter=""):
     )
     raw_rows = cur.fetchall()
 
+    # Informações do arquivo REC carregado em Base de Dados -> Relatórios HFC, RAL e REC
+    rec_source_name = ""
+    rec_source_at = ""
+    try:
+        cur.execute(
+            """
+            SELECT filename, uploaded_at, file_data
+            FROM base_de_dados_files
+            WHERE slot_key = 'relatorio_rec'
+            LIMIT 1;
+            """
+        )
+        rec_meta = cur.fetchone()
+        if rec_meta:
+            rec_source_name = (rec_meta.get("filename") if isinstance(rec_meta, dict) else rec_meta[0]) or ""
+            ua = rec_meta.get("uploaded_at") if isinstance(rec_meta, dict) else rec_meta[1]
+            rec_source_at = ua.strftime("%d/%m/%Y %H:%M") if hasattr(ua, "strftime") else str(ua or "")
+            # Se fault_searcher_records ainda não estiver populado para REC, sincroniza a partir de relatorio_rec
+            if not raw_rows and rec_meta:
+                fdata = rec_meta.get("file_data") if isinstance(rec_meta, dict) else rec_meta[2]
+                if fdata:
+                    ext = rec_source_name.rsplit(".", 1)[-1].lower() if "." in rec_source_name else "xlsx"
+                    if ext in {"xlsx", "xlsm", "xls", "csv"}:
+                        t_fd, tmp_path = tempfile.mkstemp(suffix=f".{ext}")
+                        try:
+                            os.write(t_fd, bytes(fdata))
+                            os.close(t_fd)
+                            _sync_buscador_topic_from_file(cur, "REC", tmp_path, rec_source_name, "IA-AutoSync")
+                            conn.commit()
+                            cur.execute("SELECT col1, col2, col3, col4, col7, col8, col9 FROM fault_searcher_records WHERE topic = 'REC'")
+                            raw_rows = cur.fetchall()
+                        finally:
+                            if os.path.exists(tmp_path):
+                                try:
+                                    os.remove(tmp_path)
+                                except Exception:
+                                    pass
+    except Exception as src_err:
+        print("Warning checking relatorio_rec for ANOP IA:", src_err)
+
     parsed_rows = []
     max_dt = None
-    for col1, col2, col3, col4, col7, col8, col9 in raw_rows:
+    for row in (raw_rows or []):
+        if isinstance(row, dict):
+            col1 = row.get("col1")
+            col2 = row.get("col2")
+            col3 = row.get("col3")
+            col4 = row.get("col4")
+            col7 = row.get("col7")
+            col8 = row.get("col8")
+            col9 = row.get("col9")
+        else:
+            col1, col2, col3, col4, col7, col8, col9 = row
         dt = _parse_buscador_rec_date(col3, col7)
         if dt is not None and (max_dt is None or dt > max_dt):
             max_dt = dt
@@ -26577,7 +26666,7 @@ def _compute_anop_ia(conn, period_days=None, area_filter=""):
             "dt": dt,
             "area": str(col4 or "").strip() or "Sem Área",
             "ofensor": str(col8 or "").strip() or "Não informado",
-            "causa": str(col9 or "").strip() or "Não informada",
+            "causa": _normalize_reincidencia_causa(col9),
         })
 
     cutoff_dt = None
@@ -26662,7 +26751,16 @@ def _compute_anop_ia(conn, period_days=None, area_filter=""):
     prev_rows = cur.fetchall()
     prev_by_area = {}
     total_preventivas = 0
-    for route_name, insp_date, dist_km, notes, r_name, r_desc in prev_rows:
+    for p_row in prev_rows:
+        if isinstance(p_row, dict):
+            route_name = p_row.get("route_name")
+            insp_date = p_row.get("inspection_date")
+            dist_km = p_row.get("distance_km")
+            notes = p_row.get("notes")
+            r_name = p_row.get("name")
+            r_desc = p_row.get("description")
+        else:
+            route_name, insp_date, dist_km, notes, r_name, r_desc = p_row
         if cutoff_dt is not None and insp_date is not None:
             try:
                 if insp_date < cutoff_dt:
@@ -26692,7 +26790,17 @@ def _compute_anop_ia(conn, period_days=None, area_filter=""):
     anop_rows = cur.fetchall()
     anop_pending = 0
     anop_causes = {}
-    for grupo, cidade, causa, motivo, status, acao, imp_rec in anop_rows:
+    for a_row in anop_rows:
+        if isinstance(a_row, dict):
+            grupo = a_row.get("grupo")
+            cidade = a_row.get("cidade")
+            causa = a_row.get("causa")
+            motivo = a_row.get("motivo_prejuizo")
+            status = a_row.get("status")
+            acao = a_row.get("acao")
+            imp_rec = a_row.get("impacto_rec")
+        else:
+            grupo, cidade, causa, motivo, status, acao, imp_rec = a_row
         st_l = str(status or "").strip().lower()
         if st_l and st_l not in ("concluído", "concluido", "finalizado", "fechado", "resolvido", "ok"):
             anop_pending += 1
@@ -26903,11 +27011,14 @@ def _compute_anop_ia(conn, period_days=None, area_filter=""):
             "total_recs": len(filtered_rows),
             "total_areas": len(area_stats),
             "total_causes": len(cause_stats),
+            "total_trechos_reincidentes": sum(1 for t in trecho_stats.values() if t["total"] >= 2),
             "total_preventivas": total_preventivas,
             "anop_total": len(anop_rows),
             "anop_pending": anop_pending,
             "window_days": window_days,
             "reference_date": max_dt.isoformat() if max_dt else None,
+            "rec_source_name": rec_source_name,
+            "rec_source_at": rec_source_at,
         },
         "proposals": unique_proposals[:15],
         "cause_trends": cause_trends[:15],
@@ -26918,8 +27029,12 @@ def _compute_anop_ia(conn, period_days=None, area_filter=""):
                 "area": t["area"],
                 "total": t["total"],
                 "top_causa": max(t["causes"].items(), key=lambda c: c[1])[0] if t["causes"] else "Não informada",
+                "causas": [
+                    {"causa": c_k, "qtd": c_v}
+                    for c_k, c_v in sorted(t["causes"].items(), key=lambda x: (-x[1], x[0]))[:4]
+                ],
             }
-            for t in top_reincident_trechos
+            for t in sorted(trecho_stats.values(), key=lambda x: x["total"], reverse=True)[:15]
         ],
         "top_ofensores": [{"ofensor": o, "count": cnt} for o, cnt in top_ofensores],
         "available_areas": sorted({r["area"] for r in parsed_rows if r["area"]}),
@@ -26935,12 +27050,100 @@ def get_anop_ia():
     area_filter = (request.args.get('area') or '').strip()
 
     try:
-        with get_db_connection() as conn:
-            data = _compute_anop_ia(conn, period_days=period_days, area_filter=area_filter)
-        return jsonify({"ok": True, "period": period_raw, "area": area_filter, **data}), 200
+        conn = get_db()
+        cur = conn.cursor()
+        _ensure_anop_ia_plans_table(cur)
+        data = _compute_anop_ia(conn, period_days=period_days, area_filter=area_filter)
+        cur.execute("SELECT * FROM anop_ia_plans ORDER BY created_at DESC, id DESC LIMIT 50;")
+        plans = [_serialize_anop_ia_plan(p) for p in (cur.fetchall() or [])]
+        conn.commit()
+        cur.close()
+        return jsonify({"ok": True, "period": period_raw, "area": area_filter, "plans": plans, **data}), 200
     except Exception as e:
         print("Error computing ANOP IA:", e)
-        return jsonify({"error": "Erro ao analisar banco de dados para propostas da IA."}), 500
+        traceback.print_exc()
+        return jsonify({"error": "Erro ao analisar base de REC para propostas da IA."}), 500
+
+
+@app.route('/api/relatorio/anop/ia/plans', methods=['POST'])
+@login_required
+def create_anop_ia_plan():
+    body = request.get_json(silent=True) or {}
+    period_raw = str(body.get('period') or '12m').strip().lower()
+    period_map = {'3m': 90, '6m': 180, '12m': 365, 'all': None}
+    period_days = period_map.get(period_raw, 365)
+    area_filter = str(body.get('area') or '').strip()
+    custom_title = str(body.get('title') or '').strip()[:255]
+    notes = str(body.get('notes') or '').strip()
+
+    actor_id = session.get('user_id')
+    actor_name = str(session.get('user_name') or session.get('username') or 'Operador')[:150]
+
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        _ensure_anop_ia_plans_table(cur)
+        data = _compute_anop_ia(conn, period_days=period_days, area_filter=area_filter)
+
+        period_labels = {'3m': '3 meses', '6m': '6 meses', '12m': '12 meses', 'all': 'Todo histórico'}
+        p_lbl = period_labels.get(period_raw, period_raw)
+        a_lbl = area_filter or 'Todas as Áreas'
+        auto_title = custom_title or f"Plano de Ação REC ({a_lbl} · {p_lbl}) — {_grafana_now_brt().strftime('%d/%m/%Y %H:%M')}"
+
+        cur.execute("""
+            INSERT INTO anop_ia_plans (
+                title, period, area_filter, rec_source_name, notes,
+                summary_json, proposals_json, reincidencias_json, causes_json,
+                created_by_id, created_by_name, created_at
+            )
+            VALUES (%s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s::jsonb, %s::jsonb, %s, %s, CURRENT_TIMESTAMP)
+            RETURNING *;
+        """, (
+            auto_title,
+            period_raw,
+            area_filter,
+            data["summary"].get("rec_source_name") or "",
+            notes,
+            json.dumps(data["summary"], ensure_ascii=False),
+            json.dumps(data["proposals"], ensure_ascii=False),
+            json.dumps(data["top_trechos"], ensure_ascii=False),
+            json.dumps(data["cause_trends"], ensure_ascii=False),
+            actor_id,
+            actor_name,
+        ))
+        created = cur.fetchone()
+        cur.execute("SELECT * FROM anop_ia_plans ORDER BY created_at DESC, id DESC LIMIT 50;")
+        plans = [_serialize_anop_ia_plan(p) for p in (cur.fetchall() or [])]
+        conn.commit()
+        cur.close()
+        log_action(actor_id, actor_name, f"Gerou Plano IA ANOP: {auto_title}")
+        return jsonify({
+            "ok": True,
+            "plan": _serialize_anop_ia_plan(created),
+            "plans": plans,
+        }), 201
+    except Exception as e:
+        print("Error creating ANOP IA plan:", e)
+        traceback.print_exc()
+        return jsonify({"error": "Erro ao gerar e salvar plano da IA."}), 500
+
+
+@app.route('/api/relatorio/anop/ia/plans/<int:plan_id>', methods=['DELETE'])
+@login_required
+def delete_anop_ia_plan(plan_id):
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        _ensure_anop_ia_plans_table(cur)
+        cur.execute("DELETE FROM anop_ia_plans WHERE id = %s;", (plan_id,))
+        cur.execute("SELECT * FROM anop_ia_plans ORDER BY created_at DESC, id DESC LIMIT 50;")
+        plans = [_serialize_anop_ia_plan(p) for p in (cur.fetchall() or [])]
+        conn.commit()
+        cur.close()
+        return jsonify({"ok": True, "plans": plans}), 200
+    except Exception as e:
+        print("Error deleting ANOP IA plan:", e)
+        return jsonify({"error": "Erro ao remover plano salvo."}), 500
 
 
 if __name__ == '__main__':

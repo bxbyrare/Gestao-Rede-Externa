@@ -1293,33 +1293,174 @@ interface IaAreaComparison {
   top_causes: { causa: string; count: number }[];
 }
 
+interface IaSavedPlan {
+  id: number;
+  title: string;
+  period: string;
+  area_filter: string;
+  rec_source_name: string;
+  notes: string;
+  summary: {
+    total_recs?: number;
+    total_areas?: number;
+    total_causes?: number;
+    total_trechos_reincidentes?: number;
+    total_preventivas?: number;
+    window_days?: number;
+  };
+  proposals: IaProposal[];
+  reincidencias: { trecho: string; area: string; total: number; top_causa: string; causas?: { causa: string; qtd: number }[] }[];
+  causes: IaCauseTrend[];
+  created_by_name: string;
+  created_at: string;
+}
+
 interface AnopIaResponse {
   ok: boolean;
   period: string;
+  plans?: IaSavedPlan[];
   summary: {
     total_recs: number;
     total_areas: number;
     total_causes: number;
+    total_trechos_reincidentes?: number;
     total_preventivas: number;
     anop_total: number;
     anop_pending: number;
     window_days: number;
     reference_date: string | null;
+    rec_source_name?: string;
+    rec_source_at?: string;
   };
   proposals: IaProposal[];
   cause_trends: IaCauseTrend[];
   area_comparison: IaAreaComparison[];
-  top_trechos: { trecho: string; area: string; total: number; top_causa: string }[];
+  top_trechos: { trecho: string; area: string; total: number; top_causa: string; causas?: { causa: string; qtd: number }[] }[];
   top_ofensores: { ofensor: string; count: number }[];
   available_areas: string[];
 }
 
+function escapePdfHtml(raw: string): string {
+  return String(raw || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function exportIaPlanPdf(opts: {
+  title: string;
+  subtitle: string;
+  proposals: IaProposal[];
+  trechos: { trecho: string; area: string; total: number; top_causa: string }[];
+  causes: IaCauseTrend[];
+}) {
+  const win = window.open('', '_blank', 'width=1024,height=780');
+  if (!win) {
+    alert('Permita pop-ups no navegador para gerar o PDF do plano.');
+    return;
+  }
+  const propRows = opts.proposals
+    .map(
+      (p, idx) => `
+      <div class="card">
+        <div class="badge-row">
+          <span class="badge">${escapePdfHtml(p.priority)}</span>
+          <span class="cat">${escapePdfHtml(p.category)}</span>
+        </div>
+        <h4>${idx + 1}. ${escapePdfHtml(p.title)}</h4>
+        <p>${escapePdfHtml(p.insight)}</p>
+        <div class="rec"><strong>Ação sugerida:</strong> ${escapePdfHtml(p.recommendation)}</div>
+      </div>`,
+    )
+    .join('');
+
+  const trechoRows = opts.trechos
+    .slice(0, 12)
+    .map(
+      (t) => `
+      <tr>
+        <td>${escapePdfHtml(t.trecho)}</td>
+        <td>${escapePdfHtml(t.area)}</td>
+        <td style="text-align:center;font-weight:700">${t.total}x</td>
+        <td>${escapePdfHtml(t.top_causa)}</td>
+      </tr>`,
+    )
+    .join('');
+
+  const causeRows = opts.causes
+    .slice(0, 12)
+    .map(
+      (c) => `
+      <tr>
+        <td>${escapePdfHtml(c.causa)}</td>
+        <td style="text-align:right">${c.total}</td>
+        <td style="text-align:right">${c.previous}</td>
+        <td style="text-align:right">${c.recent}</td>
+        <td style="text-align:right">${c.pct_change > 0 ? '+' : ''}${c.pct_change}%</td>
+      </tr>`,
+    )
+    .join('');
+
+  win.document.write(`<!doctype html>
+  <html lang="pt-BR">
+  <head>
+    <meta charset="utf-8" />
+    <title>${escapePdfHtml(opts.title)}</title>
+    <style>
+      body { font-family: Arial, sans-serif; color: #111827; margin: 24px; font-size: 12px; }
+      h1 { font-size: 18px; margin: 0 0 4px; }
+      .sub { color: #4b5563; margin-bottom: 18px; font-size: 11px; }
+      h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: #1f2937; border-bottom: 2px solid #dc2626; padding-bottom: 4px; margin: 18px 0 10px; }
+      .card { border: 1px solid #d1d5db; border-radius: 8px; padding: 10px 12px; margin-bottom: 10px; page-break-inside: avoid; }
+      .badge-row { display: flex; gap: 8px; margin-bottom: 4px; }
+      .badge { background: #fee2e2; color: #991b1b; padding: 2px 6px; border-radius: 4px; font-weight: 700; font-size: 10px; }
+      .cat { background: #f3f4f6; color: #374151; padding: 2px 6px; border-radius: 4px; font-size: 10px; }
+      h4 { margin: 4px 0; font-size: 13px; }
+      p { margin: 4px 0 6px; line-height: 1.45; }
+      .rec { background: #ecfdf5; border-left: 3px solid #10b981; padding: 6px 8px; font-size: 11px; }
+      table { width: 100%; border-collapse: collapse; margin-top: 6px; font-size: 11px; }
+      th, td { border: 1px solid #e5e7eb; padding: 6px 8px; text-align: left; }
+      th { background: #f9fafb; font-weight: 700; }
+      @media print { body { margin: 12px; } }
+    </style>
+  </head>
+  <body>
+    <h1>${escapePdfHtml(opts.title)}</h1>
+    <div class="sub">${escapePdfHtml(opts.subtitle)}</div>
+    <h2>Propostas de Melhoria & Plano de Ação</h2>
+    ${propRows || '<p>Nenhuma proposta registrada.</p>'}
+    <h2>Principais Trechos Reincidentes (Base REC)</h2>
+    <table>
+      <thead><tr><th>Trecho</th><th>Área</th><th>Repetições</th><th>Causa Principal</th></tr></thead>
+      <tbody>${trechoRows || '<tr><td colspan="4">Sem dados</td></tr>'}</tbody>
+    </table>
+    <h2>Tendência por Causa</h2>
+    <table>
+      <thead><tr><th>Causa</th><th style="text-align:right">Total</th><th style="text-align:right">Ant.</th><th style="text-align:right">Rec.</th><th style="text-align:right">Var.</th></tr></thead>
+      <tbody>${causeRows || '<tr><td colspan="5">Sem dados</td></tr>'}</tbody>
+    </table>
+    <script>window.onload = function() { window.print(); };</script>
+  </body>
+  </html>`);
+  win.document.close();
+}
+
 function AnopIaTab() {
+  const { user } = useAuth();
+  const canCreatePlan = hasPermission(user, 'relatorio.edit') || hasPermission(user, 'relatorio.create');
+  const canDeletePlan = hasPermission(user, 'relatorio.delete');
+
   const [period, setPeriod] = useState<'3m' | '6m' | '12m' | 'all'>('12m');
   const [areaFilter, setAreaFilter] = useState<string>('');
   const [loading, setLoading] = useState(false);
+  const [savingPlan, setSavingPlan] = useState(false);
   const [data, setData] = useState<AnopIaResponse | null>(null);
+  const [plans, setPlans] = useState<IaSavedPlan[]>([]);
+  const [selectedPlan, setSelectedPlan] = useState<IaSavedPlan | null>(null);
+  const [planTitleInput, setPlanTitleInput] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
+  const [successMsg, setSuccessMsg] = useState('');
 
   const fetchAnalysis = useCallback(async () => {
     setLoading(true);
@@ -1330,8 +1471,9 @@ function AnopIaTab() {
         area: areaFilter || undefined,
       });
       setData(res);
+      setPlans(res.plans || []);
     } catch (err: any) {
-      setErrorMsg(err?.message || 'Erro ao executar análise de IA no banco de dados.');
+      setErrorMsg(err?.message || 'Erro ao executar análise de IA na base REC.');
     } finally {
       setLoading(false);
     }
@@ -1340,6 +1482,47 @@ function AnopIaTab() {
   useEffect(() => {
     fetchAnalysis();
   }, [fetchAnalysis]);
+
+  async function handleSavePlan() {
+    if (!canCreatePlan || savingPlan) return;
+    setSavingPlan(true);
+    setErrorMsg('');
+    setSuccessMsg('');
+    try {
+      const res = await api.post<{ ok: boolean; plan: IaSavedPlan; plans: IaSavedPlan[] }>(
+        '/api/relatorio/anop/ia/plans',
+        {
+          period,
+          area: areaFilter,
+          title: planTitleInput.trim() || undefined,
+        },
+      );
+      if (res?.plans) setPlans(res.plans);
+      if (res?.plan) setSelectedPlan(res.plan);
+      setPlanTitleInput('');
+      setSuccessMsg(`Plano "${res.plan?.title}" gerado e guardado com sucesso!`);
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Erro ao gerar e guardar o plano.');
+    } finally {
+      setSavingPlan(false);
+    }
+  }
+
+  async function handleDeletePlan(planId: number) {
+    if (!canDeletePlan) return;
+    if (!window.confirm('Remover este plano salvo?')) return;
+    try {
+      const res = await api.delete<{ ok: boolean; plans: IaSavedPlan[] }>(`/api/relatorio/anop/ia/plans/${planId}`);
+      setPlans(res.plans || []);
+      if (selectedPlan?.id === planId) setSelectedPlan(null);
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Erro ao remover plano.');
+    }
+  }
+
+  const activeProposals = selectedPlan ? selectedPlan.proposals : data?.proposals || [];
+  const activeTrechos = selectedPlan ? selectedPlan.reincidencias : data?.top_trechos || [];
+  const activeCauses = selectedPlan ? selectedPlan.causes : data?.cause_trends || [];
 
   const prioBadge = (priority: string) => {
     switch (priority) {
@@ -1355,7 +1538,7 @@ function AnopIaTab() {
   return (
     <div className="space-y-5">
       {/* Cabeçalho e Filtros */}
-      <Card className="p-4 bg-white/[0.02] border-white/10">
+      <Card className="p-4 bg-white/[0.02] border-white/10 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-3">
             <div className="p-2.5 rounded-xl bg-purple-500/15 border border-purple-500/30 text-purple-300">
@@ -1363,10 +1546,14 @@ function AnopIaTab() {
             </div>
             <div>
               <h3 className="text-sm font-bold text-white flex items-center gap-2">
-                Diagnóstico Inteligente & Propostas de Melhoria (REC / ANOP / Preventivas)
+                IA — Plano de Ação por Reincidências e Causas (Base REC)
               </h3>
               <p className="text-xs text-slate-400">
-                Cruzamento automático de RECs do Buscador, base ANOP e rotas preventivas para sugerir ações de redução.
+                Base utilizada:{' '}
+                <strong className="text-slate-200">
+                  {data?.summary?.rec_source_name || 'Relatório REC (Base de Dados)'}
+                </strong>
+                {data?.summary?.rec_source_at ? ` · Atualizada em ${data.summary.rec_source_at}` : ''}
               </p>
             </div>
           </div>
@@ -1374,7 +1561,10 @@ function AnopIaTab() {
           <div className="flex flex-wrap items-center gap-2">
             <select
               value={period}
-              onChange={(e) => setPeriod(e.target.value as '3m' | '6m' | '12m' | 'all')}
+              onChange={(e) => {
+                setSelectedPlan(null);
+                setPeriod(e.target.value as '3m' | '6m' | '12m' | 'all');
+              }}
               className="px-3 py-2 rounded-xl bg-slate-900/80 border border-white/10 text-xs text-slate-200 focus:outline-none focus:border-purple-500/50"
             >
               <option value="3m">Últimos 3 meses</option>
@@ -1385,7 +1575,10 @@ function AnopIaTab() {
 
             <select
               value={areaFilter}
-              onChange={(e) => setAreaFilter(e.target.value)}
+              onChange={(e) => {
+                setSelectedPlan(null);
+                setAreaFilter(e.target.value);
+              }}
               className="px-3 py-2 rounded-xl bg-slate-900/80 border border-white/10 text-xs text-slate-200 focus:outline-none focus:border-purple-500/50"
             >
               <option value="">Todas as Áreas</option>
@@ -1398,15 +1591,58 @@ function AnopIaTab() {
 
             <button
               type="button"
-              onClick={fetchAnalysis}
+              onClick={() => {
+                setSelectedPlan(null);
+                fetchAnalysis();
+              }}
               disabled={loading}
               className="px-3.5 py-2 rounded-xl bg-purple-500/20 hover:bg-purple-500/30 text-purple-200 border border-purple-500/30 text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer disabled:opacity-50"
             >
               {loading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
-              Reanalisar Base
+              Reanalisar
+            </button>
+
+            <button
+              type="button"
+              onClick={() =>
+                exportIaPlanPdf({
+                  title: selectedPlan ? selectedPlan.title : `Plano de Ação IA — Base REC (${areaFilter || 'Todas as Áreas'})`,
+                  subtitle: selectedPlan
+                    ? `Gerado em ${selectedPlan.created_at} por ${selectedPlan.created_by_name} · Base: ${selectedPlan.rec_source_name || 'REC'}`
+                    : `Período: ${period} · Base: ${data?.summary?.rec_source_name || 'REC'}`,
+                  proposals: activeProposals,
+                  trechos: activeTrechos,
+                  causes: activeCauses,
+                })
+              }
+              disabled={!activeProposals.length}
+              className="px-3.5 py-2 rounded-xl bg-red-500/20 hover:bg-red-500/30 text-red-200 border border-red-500/30 text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer disabled:opacity-50"
+            >
+              <FileText className="w-3.5 h-3.5" />
+              Gerar PDF
             </button>
           </div>
         </div>
+
+        {canCreatePlan && (
+          <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-white/10">
+            <Input
+              value={planTitleInput}
+              onChange={(e) => setPlanTitleInput(e.target.value)}
+              placeholder="Nome opcional do plano (ex: Plano Fibra Quebrada Dez/26)..."
+              className="flex-1 min-w-[240px] bg-[#0B0F19] border-white/10 text-xs"
+            />
+            <button
+              type="button"
+              onClick={handleSavePlan}
+              disabled={savingPlan || loading}
+              className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer disabled:opacity-50"
+            >
+              {savingPlan ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
+              {savingPlan ? 'Gerando e Guardando...' : 'Gerar e Guardar Plano'}
+            </button>
+          </div>
+        )}
       </Card>
 
       {errorMsg && (
@@ -1414,6 +1650,104 @@ function AnopIaTab() {
           {errorMsg}
         </div>
       )}
+      {successMsg && (
+        <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-xs flex items-center justify-between">
+          <span>{successMsg}</span>
+          <button type="button" onClick={() => setSuccessMsg('')} className="text-[11px] opacity-75 hover:opacity-100 cursor-pointer">
+            Fechar
+          </button>
+        </div>
+      )}
+
+      {/* Planos Guardados (logo após os filtros, mais atual no topo) */}
+      <Card className="p-4 bg-white/[0.02] border-white/10 space-y-3">
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <h4 className="text-xs font-bold uppercase tracking-wider text-slate-300 flex items-center gap-2">
+            <FileText className="w-3.5 h-3.5 text-emerald-400" />
+            Planos Guardados ({plans.length}) — Mais Atual no Topo
+          </h4>
+          {selectedPlan && (
+            <button
+              type="button"
+              onClick={() => setSelectedPlan(null)}
+              className="text-xs font-semibold text-purple-300 hover:text-purple-200 underline cursor-pointer"
+            >
+              Voltar para Análise Atual ao Vivo
+            </button>
+          )}
+        </div>
+
+        {plans.length === 0 ? (
+          <p className="text-xs text-slate-400">
+            Nenhum plano guardado ainda. Clique em <strong>Gerar e Guardar Plano</strong> acima para salvar o histórico.
+          </p>
+        ) : (
+          <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
+            {plans.map((pl, idx) => {
+              const isSelected = selectedPlan?.id === pl.id;
+              return (
+                <div
+                  key={pl.id}
+                  className={`p-3 rounded-xl border flex flex-wrap items-center justify-between gap-3 transition-all ${
+                    isSelected
+                      ? 'bg-purple-500/15 border-purple-400/50'
+                      : 'bg-[#0B0F19]/80 border-white/10 hover:border-white/20'
+                  }`}
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      {idx === 0 && (
+                        <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
+                          Mais Atual
+                        </span>
+                      )}
+                      <span className="text-xs font-bold text-white truncate">{pl.title}</span>
+                    </div>
+                    <div className="text-[11px] text-slate-400 mt-0.5">
+                      {pl.created_at} · Por {pl.created_by_name || 'Operador'} · RECs: {pl.summary?.total_recs ?? 0} · Propostas: {pl.proposals?.length ?? 0}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedPlan(isSelected ? null : pl)}
+                      className="px-2.5 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-xs font-semibold text-slate-200 border border-white/10 cursor-pointer"
+                    >
+                      {isSelected ? 'Visualizando' : 'Abrir'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        exportIaPlanPdf({
+                          title: pl.title,
+                          subtitle: `Gerado em ${pl.created_at} por ${pl.created_by_name} · Base: ${pl.rec_source_name || 'REC'}`,
+                          proposals: pl.proposals || [],
+                          trechos: pl.reincidencias || [],
+                          causes: pl.causes || [],
+                        })
+                      }
+                      className="px-2.5 py-1.5 rounded-lg bg-red-500/15 hover:bg-red-500/25 text-xs font-semibold text-red-300 border border-red-500/30 flex items-center gap-1 cursor-pointer"
+                    >
+                      <Download className="w-3 h-3" />
+                      PDF
+                    </button>
+                    {canDeletePlan && (
+                      <button
+                        type="button"
+                        onClick={() => handleDeletePlan(pl.id)}
+                        title="Remover plano"
+                        className="p-1.5 rounded-lg text-red-400 hover:bg-red-500/15 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </Card>
 
       {/* KPIs */}
       {data && (
@@ -1421,6 +1755,12 @@ function AnopIaTab() {
           <Card className="p-3.5 bg-white/[0.02] border-white/10">
             <div className="text-[11px] text-slate-400">RECs Analisadas</div>
             <div className="text-xl font-bold text-white mt-0.5">{data.summary.total_recs.toLocaleString('pt-BR')}</div>
+          </Card>
+          <Card className="p-3.5 bg-white/[0.02] border-white/10">
+            <div className="text-[11px] text-slate-400">Trechos Reincidentes</div>
+            <div className="text-xl font-bold text-red-300 mt-0.5">
+              {(data.summary.total_trechos_reincidentes ?? 0).toLocaleString('pt-BR')}
+            </div>
           </Card>
           <Card className="p-3.5 bg-white/[0.02] border-white/10">
             <div className="text-[11px] text-slate-400">Áreas / Causas</div>
@@ -1433,12 +1773,8 @@ function AnopIaTab() {
             <div className="text-xl font-bold text-emerald-400 mt-0.5">{data.summary.total_preventivas}</div>
           </Card>
           <Card className="p-3.5 bg-white/[0.02] border-white/10">
-            <div className="text-[11px] text-slate-400">ANOP em Aberto</div>
-            <div className="text-xl font-bold text-amber-400 mt-0.5">{data.summary.anop_pending}</div>
-          </Card>
-          <Card className="p-3.5 bg-white/[0.02] border-white/10">
-            <div className="text-[11px] text-slate-400">Propostas Geradas</div>
-            <div className="text-xl font-bold text-purple-300 mt-0.5">{data.proposals.length}</div>
+            <div className="text-[11px] text-slate-400">Propostas do Plano</div>
+            <div className="text-xl font-bold text-purple-300 mt-0.5">{activeProposals.length}</div>
           </Card>
         </div>
       )}
@@ -1447,21 +1783,23 @@ function AnopIaTab() {
       <div className="space-y-3">
         <h4 className="text-xs font-bold uppercase tracking-wider text-slate-400 flex items-center gap-2">
           <Sparkles className="w-3.5 h-3.5 text-purple-400" />
-          Propostas de Melhoria & Ações Recomendadas
+          {selectedPlan
+            ? `Plano Selecionado: ${selectedPlan.title}`
+            : 'Propostas de Melhoria & Ações Recomendadas (Reincidências + Causas)'}
         </h4>
 
         {loading && !data ? (
           <Card className="p-8 text-center text-slate-400 text-xs flex items-center justify-center gap-2">
             <Loader2 className="w-4 h-4 animate-spin text-purple-400" />
-            Analisando banco de dados de RECs, ANOP e preventivas...
+            Analisando base de RECs (Relatórios HFC, RAL e REC)...
           </Card>
-        ) : !data || data.proposals.length === 0 ? (
+        ) : activeProposals.length === 0 ? (
           <Card className="p-6 text-center text-slate-400 text-xs">
             Nenhuma proposta gerada para os filtros atuais. Carregue a base REC em Base de Dados ou amplie o período.
           </Card>
         ) : (
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-            {data.proposals.map((p) => (
+            {activeProposals.map((p) => (
               <Card key={p.id} className="p-4 bg-white/[0.02] border-white/10 flex flex-col justify-between gap-3">
                 <div className="space-y-2">
                   <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -1488,12 +1826,42 @@ function AnopIaTab() {
         )}
       </div>
 
-      {/* Tendências por Causa & Comparativo por Área */}
-      {data && (
+      {/* Top Trechos Reincidentes + Tendências por Causa & Comparativo por Área */}
+      {(activeTrechos.length > 0 || activeCauses.length > 0) && (
         <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
           <Card className="p-4 bg-white/[0.02] border-white/10">
             <h4 className="text-xs font-bold uppercase tracking-wider text-slate-300 mb-3">
-              Tendência por Causa (Janela Recente vs Anterior — {data.summary.window_days}d)
+              Trechos Mais Reincidentes na Base REC
+            </h4>
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs">
+                <thead>
+                  <tr className="border-b border-white/10 text-slate-400 text-left">
+                    <th className="py-2 pr-2">Trecho</th>
+                    <th className="py-2 px-2">Área</th>
+                    <th className="py-2 px-2 text-center">Rep.</th>
+                    <th className="py-2 pl-2">Principal Causa</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-white/5">
+                  {activeTrechos.map((t) => (
+                    <tr key={t.trecho} className="hover:bg-white/[0.02]">
+                      <td className="py-2 pr-2 font-mono font-bold text-white whitespace-nowrap">{t.trecho}</td>
+                      <td className="py-2 px-2 text-slate-300 whitespace-nowrap">{t.area}</td>
+                      <td className="py-2 px-2 text-center font-mono font-bold text-red-300">{t.total}x</td>
+                      <td className="py-2 pl-2 text-amber-200 truncate max-w-[180px]" title={t.top_causa}>
+                        {t.top_causa}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </Card>
+
+          <Card className="p-4 bg-white/[0.02] border-white/10">
+            <h4 className="text-xs font-bold uppercase tracking-wider text-slate-300 mb-3">
+              Tendência por Causa (Base REC)
             </h4>
             <div className="overflow-x-auto">
               <table className="w-full text-xs">
@@ -1507,7 +1875,7 @@ function AnopIaTab() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-white/5">
-                  {data.cause_trends.map((ct) => (
+                  {activeCauses.map((ct) => (
                     <tr key={ct.causa} className="hover:bg-white/[0.02]">
                       <td className="py-2 pr-2 font-medium text-slate-200">{ct.causa}</td>
                       <td className="py-2 px-2 text-right font-mono text-white">{ct.total}</td>
@@ -1527,47 +1895,6 @@ function AnopIaTab() {
                           {ct.pct_change > 0 ? '+' : ''}
                           {ct.pct_change}%
                         </span>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </Card>
-
-          <Card className="p-4 bg-white/[0.02] border-white/10">
-            <h4 className="text-xs font-bold uppercase tracking-wider text-slate-300 mb-3">
-              Comparativo por Área & Cobertura Preventiva
-            </h4>
-            <div className="overflow-x-auto">
-              <table className="w-full text-xs">
-                <thead>
-                  <tr className="border-b border-white/10 text-slate-400 text-left">
-                    <th className="py-2 pr-2">Área</th>
-                    <th className="py-2 px-2 text-right">RECs</th>
-                    <th className="py-2 px-2 text-right">Var.</th>
-                    <th className="py-2 px-2 text-right">Prev.</th>
-                    <th className="py-2 pl-2">Principal Causa</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-white/5">
-                  {data.area_comparison.map((ac) => (
-                    <tr key={ac.area} className="hover:bg-white/[0.02]">
-                      <td className="py-2 pr-2 font-medium text-slate-200 whitespace-nowrap">{ac.area}</td>
-                      <td className="py-2 px-2 text-right font-mono text-white">{ac.total}</td>
-                      <td
-                        className={`py-2 px-2 text-right font-mono ${
-                          ac.delta > 0 ? 'text-red-400' : ac.delta < 0 ? 'text-emerald-400' : 'text-slate-400'
-                        }`}
-                      >
-                        {ac.pct_change > 0 ? '+' : ''}
-                        {ac.pct_change}%
-                      </td>
-                      <td className="py-2 px-2 text-right font-mono text-emerald-300">
-                        {ac.preventivas_count > 0 ? `${ac.preventivas_count} (${ac.preventivas_km} km)` : '0'}
-                      </td>
-                      <td className="py-2 pl-2 text-slate-300 truncate max-w-[160px]" title={ac.top_causes[0]?.causa || ''}>
-                        {ac.top_causes[0] ? `${ac.top_causes[0].causa} (${ac.top_causes[0].count})` : '-'}
                       </td>
                     </tr>
                   ))}
