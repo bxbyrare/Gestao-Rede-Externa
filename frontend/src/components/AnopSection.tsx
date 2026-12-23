@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowDown,
   ArrowUp,
   ArrowUpDown,
   CheckCircle2,
+  Brain,
   Download,
   FileText,
   Flame,
@@ -13,8 +14,12 @@ import {
   RefreshCw,
   Repeat,
   Search,
+  Sparkles,
   Trash2,
+  TrendingDown,
+  TrendingUp,
   Upload,
+  Wrench,
 } from 'lucide-react';
 import { api, ApiError } from '../api/client';
 import { Button, Card, Input, Select } from './ui';
@@ -87,7 +92,7 @@ export default function AnopSection() {
   const canEdit = hasPermission(user, 'relatorio.edit');
   const canDelete = hasPermission(user, 'relatorio.delete');
 
-  const [anopSubTab, setAnopSubTab] = useState<'base' | 'reincidencias'>('base');
+  const [anopSubTab, setAnopSubTab] = useState<'base' | 'reincidencias' | 'ia'>('base');
   const [rows, setRows] = useState<AnopRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [importing, setImporting] = useState(false);
@@ -376,10 +381,24 @@ export default function AnopSection() {
           <Repeat className="w-4 h-4" />
           Reincidências (REC)
         </button>
+        <button
+          type="button"
+          onClick={() => setAnopSubTab('ia')}
+          className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 cursor-pointer ${
+            anopSubTab === 'ia'
+              ? 'bg-purple-500/20 text-purple-300 border border-purple-500/40'
+              : 'text-slate-400 hover:text-slate-200 hover:bg-white/[0.04] border border-transparent'
+          }`}
+        >
+          <Sparkles className="w-4 h-4" />
+          IA
+        </button>
       </div>
 
       {anopSubTab === 'reincidencias' ? (
         <AnopReincidenciasTab />
+      ) : anopSubTab === 'ia' ? (
+        <AnopIaTab />
       ) : (
         <>
       <input
@@ -1014,6 +1033,327 @@ function AnopReincidenciasTab() {
           </table>
         </div>
       </Card>
+    </div>
+  );
+}
+
+interface IaProposal {
+  id: string;
+  priority: 'Crítica' | 'Alta' | 'Média' | 'Baixa' | string;
+  category: string;
+  title: string;
+  insight: string;
+  recommendation: string;
+}
+
+interface IaCauseTrend {
+  causa: string;
+  total: number;
+  recent: number;
+  previous: number;
+  delta: number;
+  pct_change: number;
+  trend: 'alta' | 'queda' | 'estavel' | string;
+  top_areas: { area: string; count: number }[];
+  top_trechos: { trecho: string; count: number }[];
+}
+
+interface IaAreaComparison {
+  area: string;
+  total: number;
+  recent: number;
+  previous: number;
+  delta: number;
+  pct_change: number;
+  preventivas_count: number;
+  preventivas_km: number;
+  top_causes: { causa: string; count: number }[];
+}
+
+interface AnopIaResponse {
+  ok: boolean;
+  period: string;
+  summary: {
+    total_recs: number;
+    total_areas: number;
+    total_causes: number;
+    total_preventivas: number;
+    anop_total: number;
+    anop_pending: number;
+    window_days: number;
+    reference_date: string | null;
+  };
+  proposals: IaProposal[];
+  cause_trends: IaCauseTrend[];
+  area_comparison: IaAreaComparison[];
+  top_trechos: { trecho: string; area: string; total: number; top_causa: string }[];
+  top_ofensores: { ofensor: string; count: number }[];
+  available_areas: string[];
+}
+
+function AnopIaTab() {
+  const [period, setPeriod] = useState<'3m' | '6m' | '12m' | 'all'>('12m');
+  const [areaFilter, setAreaFilter] = useState<string>('');
+  const [loading, setLoading] = useState(false);
+  const [data, setData] = useState<AnopIaResponse | null>(null);
+  const [errorMsg, setErrorMsg] = useState('');
+
+  const fetchAnalysis = useCallback(async () => {
+    setLoading(true);
+    setErrorMsg('');
+    try {
+      const res = await api.get<AnopIaResponse>('/api/relatorio/anop/ia', {
+        period,
+        area: areaFilter || undefined,
+      });
+      setData(res);
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Erro ao executar análise de IA no banco de dados.');
+    } finally {
+      setLoading(false);
+    }
+  }, [period, areaFilter]);
+
+  useEffect(() => {
+    fetchAnalysis();
+  }, [fetchAnalysis]);
+
+  const prioBadge = (priority: string) => {
+    switch (priority) {
+      case 'Crítica':
+        return 'bg-red-500/20 text-red-300 border-red-500/40';
+      case 'Alta':
+        return 'bg-amber-500/20 text-amber-300 border-amber-500/40';
+      default:
+        return 'bg-blue-500/20 text-blue-300 border-blue-500/40';
+    }
+  };
+
+  return (
+    <div className="space-y-5">
+      {/* Cabeçalho e Filtros */}
+      <Card className="p-4 bg-white/[0.02] border-white/10">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <div className="p-2.5 rounded-xl bg-purple-500/15 border border-purple-500/30 text-purple-300">
+              <Brain className="w-5 h-5" />
+            </div>
+            <div>
+              <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                Diagnóstico Inteligente & Propostas de Melhoria (REC / ANOP / Preventivas)
+              </h3>
+              <p className="text-xs text-slate-400">
+                Cruzamento automático de RECs do Buscador, base ANOP e rotas preventivas para sugerir ações de redução.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={period}
+              onChange={(e) => setPeriod(e.target.value as '3m' | '6m' | '12m' | 'all')}
+              className="px-3 py-2 rounded-xl bg-slate-900/80 border border-white/10 text-xs text-slate-200 focus:outline-none focus:border-purple-500/50"
+            >
+              <option value="3m">Últimos 3 meses</option>
+              <option value="6m">Últimos 6 meses</option>
+              <option value="12m">Último 1 ano (12 meses)</option>
+              <option value="all">Todo o histórico</option>
+            </select>
+
+            <select
+              value={areaFilter}
+              onChange={(e) => setAreaFilter(e.target.value)}
+              className="px-3 py-2 rounded-xl bg-slate-900/80 border border-white/10 text-xs text-slate-200 focus:outline-none focus:border-purple-500/50"
+            >
+              <option value="">Todas as Áreas</option>
+              {(data?.available_areas || []).map((a) => (
+                <option key={a} value={a}>
+                  {a}
+                </option>
+              ))}
+            </select>
+
+            <button
+              type="button"
+              onClick={fetchAnalysis}
+              disabled={loading}
+              className="px-3.5 py-2 rounded-xl bg-purple-500/20 hover:bg-purple-500/30 text-purple-200 border border-purple-500/30 text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer disabled:opacity-50"
+            >
+              {loading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
+              Reanalisar Base
+            </button>
+          </div>
+        </div>
+      </Card>
+
+      {errorMsg && (
+        <div className="p-3 rounded-xl bg-red-500/10 border border-red-500/30 text-red-300 text-xs">
+          {errorMsg}
+        </div>
+      )}
+
+      {/* KPIs */}
+      {data && (
+        <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
+          <Card className="p-3.5 bg-white/[0.02] border-white/10">
+            <div className="text-[11px] text-slate-400">RECs Analisadas</div>
+            <div className="text-xl font-bold text-white mt-0.5">{data.summary.total_recs.toLocaleString('pt-BR')}</div>
+          </Card>
+          <Card className="p-3.5 bg-white/[0.02] border-white/10">
+            <div className="text-[11px] text-slate-400">Áreas / Causas</div>
+            <div className="text-xl font-bold text-white mt-0.5">
+              {data.summary.total_areas} / {data.summary.total_causes}
+            </div>
+          </Card>
+          <Card className="p-3.5 bg-white/[0.02] border-white/10">
+            <div className="text-[11px] text-slate-400">Preventivas Cruzadas</div>
+            <div className="text-xl font-bold text-emerald-400 mt-0.5">{data.summary.total_preventivas}</div>
+          </Card>
+          <Card className="p-3.5 bg-white/[0.02] border-white/10">
+            <div className="text-[11px] text-slate-400">ANOP em Aberto</div>
+            <div className="text-xl font-bold text-amber-400 mt-0.5">{data.summary.anop_pending}</div>
+          </Card>
+          <Card className="p-3.5 bg-white/[0.02] border-white/10">
+            <div className="text-[11px] text-slate-400">Propostas Geradas</div>
+            <div className="text-xl font-bold text-purple-300 mt-0.5">{data.proposals.length}</div>
+          </Card>
+        </div>
+      )}
+
+      {/* Propostas de Melhoria */}
+      <div className="space-y-3">
+        <h4 className="text-xs font-bold uppercase tracking-wider text-slate-400 flex items-center gap-2">
+          <Sparkles className="w-3.5 h-3.5 text-purple-400" />
+          Propostas de Melhoria & Ações Recomendadas
+        </h4>
+
+        {loading && !data ? (
+          <Card className="p-8 text-center text-slate-400 text-xs flex items-center justify-center gap-2">
+            <Loader2 className="w-4 h-4 animate-spin text-purple-400" />
+            Analisando banco de dados de RECs, ANOP e preventivas...
+          </Card>
+        ) : !data || data.proposals.length === 0 ? (
+          <Card className="p-6 text-center text-slate-400 text-xs">
+            Nenhuma proposta gerada para os filtros atuais. Carregue a base REC em Base de Dados ou amplie o período.
+          </Card>
+        ) : (
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+            {data.proposals.map((p) => (
+              <Card key={p.id} className="p-4 bg-white/[0.02] border-white/10 flex flex-col justify-between gap-3">
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <span className={`px-2 py-0.5 rounded-md text-[10px] font-bold border ${prioBadge(p.priority)}`}>
+                      Prioridade {p.priority}
+                    </span>
+                    <span className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-white/[0.05] text-slate-300 border border-white/10">
+                      {p.category}
+                    </span>
+                  </div>
+                  <h5 className="text-sm font-bold text-white">{p.title}</h5>
+                  <p className="text-xs text-slate-300 leading-relaxed">{p.insight}</p>
+                </div>
+
+                <div className="p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-xs text-emerald-200 flex items-start gap-2">
+                  <Wrench className="w-3.5 h-3.5 shrink-0 mt-0.5 text-emerald-400" />
+                  <span>
+                    <strong className="text-emerald-300">Ação sugerida:</strong> {p.recommendation}
+                  </span>
+                </div>
+              </Card>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Tendências por Causa & Comparativo por Área */}
+      {data && (
+        <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+          <Card className="p-4 bg-white/[0.02] border-white/10">
+            <h4 className="text-xs font-bold uppercase tracking-wider text-slate-300 mb-3">
+              Tendência por Causa (Janela Recente vs Anterior — {data.summary.window_days}d)
+            </h4>
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs">
+                <thead>
+                  <tr className="border-b border-white/10 text-slate-400 text-left">
+                    <th className="py-2 pr-2">Causa</th>
+                    <th className="py-2 px-2 text-right">Total</th>
+                    <th className="py-2 px-2 text-right">Ant.</th>
+                    <th className="py-2 px-2 text-right">Rec.</th>
+                    <th className="py-2 pl-2 text-right">Variação</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-white/5">
+                  {data.cause_trends.map((ct) => (
+                    <tr key={ct.causa} className="hover:bg-white/[0.02]">
+                      <td className="py-2 pr-2 font-medium text-slate-200">{ct.causa}</td>
+                      <td className="py-2 px-2 text-right font-mono text-white">{ct.total}</td>
+                      <td className="py-2 px-2 text-right font-mono text-slate-400">{ct.previous}</td>
+                      <td className="py-2 px-2 text-right font-mono text-slate-200">{ct.recent}</td>
+                      <td className="py-2 pl-2 text-right font-mono">
+                        <span
+                          className={`inline-flex items-center gap-1 ${
+                            ct.delta > 0 ? 'text-red-400' : ct.delta < 0 ? 'text-emerald-400' : 'text-slate-400'
+                          }`}
+                        >
+                          {ct.delta > 0 ? (
+                            <TrendingUp className="w-3 h-3" />
+                          ) : ct.delta < 0 ? (
+                            <TrendingDown className="w-3 h-3" />
+                          ) : null}
+                          {ct.pct_change > 0 ? '+' : ''}
+                          {ct.pct_change}%
+                        </span>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </Card>
+
+          <Card className="p-4 bg-white/[0.02] border-white/10">
+            <h4 className="text-xs font-bold uppercase tracking-wider text-slate-300 mb-3">
+              Comparativo por Área & Cobertura Preventiva
+            </h4>
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs">
+                <thead>
+                  <tr className="border-b border-white/10 text-slate-400 text-left">
+                    <th className="py-2 pr-2">Área</th>
+                    <th className="py-2 px-2 text-right">RECs</th>
+                    <th className="py-2 px-2 text-right">Var.</th>
+                    <th className="py-2 px-2 text-right">Prev.</th>
+                    <th className="py-2 pl-2">Principal Causa</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-white/5">
+                  {data.area_comparison.map((ac) => (
+                    <tr key={ac.area} className="hover:bg-white/[0.02]">
+                      <td className="py-2 pr-2 font-medium text-slate-200 whitespace-nowrap">{ac.area}</td>
+                      <td className="py-2 px-2 text-right font-mono text-white">{ac.total}</td>
+                      <td
+                        className={`py-2 px-2 text-right font-mono ${
+                          ac.delta > 0 ? 'text-red-400' : ac.delta < 0 ? 'text-emerald-400' : 'text-slate-400'
+                        }`}
+                      >
+                        {ac.pct_change > 0 ? '+' : ''}
+                        {ac.pct_change}%
+                      </td>
+                      <td className="py-2 px-2 text-right font-mono text-emerald-300">
+                        {ac.preventivas_count > 0 ? `${ac.preventivas_count} (${ac.preventivas_km} km)` : '0'}
+                      </td>
+                      <td className="py-2 pl-2 text-slate-300 truncate max-w-[160px]" title={ac.top_causes[0]?.causa || ''}>
+                        {ac.top_causes[0] ? `${ac.top_causes[0].causa} (${ac.top_causes[0].count})` : '-'}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </Card>
+        </div>
+      )}
     </div>
   );
 }

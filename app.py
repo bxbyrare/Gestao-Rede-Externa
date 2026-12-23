@@ -26270,6 +26270,440 @@ def api_export_anop_reincidencias():
         return jsonify({"error": "Erro ao exportar reincidências de REC."}), 500
 
 
+_AREA_PREVENTIVA_ALIASES = {
+    "MTP": ["MTP", "METROPOLITANA"],
+    "METROPOLITANA": ["MTP", "METROPOLITANA"],
+    "BXD": ["BXD", "BAIXADA", "BAIXADA FLUMINENSE"],
+    "BAIXADA FLUMINENSE": ["BXD", "BAIXADA", "BAIXADA FLUMINENSE"],
+    "LGS": ["LGS", "LAGOS"],
+    "LAGOS": ["LGS", "LAGOS"],
+    "NOF": ["NOF", "NORTE FLUMINENSE"],
+    "NORTE FLUMINENSE": ["NOF", "NORTE FLUMINENSE"],
+    "SEF": ["SEF", "SERRANA", "SERRA FLUMINENSE"],
+    "SERRA FLUMINENSE": ["SEF", "SERRANA", "SERRA FLUMINENSE"],
+    "SERRANA": ["SEF", "SERRANA", "SERRA FLUMINENSE"],
+    "SUF": ["SUF", "SUL FLUMINENSE"],
+    "SUL FLUMINENSE": ["SUF", "SUL FLUMINENSE"],
+    "NO1": ["NO1", "NORTE 1"],
+    "NORTE 1": ["NO1", "NORTE 1"],
+    "NO2": ["NO2", "NORTE 2"],
+    "NORTE 2": ["NO2", "NORTE 2"],
+    "NO3": ["NO3", "NORTE 3"],
+    "NORTE 3": ["NO3", "NORTE 3"],
+    "CZS": ["CZS", "SUL 1"],
+    "SUL 1": ["CZS", "SUL 1"],
+    "SUL2": ["SUL2", "SUL 2"],
+    "SUL 2": ["SUL2", "SUL 2"],
+    "OE1": ["OE1", "OESTE"],
+    "OESTE": ["OE1", "OESTE"],
+    "MTP_ES": ["MTP_ES", "METROPOLITANA_ES", "MTP SUL ES", "MTP NORTE ES"],
+    "NO_ES": ["NO_ES", "NORTE_ES", "NORTE ES"],
+    "SUL_ES": ["SUL_ES", "SUL ES"],
+}
+
+
+def _match_preventiva_area(area_name, text_upper):
+    area_u = str(area_name or "").strip().upper()
+    if not area_u or not text_upper:
+        return False
+    aliases = _AREA_PREVENTIVA_ALIASES.get(area_u, [area_u])
+    for alias in aliases:
+        if alias and alias in text_upper:
+            return True
+    return False
+
+
+def _compute_anop_ia(conn, period_days=None, area_filter=""):
+    from datetime import timedelta
+
+    cur = conn.cursor()
+    cur.execute(
+        """
+        SELECT col1, col2, col3, col4, col7, col8, col9
+        FROM fault_searcher_records
+        WHERE topic = 'REC'
+        """
+    )
+    raw_rows = cur.fetchall()
+
+    parsed_rows = []
+    max_dt = None
+    for col1, col2, col3, col4, col7, col8, col9 in raw_rows:
+        dt = _parse_buscador_rec_date(col3, col7)
+        if dt is not None and (max_dt is None or dt > max_dt):
+            max_dt = dt
+        parsed_rows.append({
+            "trecho": str(col1 or "").strip(),
+            "chamado": str(col2 or "").strip(),
+            "dt": dt,
+            "area": str(col4 or "").strip() or "Sem Área",
+            "ofensor": str(col8 or "").strip() or "Não informado",
+            "causa": str(col9 or "").strip() or "Não informada",
+        })
+
+    cutoff_dt = None
+    if period_days is not None and period_days > 0 and max_dt is not None:
+        cutoff_dt = max_dt - timedelta(days=period_days)
+
+    area_filter_norm = str(area_filter or "").strip().lower()
+    filtered_rows = []
+    for r in parsed_rows:
+        if cutoff_dt is not None and (r["dt"] is None or r["dt"] < cutoff_dt):
+            continue
+        if area_filter_norm and area_filter_norm not in r["area"].lower():
+            continue
+        filtered_rows.append(r)
+
+    # Janela comparativa: recente vs anterior
+    window_days = 45 if (period_days is not None and period_days <= 90) else 60
+    recent_start = (max_dt - timedelta(days=window_days)) if max_dt else None
+    prev_start = (max_dt - timedelta(days=window_days * 2)) if max_dt else None
+
+    cause_stats = {}
+    area_stats = {}
+    area_cause_stats = {}
+    trecho_stats = {}
+    ofensor_stats = {}
+
+    for r in filtered_rows:
+        c = r["causa"]
+        a = r["area"]
+        t = r["trecho"]
+        o = r["ofensor"]
+        dt = r["dt"]
+
+        is_recent = bool(recent_start and dt and dt > recent_start)
+        is_prev = bool(prev_start and recent_start and dt and prev_start < dt <= recent_start)
+
+        cs = cause_stats.setdefault(c, {"causa": c, "total": 0, "recent": 0, "previous": 0, "areas": {}, "trechos": {}})
+        cs["total"] += 1
+        if is_recent:
+            cs["recent"] += 1
+        elif is_prev:
+            cs["previous"] += 1
+        cs["areas"][a] = cs["areas"].get(a, 0) + 1
+        if t:
+            cs["trechos"][t] = cs["trechos"].get(t, 0) + 1
+
+        ast = area_stats.setdefault(a, {"area": a, "total": 0, "recent": 0, "previous": 0, "causes": {}})
+        ast["total"] += 1
+        if is_recent:
+            ast["recent"] += 1
+        elif is_prev:
+            ast["previous"] += 1
+        ast["causes"][c] = ast["causes"].get(c, 0) + 1
+
+        ac_key = (a, c)
+        acs = area_cause_stats.setdefault(ac_key, {"area": a, "causa": c, "total": 0, "recent": 0, "previous": 0, "trechos": {}})
+        acs["total"] += 1
+        if is_recent:
+            acs["recent"] += 1
+        elif is_prev:
+            acs["previous"] += 1
+        if t:
+            acs["trechos"][t] = acs["trechos"].get(t, 0) + 1
+
+        if t:
+            ts = trecho_stats.setdefault(t, {"trecho": t, "area": a, "total": 0, "causes": {}})
+            ts["total"] += 1
+            ts["causes"][c] = ts["causes"].get(c, 0) + 1
+
+        ofensor_stats[o] = ofensor_stats.get(o, 0) + 1
+
+    # Preventivas (sem expor PII de colaboradores - LGPD)
+    cur.execute(
+        """
+        SELECT p.route_name, p.inspection_date, p.distance_km, p.notes, r.name, r.description
+        FROM preventivas p
+        LEFT JOIN routes r ON p.route_id = r.id
+        ORDER BY p.inspection_date DESC NULLS LAST
+        LIMIT 1000
+        """
+    )
+    prev_rows = cur.fetchall()
+    prev_by_area = {}
+    total_preventivas = 0
+    for route_name, insp_date, dist_km, notes, r_name, r_desc in prev_rows:
+        if cutoff_dt is not None and insp_date is not None:
+            try:
+                if insp_date < cutoff_dt:
+                    continue
+            except Exception:
+                pass
+        total_preventivas += 1
+        combined_txt = " ".join(str(x or "") for x in (route_name, notes, r_name, r_desc)).upper()
+        for area_name in area_stats.keys():
+            if _match_preventiva_area(area_name, combined_txt):
+                pa = prev_by_area.setdefault(area_name, {"count": 0, "distance_km": 0.0})
+                pa["count"] += 1
+                try:
+                    pa["distance_km"] += float(dist_km or 0.0)
+                except Exception:
+                    pass
+
+    # Base ANOP (eventos registrados)
+    cur.execute(
+        """
+        SELECT grupo, cidade, causa, motivo_prejuizo, status, acao, impacto_rec
+        FROM anop_records
+        ORDER BY id DESC
+        LIMIT 1000
+        """
+    )
+    anop_rows = cur.fetchall()
+    anop_pending = 0
+    anop_causes = {}
+    for grupo, cidade, causa, motivo, status, acao, imp_rec in anop_rows:
+        st_l = str(status or "").strip().lower()
+        if st_l and st_l not in ("concluído", "concluido", "finalizado", "fechado", "resolvido", "ok"):
+            anop_pending += 1
+        c_lbl = str(causa or "").strip() or "Não informada"
+        anop_causes[c_lbl] = anop_causes.get(c_lbl, 0) + 1
+
+    # Formatar tendências por causa
+    cause_trends = []
+    for cs in cause_stats.values():
+        prev_v = cs["previous"]
+        rec_v = cs["recent"]
+        delta = rec_v - prev_v
+        pct = round(((rec_v - prev_v) / prev_v) * 100.0, 1) if prev_v > 0 else (100.0 if rec_v > 0 else 0.0)
+        top_areas = sorted(cs["areas"].items(), key=lambda x: x[1], reverse=True)[:3]
+        top_trechos = sorted(cs["trechos"].items(), key=lambda x: x[1], reverse=True)[:3]
+        cause_trends.append({
+            "causa": cs["causa"],
+            "total": cs["total"],
+            "recent": rec_v,
+            "previous": prev_v,
+            "delta": delta,
+            "pct_change": pct,
+            "trend": "alta" if delta > 0 else ("queda" if delta < 0 else "estavel"),
+            "top_areas": [{"area": a, "count": cnt} for a, cnt in top_areas],
+            "top_trechos": [{"trecho": t, "count": cnt} for t, cnt in top_trechos],
+        })
+    cause_trends.sort(key=lambda x: x["total"], reverse=True)
+
+    # Formatar comparativo por área
+    area_comparison = []
+    for ast in area_stats.values():
+        prev_v = ast["previous"]
+        rec_v = ast["recent"]
+        delta = rec_v - prev_v
+        pct = round(((rec_v - prev_v) / prev_v) * 100.0, 1) if prev_v > 0 else (100.0 if rec_v > 0 else 0.0)
+        pa = prev_by_area.get(ast["area"], {"count": 0, "distance_km": 0.0})
+        top_c = sorted(ast["causes"].items(), key=lambda x: x[1], reverse=True)[:3]
+        area_comparison.append({
+            "area": ast["area"],
+            "total": ast["total"],
+            "recent": rec_v,
+            "previous": prev_v,
+            "delta": delta,
+            "pct_change": pct,
+            "preventivas_count": pa["count"],
+            "preventivas_km": round(pa["distance_km"], 1),
+            "top_causes": [{"causa": c, "count": cnt} for c, cnt in top_c],
+        })
+    area_comparison.sort(key=lambda x: x["total"], reverse=True)
+
+    # Geração de propostas de melhoria (IA)
+    proposals = []
+
+    # 1) Replicação de ações preventivas bem-sucedidas (ex.: Carga Alta caindo com preventiva em uma área e subindo/alta em outra sem preventiva)
+    causes_by_name = {}
+    for acs in area_cause_stats.values():
+        causes_by_name.setdefault(acs["causa"], []).append(acs)
+
+    for causa_name, entries in causes_by_name.items():
+        if causa_name.lower() in ("não informada", "nao informada", "-"):
+            continue
+        declining_with_prev = []
+        needing_action = []
+        for e in entries:
+            prev_info = prev_by_area.get(e["area"], {"count": 0, "distance_km": 0.0})
+            if e["previous"] >= 2 and e["recent"] < e["previous"] and prev_info["count"] > 0:
+                declining_with_prev.append((e, prev_info))
+            elif (e["recent"] >= 2 and e["recent"] >= e["previous"] and prev_info["count"] == 0) or (e["total"] >= 5 and prev_info["count"] == 0):
+                needing_action.append((e, prev_info))
+
+        if declining_with_prev and needing_action:
+            declining_with_prev.sort(key=lambda x: (x[0]["previous"] - x[0]["recent"]), reverse=True)
+            needing_action.sort(key=lambda x: (x[0]["recent"], x[0]["total"]), reverse=True)
+            src, src_prev = declining_with_prev[0]
+            tgt, _ = needing_action[0]
+            src_pct = round(((src["previous"] - src["recent"]) / src["previous"]) * 100.0, 1)
+            tgt_trechos = ", ".join(t for t, _ in sorted(tgt["trechos"].items(), key=lambda x: x[1], reverse=True)[:3])
+            proposals.append({
+                "id": f"prev-{causa_name}-{tgt['area']}",
+                "priority": "Alta",
+                "category": "Preventiva",
+                "title": f"Replicar preventiva de '{causa_name}' para {tgt['area']}",
+                "insight": (
+                    f"Em {src['area']}, a causa '{causa_name}' reduziu {src_pct}% na janela recente "
+                    f"({src['previous']} → {src['recent']} ocorrências) com {src_prev['count']} preventiva(s) "
+                    f"({round(src_prev['distance_km'], 1)} km). Em contrapartida, {tgt['area']} registra "
+                    f"{tgt['total']} ocorrência(s) ({tgt['recent']} recentes vs {tgt['previous']} anteriores) sem preventiva mapeada."
+                ),
+                "recommendation": (
+                    f"Direcionar inspeção preventiva em {tgt['area']} com foco em '{causa_name}'"
+                    + (f", priorizando os trechos {tgt_trechos}." if tgt_trechos else ".")
+                ),
+                "metrics": {
+                    "causa": causa_name,
+                    "area_referencia": src["area"],
+                    "area_alvo": tgt["area"],
+                    "reducao_referencia_pct": src_pct,
+                    "ocorrencias_alvo": tgt["total"],
+                },
+            })
+
+    # 2) Causas críticas que exigem estudo técnico aprofundado (ex.: Curto Circuito)
+    for ct in cause_trends[:8]:
+        c_lower = ct["causa"].lower()
+        is_curto = "curto" in c_lower
+        if is_curto or (ct["total"] >= 10 and ct["delta"] >= 0):
+            top_a_str = ", ".join(f"{a['area']} ({a['count']})" for a in ct["top_areas"])
+            top_t_str = ", ".join(f"{t['trecho']} ({t['count']}x)" for t in ct["top_trechos"])
+            proposals.append({
+                "id": f"study-{ct['causa']}",
+                "priority": "Crítica" if is_curto else "Alta",
+                "category": "Estudo Técnico",
+                "title": (
+                    f"Estudo técnico urgente para casos de '{ct['causa']}'"
+                    if is_curto
+                    else f"Investigar causa raiz de '{ct['causa']}' ({ct['total']} RECs)"
+                ),
+                "insight": (
+                    f"A causa '{ct['causa']}' acumula {ct['total']} ocorrência(s) de REC no período "
+                    f"({ct['recent']} recentes vs {ct['previous']} na janela anterior, variação de {ct['pct_change']:+.1f}%). "
+                    f"Principais áreas afetadas: {top_a_str or 'N/D'}."
+                ),
+                "recommendation": (
+                    f"Realizar estudo de engenharia de rede (aterramento, fontes, proteção elétrica e padrão de emendas) "
+                    f"para '{ct['causa']}'"
+                    + (f", iniciando pelos trechos críticos: {top_t_str}." if top_t_str else ".")
+                ),
+                "metrics": {
+                    "causa": ct["causa"],
+                    "total": ct["total"],
+                    "recent": ct["recent"],
+                    "previous": ct["previous"],
+                },
+            })
+
+    # 3) Trechos altamente reincidentes (atuação definitiva)
+    top_reincident_trechos = sorted(trecho_stats.values(), key=lambda x: x["total"], reverse=True)[:5]
+    if top_reincident_trechos and top_reincident_trechos[0]["total"] >= 4:
+        resumo_trechos = "; ".join(
+            f"{t['trecho']} ({t['area']}: {t['total']}x — {max(t['causes'].items(), key=lambda c: c[1])[0]})"
+            for t in top_reincident_trechos[:3]
+        )
+        proposals.append({
+            "id": "trechos-criticos",
+            "priority": "Alta",
+            "category": "Reincidência de Trecho",
+            "title": "Saneamento definitivo nos trechos mais reincidentes",
+            "insight": f"Os trechos com maior repetição concentram falhas recorrentes: {resumo_trechos}.",
+            "recommendation": "Abrir plano de saneamento definitivo (vistoria de campo + substituição de ativo/cabo degradado) para eliminar repetição mensal.",
+            "metrics": {
+                "top_trecho": top_reincident_trechos[0]["trecho"],
+                "repeticoes": top_reincident_trechos[0]["total"],
+            },
+        })
+
+    # 4) Áreas em aceleração sem preventiva suficiente
+    for ac in area_comparison:
+        if ac["delta"] > 0 and ac["recent"] >= 5 and ac["preventivas_count"] == 0:
+            main_c = ac["top_causes"][0]["causa"] if ac["top_causes"] else "Não informada"
+            proposals.append({
+                "id": f"area-growth-{ac['area']}",
+                "priority": "Média",
+                "category": "Cobertura Preventiva",
+                "title": f"Aumentar cobertura preventiva em {ac['area']}",
+                "insight": (
+                    f"{ac['area']} apresentou crescimento de {ac['pct_change']:+.1f}% nas RECs "
+                    f"({ac['previous']} → {ac['recent']}) sem registro de preventivas no período. "
+                    f"Principal causa: '{main_c}'."
+                ),
+                "recommendation": f"Incluir rotas de {ac['area']} no cronograma semanal de preventivas para conter a curva de crescimento.",
+                "metrics": {
+                    "area": ac["area"],
+                    "recent": ac["recent"],
+                    "previous": ac["previous"],
+                },
+            })
+
+    # 5) Eventos ANOP pendentes
+    if anop_pending > 0:
+        top_anop_c = sorted(anop_causes.items(), key=lambda x: x[1], reverse=True)[:2]
+        top_anop_str = ", ".join(f"{c} ({cnt})" for c, cnt in top_anop_c)
+        proposals.append({
+            "id": "anop-pendencias",
+            "priority": "Média",
+            "category": "Gestão ANOP",
+            "title": f"Tratar {anop_pending} evento(s) ANOP com status em aberto",
+            "insight": f"Há {anop_pending} registro(s) na base ANOP ainda não concluídos. Principais causas registradas na base ANOP: {top_anop_str or 'N/D'}.",
+            "recommendation": "Priorizar o fechamento das ações corretivas pendentes na aba Base ANOP para evitar recorrência de impacto em REC.",
+            "metrics": {"anop_pendentes": anop_pending},
+        })
+
+    # Ordenar propostas por prioridade
+    prio_rank = {"Crítica": 0, "Alta": 1, "Média": 2, "Baixa": 3}
+    proposals.sort(key=lambda p: prio_rank.get(p.get("priority", "Média"), 2))
+
+    # Deduplicar por id mantendo ordem
+    seen_ids = set()
+    unique_proposals = []
+    for p in proposals:
+        if p["id"] not in seen_ids:
+            seen_ids.add(p["id"])
+            unique_proposals.append(p)
+
+    top_ofensores = sorted(ofensor_stats.items(), key=lambda x: x[1], reverse=True)[:6]
+
+    return {
+        "summary": {
+            "total_recs": len(filtered_rows),
+            "total_areas": len(area_stats),
+            "total_causes": len(cause_stats),
+            "total_preventivas": total_preventivas,
+            "anop_total": len(anop_rows),
+            "anop_pending": anop_pending,
+            "window_days": window_days,
+            "reference_date": max_dt.isoformat() if max_dt else None,
+        },
+        "proposals": unique_proposals[:15],
+        "cause_trends": cause_trends[:15],
+        "area_comparison": area_comparison[:20],
+        "top_trechos": [
+            {
+                "trecho": t["trecho"],
+                "area": t["area"],
+                "total": t["total"],
+                "top_causa": max(t["causes"].items(), key=lambda c: c[1])[0] if t["causes"] else "Não informada",
+            }
+            for t in top_reincident_trechos
+        ],
+        "top_ofensores": [{"ofensor": o, "count": cnt} for o, cnt in top_ofensores],
+        "available_areas": sorted({r["area"] for r in parsed_rows if r["area"]}),
+    }
+
+
+@app.route('/api/relatorio/anop/ia', methods=['GET'])
+@login_required
+def get_anop_ia():
+    period_raw = (request.args.get('period') or '12m').strip().lower()
+    period_map = {'3m': 90, '6m': 180, '12m': 365, 'all': None}
+    period_days = period_map.get(period_raw, 365)
+    area_filter = (request.args.get('area') or '').strip()
+
+    try:
+        with get_db_connection() as conn:
+            data = _compute_anop_ia(conn, period_days=period_days, area_filter=area_filter)
+        return jsonify({"ok": True, "period": period_raw, "area": area_filter, **data}), 200
+    except Exception as e:
+        print("Error computing ANOP IA:", e)
+        return jsonify({"error": "Erro ao analisar banco de dados para propostas da IA."}), 500
+
+
 if __name__ == '__main__':
     port = int(os.environ.get("PORT", 5000))
     print(f"[BOOT] Servidor Claro Gestao iniciado na porta {port} em tempo recorde!", flush=True)
