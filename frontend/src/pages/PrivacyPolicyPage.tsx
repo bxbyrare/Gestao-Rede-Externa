@@ -2,7 +2,6 @@ import { useEffect, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { ArrowLeft, ArrowRight, Check } from 'lucide-react';
 import { readPrivacyConsent, savePrivacyConsent } from '../components/PrivacyCookieBanner';
-import GsapSecurityBackground from '../components/GsapSecurityBackground';
 
 const SECTIONS = [
   { id: 'dados', num: '01', label: 'Dados tratados' },
@@ -40,15 +39,14 @@ export default function PrivacyPolicyPage() {
 
   return (
     <div className="min-h-screen bg-[#030305] text-[#a1a1a6] selection:bg-[#EE2C24]/30 flex flex-col relative overflow-x-hidden">
-      <GsapSecurityBackground />
-      {/* Minimalist Full-Width Header */}
-      <header className="sticky top-0 z-40 border-b border-white/[0.08] bg-[#030305]/80 backdrop-blur-xl">
-        <div className="w-full px-5 sm:px-8 lg:px-12 h-[76px] flex items-center justify-between">
+      {/* Clean Fixed Header */}
+      <header className="sticky top-0 z-40 border-b border-white/[0.08] bg-[#030305]/95">
+        <div className="w-full px-5 sm:px-8 lg:px-12 h-16 flex items-center justify-between">
           <Link to="/" className="flex items-center gap-3 text-white shrink-0">
             <img src="/claro-icon.png" alt="Claro" className="w-8 h-8 object-contain" />
             <div className="leading-tight">
               <span className="block text-sm font-bold tracking-tight text-white">Claro</span>
-              <span className="block text-[10px] font-bold uppercase tracking-[0.18em] bg-gradient-to-r from-[#FF382E] via-[#EE2C24] to-[#C72322] bg-clip-text text-transparent">
+              <span className="block text-[10px] font-bold uppercase tracking-[0.16em] text-[#EE2C24]">
                 Gestão Rede Externa
               </span>
             </div>

@@ -48,44 +48,34 @@ export default function LoginPage() {
 
   return (
     <div className="min-h-dvh flex items-center justify-center px-4 py-20 sm:p-6 relative overflow-x-clip bg-[#030305] text-white">
-      {/* Precision Lagos Digital Blueprint Background */}
       <GsapSecurityBackground />
-
-      {/* Atmospheric Ambient Lighting Glow */}
-      <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[min(650px,95vw)] h-[min(650px,95vw)] rounded-full bg-red-600/[0.07] blur-[150px] pointer-events-none" />
 
       {/* Top-Left Back to Home Button */}
       <Link
         to="/"
-        className="fixed sm:absolute top-4 left-4 sm:top-7 sm:left-8 z-20 inline-flex items-center gap-2 px-3.5 sm:px-4 py-2 rounded-xl text-xs font-semibold bg-[#090C13]/90 hover:bg-white/[0.08] border border-white/[0.12] hover:border-white/25 text-neutral-200 hover:text-white backdrop-blur-xl transition-all shadow-lg"
+        className="fixed sm:absolute top-4 left-4 sm:top-7 sm:left-8 z-20 inline-flex items-center gap-2 px-3.5 sm:px-4 py-2 rounded-xl text-xs font-semibold bg-[#090C13] hover:bg-white/[0.08] border border-white/[0.12] hover:border-white/25 text-neutral-200 hover:text-white transition-colors"
       >
         <ArrowLeft className="w-3.5 h-3.5" />
         <span>Página principal</span>
       </Link>
 
-      {/* Double Bezel Precision Card Container */}
-      <div ref={cardRef} className="relative w-full max-w-[420px] z-10 transition-all duration-500 ease-out">
-        <div className="rounded-[28px] p-[1px] bg-gradient-to-b from-white/[0.14] via-white/[0.04] to-white/[0.02] border border-white/[0.08] shadow-[0_24px_60px_rgba(0,0,0,0.85)] backdrop-blur-3xl overflow-hidden">
-          <div className="rounded-[27px] p-8 sm:p-9 bg-[#090C13]/95 border border-white/[0.05] relative">
-            {/* Top Card Hairline Highlight */}
-            <div className="absolute top-0 left-8 right-8 h-[1px] bg-gradient-to-r from-transparent via-white/20 to-transparent" />
-
-            {/* Header */}
-            <div className="flex flex-col items-center text-center mb-6">
-              {/* Pristine Claro 3D Orb */}
-              <div className="relative mb-4 flex items-center justify-center">
-                <div className="absolute w-20 h-20 rounded-full bg-[#EE2C24]/20 blur-xl pointer-events-none" />
-                <img
-                  src="/claro-icon.png"
-                  alt="Claro"
-                  className="relative z-10 w-20 h-20 object-contain drop-shadow-[0_12px_24px_rgba(0,0,0,0.7)] select-none"
-                />
-              </div>
-
-              <h1 className="text-xl font-black tracking-tight text-white flex items-center justify-center gap-1.5">
-                Gestão <span className="bg-gradient-to-r from-[#FF382E] via-[#EE2C24] to-[#C72322] bg-clip-text text-transparent">REDE EXTERNA</span>
-              </h1>
-            </div>
+      {/* Clean Corporate Login Card */}
+      <div ref={cardRef} className="relative w-full max-w-[400px] z-10">
+        <div className="rounded-2xl p-7 sm:p-8 bg-[#090C13] border border-white/[0.1] shadow-2xl">
+          {/* Header */}
+          <div className="flex flex-col items-center text-center mb-6">
+            <img
+              src="/claro-icon.png"
+              alt="Claro"
+              className="w-14 h-14 object-contain mb-3.5 select-none"
+            />
+            <h1 className="text-lg font-bold tracking-tight text-white">
+              Gestão <span className="text-[#EE2C24]">REDE EXTERNA</span>
+            </h1>
+            <p className="text-xs text-neutral-400 mt-1">
+              Acesso restrito às operações Claro Brasil
+            </p>
+          </div>
 
             {/* Error Alert matching Authenticator Modal */}
             {error && (
@@ -172,15 +162,15 @@ export default function LoginPage() {
                 </div>
               </div>
 
-              {/* Action Button: Consistent White Lagos Digital (never turns red) */}
+              {/* Action Button */}
               <div className="pt-2">
                 <button
                   type="submit"
                   disabled={isSubmitting}
-                  className="w-full h-12 rounded-xl font-semibold text-xs tracking-wider uppercase transition-all active:scale-[0.98] flex items-center justify-between px-5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed bg-white hover:bg-neutral-100 text-black shadow-[0_4px_20px_rgba(255,255,255,0.14)] hover:shadow-[0_4px_28px_rgba(255,255,255,0.22)]"
+                  className="w-full h-11 rounded-xl font-semibold text-xs tracking-wider uppercase transition-colors active:scale-[0.98] flex items-center justify-between px-4 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed bg-white hover:bg-neutral-200 text-black"
                 >
                   <span>{isSubmitting ? 'Autenticando...' : 'Entrar no Sistema'}</span>
-                  <div className="w-7 h-7 rounded-lg flex items-center justify-center transition-colors bg-black/10 text-black">
+                  <div className="w-7 h-7 rounded-lg flex items-center justify-center bg-black/10 text-black">
                     {isSubmitting ? (
                       <Loader2 className="w-3.5 h-3.5 animate-spin" />
                     ) : (
@@ -190,7 +180,6 @@ export default function LoginPage() {
                 </button>
               </div>
             </form>
-          </div>
         </div>
       </div>
 

@@ -186,22 +186,13 @@ export default function AuthenticatorModal() {
 
   return (
     <div className="fixed inset-0 z-[9999] flex items-center justify-center p-4 sm:p-6 overflow-y-auto select-none bg-[#030305]/80 backdrop-blur-sm">
-      {/* LAGOS DIGITAL DOUBLE-BEZEL PRECISION CARD */}
       <div
         ref={cardRef}
-        className={`relative z-10 w-full max-w-[480px] rounded-[32px] p-2 bg-gradient-to-b from-white/[0.14] via-white/[0.04] to-white/[0.02] border transition-all duration-300 my-auto ${
-          error
-            ? 'border-red-500/50 shadow-[0_32px_80px_-20px_rgba(0,0,0,0.9),0_0_30px_rgba(239,68,68,0.2)]'
-            : 'border-white/[0.1] shadow-[0_32px_80px_-20px_rgba(0,0,0,0.9),0_0_1px_1px_rgba(255,255,255,0.06)]'
-        } backdrop-blur-3xl`}
+        className={`relative z-10 w-full max-w-[460px] rounded-2xl border bg-[#090C13] shadow-2xl transition-colors my-auto overflow-hidden ${
+          error ? 'border-red-500/50' : 'border-white/[0.12]'
+        }`}
       >
-        {/* Top Edge Specular Hairline */}
-        <div className="absolute top-0 inset-x-12 h-px bg-gradient-to-r from-transparent via-white/30 to-transparent pointer-events-none" />
-
-        {/* Inner Core */}
-        <div className="relative rounded-[26px] p-6 sm:p-8 bg-[#090C13]/95 border border-white/[0.06] shadow-[inset_0_1px_1px_rgba(255,255,255,0.08)] overflow-hidden">
-          {/* Subtle Ambient Radial Highlight */}
-          <div className="absolute -top-24 -right-24 w-48 h-48 rounded-full bg-white/[0.02] blur-3xl pointer-events-none" />
+        <div className="relative p-6 sm:p-8">
 
           {isSuccess ? (
             <div className="py-10 text-center space-y-4">

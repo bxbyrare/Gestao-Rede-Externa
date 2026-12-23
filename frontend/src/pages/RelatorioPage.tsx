@@ -8,7 +8,6 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
-  Database,
   Download,
   FileSpreadsheet,
   FileText,
@@ -26,7 +25,7 @@ import {
   X,
 } from 'lucide-react';
 import { api, ApiError } from '../api/client';
-import { Button, Card, Input, PageHeader, Select } from '../components/ui';
+import { Button, Card, Input, PageHeader, SegmentedControl, Select, StatusNotice } from '../components/ui';
 import AnopSection from '../components/AnopSection';
 import { hasPermission, useAuth } from '../state/AuthContext';
 
@@ -268,7 +267,7 @@ function LineChart15Days({
   const gradId = `wfc-grad-${uf}`;
 
   return (
-    <Card className="p-5 bg-[#0F1422] border-white/10 space-y-4">
+    <Card className="p-5 space-y-4">
       <div className="flex items-start justify-between gap-3 flex-wrap">
         <div>
           <div className="flex items-center gap-2">
@@ -282,20 +281,20 @@ function LineChart15Days({
             >
               {uf}
             </span>
-            <h3 className="text-sm font-bold text-white">{title}</h3>
+            <h3 className="text-sm font-bold text-[var(--ink)]">{title}</h3>
           </div>
-          <p className="text-[11px] text-slate-400 mt-1">
+          <p className="text-[11px] text-[var(--ink-muted)] mt-1">
             Quantidade diária de WFCs pendentes nos últimos 15 dias
           </p>
         </div>
         <div className="flex items-center gap-3 text-right">
           <div>
-            <div className="text-[10px] uppercase tracking-wider text-slate-400">Acumulado</div>
-            <div className="text-base font-extrabold text-white font-mono">{total}</div>
+            <div className="text-[10px] uppercase tracking-wider text-[var(--ink-muted)]">Acumulado</div>
+            <div className="text-base font-extrabold text-[var(--ink)] font-mono">{total}</div>
           </div>
           <div className="h-7 w-px bg-white/10" />
           <div>
-            <div className="text-[10px] uppercase tracking-wider text-slate-400">Pico diário</div>
+            <div className="text-[10px] uppercase tracking-wider text-[var(--ink-muted)]">Pico diário</div>
             <div className="text-base font-extrabold font-mono" style={{ color: accentColor }}>
               {peak}
             </div>
@@ -322,14 +321,14 @@ function LineChart15Days({
                   y1={y}
                   x2={width - padR}
                   y2={y}
-                  stroke="rgba(255,255,255,0.08)"
+                  stroke="var(--hairline)"
                   strokeDasharray="3 3"
                 />
                 <text
                   x={padL - 8}
                   y={y + 3}
                   textAnchor="end"
-                  fill="#94a3b8"
+                  fill="var(--ink-muted)"
                   fontSize="10"
                   fontFamily="monospace"
                 >
@@ -364,7 +363,7 @@ function LineChart15Days({
                   cx={c.x}
                   cy={c.y}
                   r={isHot ? 5.5 : 3.5}
-                  fill={isHot ? '#ffffff' : accentColor}
+                  fill={isHot ? 'var(--surface)' : accentColor}
                   stroke={accentColor}
                   strokeWidth="2"
                 />
@@ -373,7 +372,7 @@ function LineChart15Days({
                     x={c.x}
                     y={c.y - 9}
                     textAnchor="middle"
-                    fill={isHot ? '#ffffff' : '#cbd5e1'}
+                    fill={isHot ? 'var(--ink)' : 'var(--ink-muted)'}
                     fontSize="10"
                     fontWeight="bold"
                     fontFamily="monospace"
@@ -386,7 +385,7 @@ function LineChart15Days({
                     x={c.x}
                     y={height - 10}
                     textAnchor="middle"
-                    fill={isHot ? '#ffffff' : '#94a3b8'}
+                    fill={isHot ? 'var(--ink)' : 'var(--ink-muted)'}
                     fontSize="9.5"
                     fontFamily="monospace"
                   >
@@ -650,6 +649,28 @@ export default function RelatorioPage() {
   const safePage = Math.min(page, totalPages);
   const pagedRows = baseDisplayRows.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
 
+  const extraHeaders = useMemo(() => {
+    const fixedKeys = new Set([
+      'prioridade', 'uf', 'estado', 'cidade', 'municipio',
+      'area', 'subcluster', 'construtora', 'classe', 'status',
+    ]);
+    const colMap = uploadMeta?.column_map || {};
+    for (const val of Object.values(colMap)) {
+      if (typeof val === 'string' && val.trim()) {
+        fixedKeys.add(normText(val));
+      }
+    }
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const h of uploadMeta?.headers || []) {
+      const n = normText(h);
+      if (!n || fixedKeys.has(n) || seen.has(n)) continue;
+      seen.add(n);
+      out.push(h);
+    }
+    return out;
+  }, [uploadMeta]);
+
   function handleExportCsv() {
     const params = new URLSearchParams();
     if (construtoraFilter) params.set('construtora', construtoraFilter);
@@ -897,14 +918,13 @@ export default function RelatorioPage() {
                 <Button
                   onClick={() => fileInputRef.current?.click()}
                   disabled={uploading}
-                  className="bg-red-600 hover:bg-red-500 text-white font-semibold shadow-lg shadow-red-600/20"
                 >
                   {uploading ? (
-                    <Loader2 className="w-4 h-4 mr-1.5 animate-spin" />
+                    <Loader2 className="w-4 h-4 animate-spin" />
                   ) : uploadMeta ? (
-                    <RefreshCw className="w-4 h-4 mr-1.5" />
+                    <RefreshCw className="w-4 h-4" />
                   ) : (
-                    <Upload className="w-4 h-4 mr-1.5" />
+                    <Upload className="w-4 h-4" />
                   )}
                   {uploading ? 'Importando CSV...' : uploadMeta ? 'Atualizar Base .csv' : 'Subir Base .csv'}
                 </Button>
@@ -914,17 +934,15 @@ export default function RelatorioPage() {
                   <Button
                     variant="outline"
                     onClick={handleExportCsv}
-                    className="border-white/10 hover:border-emerald-500/40 text-slate-200"
                   >
-                    <Download className="w-4 h-4 mr-1.5 text-emerald-400" />
+                    <Download className="w-4 h-4 text-emerald-400" />
                     Baixar Base (.csv)
                   </Button>
                   <Button
                     variant="outline"
                     onClick={handleExportPdf}
-                    className="border-white/10 hover:border-red-500/40 text-slate-200"
                   >
-                    <FileText className="w-4 h-4 mr-1.5 text-red-400" />
+                    <FileText className="w-4 h-4 text-red-400" />
                     Baixar PDF (Gráficos)
                   </Button>
                 </>
@@ -976,32 +994,14 @@ export default function RelatorioPage() {
         </div>
 
         {reportTab === 'wfc' && uploadMeta && (
-          <div className="flex items-center gap-2 p-1 bg-[#0F1422] border border-white/10 rounded-xl">
-            <button
-              type="button"
-              onClick={() => setWfcView('graficos')}
-              className={`px-4 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
-                wfcView === 'graficos'
-                  ? 'bg-red-500/20 text-red-300 border border-red-500/30 shadow-sm'
-                  : 'text-slate-400 hover:text-slate-200 hover:bg-white/[0.04]'
-              }`}
-            >
-              <BarChart3 className="w-3.5 h-3.5" />
-              Gráficos
-            </button>
-            <button
-              type="button"
-              onClick={() => setWfcView('base')}
-              className={`px-4 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
-                wfcView === 'base'
-                  ? 'bg-red-500/20 text-red-300 border border-red-500/30 shadow-sm'
-                  : 'text-slate-400 hover:text-slate-200 hover:bg-white/[0.04]'
-              }`}
-            >
-              <Database className="w-3.5 h-3.5" />
-              Base ({filteredRows.length})
-            </button>
-          </div>
+          <SegmentedControl
+            value={wfcView}
+            onChange={setWfcView}
+            options={[
+              { id: 'graficos', label: 'Gráficos' },
+              { id: 'base', label: 'Base', count: filteredRows.length },
+            ]}
+          />
         )}
       </div>
 
@@ -1012,10 +1012,8 @@ export default function RelatorioPage() {
       ) : (
         <>
           {errorMsg && (
-        <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-300">
-          {errorMsg}
-        </div>
-      )}
+            <StatusNotice type="error" message={errorMsg} onDismiss={() => setErrorMsg(null)} />
+          )}
 
       {loading ? (
         <div className="p-12 text-center text-sm text-slate-400 flex items-center justify-center gap-2">
@@ -1023,7 +1021,7 @@ export default function RelatorioPage() {
           Carregando relatório WFC...
         </div>
       ) : !uploadMeta ? (
-        <Card className="p-12 text-center bg-[#0F1422]/70 border-white/10 space-y-4">
+        <Card className="p-12 text-center space-y-4">
           <FileSpreadsheet className="w-12 h-12 mx-auto text-red-400/80" />
           <div>
             <h3 className="text-base font-bold text-white">Nenhuma base WFC importada</h3>
@@ -1033,11 +1031,8 @@ export default function RelatorioPage() {
           </div>
           {canUpload && (
             <div>
-              <Button
-                onClick={() => fileInputRef.current?.click()}
-                className="bg-red-600 hover:bg-red-500 text-white font-semibold"
-              >
-                <Upload className="w-4 h-4 mr-1.5" /> Subir Arquivo .csv
+              <Button onClick={() => fileInputRef.current?.click()}>
+                <Upload className="w-4 h-4" /> Subir Arquivo .csv
               </Button>
             </div>
           )}
@@ -1045,7 +1040,7 @@ export default function RelatorioPage() {
       ) : (
         <>
           {/* Barra de Filtros: Construtora, Cidade e Área */}
-          <Card className="p-4 bg-[#0F1422] border-white/10">
+          <Card className="p-4">
             <div className="flex items-center justify-between gap-2 mb-3 flex-wrap">
               <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-300">
                 <Filter className="w-3.5 h-3.5 text-red-400" />
@@ -1060,7 +1055,7 @@ export default function RelatorioPage() {
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end">
               <div>
                 <label className="text-[11px] font-semibold text-slate-400 block mb-1">
-                  Construtora (Col. G)
+                  Construtora
                 </label>
                 <Select
                   value={construtoraFilter}
@@ -1068,7 +1063,7 @@ export default function RelatorioPage() {
                     setConstrutoraFilter(e.target.value);
                     setPage(1);
                   }}
-                  className="bg-[#090D16] border-white/10 text-slate-100 text-xs"
+                  className="text-xs"
                 >
                   <option value="">Todas as Construtoras</option>
                   {construtorasList.map((c) => (
@@ -1089,7 +1084,7 @@ export default function RelatorioPage() {
                     setCidadeFilter(e.target.value);
                     setPage(1);
                   }}
-                  className="bg-[#090D16] border-white/10 text-slate-100 text-xs"
+                  className="text-xs"
                 >
                   <option value="">Todas as Cidades</option>
                   {cidadesList.map((c) => (
@@ -1102,7 +1097,7 @@ export default function RelatorioPage() {
 
               <div>
                 <label className="text-[11px] font-semibold text-slate-400 block mb-1">
-                  Área (Col. K)
+                  Área
                 </label>
                 <Select
                   value={areaFilter}
@@ -1110,7 +1105,7 @@ export default function RelatorioPage() {
                     setAreaFilter(e.target.value);
                     setPage(1);
                   }}
-                  className="bg-[#090D16] border-white/10 text-slate-100 text-xs"
+                  className="text-xs"
                 >
                   <option value="">Todas as Áreas</option>
                   {areasList.map((a) => (
@@ -1131,9 +1126,9 @@ export default function RelatorioPage() {
                       setAreaFilter('');
                       setPage(1);
                     }}
-                    className="border-white/10 text-slate-300 hover:text-white text-xs w-full"
+                    className="text-xs w-full"
                   >
-                    <X className="w-3.5 h-3.5 mr-1" /> Limpar Filtros
+                    <X className="w-3.5 h-3.5" /> Limpar Filtros
                   </Button>
                 )}
               </div>
@@ -1144,7 +1139,7 @@ export default function RelatorioPage() {
             <div className="space-y-6">
               {/* Resumo de Prioridade (visível na aba Gráfico) */}
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                <Card className="p-4 bg-[#0F1422] border-red-500/30">
+                <Card className="p-4 border-red-500/30">
                   <div className="flex items-center justify-between">
                     <span className="text-[11px] font-bold uppercase tracking-wider text-red-300">
                       Prioridade: Sim
@@ -1159,7 +1154,7 @@ export default function RelatorioPage() {
                   </div>
                 </Card>
 
-                <Card className="p-4 bg-[#0F1422] border-white/10">
+                <Card className="p-4">
                   <div className="flex items-center justify-between">
                     <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
                       Prioridade: Não
@@ -1174,7 +1169,7 @@ export default function RelatorioPage() {
                   </div>
                 </Card>
 
-                <Card className="p-4 bg-[#0F1422] border-white/10">
+                <Card className="p-4">
                   <div className="flex items-center justify-between">
                     <span className="text-[11px] font-bold uppercase tracking-wider text-sky-300">
                       Prioridade por Classe
@@ -1187,11 +1182,11 @@ export default function RelatorioPage() {
                     <span className="text-lg font-extrabold text-amber-300">Coaxial: {prioritySummary.simCoaxial}</span>
                   </div>
                   <div className="text-[11px] text-slate-400 mt-1">
-                    Itens marcados com prioridade "Sim"
+                    Itens marcados com prioridade &quot;Sim&quot;
                   </div>
                 </Card>
 
-                <Card className="p-4 bg-[#0F1422] border-white/10">
+                <Card className="p-4">
                   <div className="flex items-center justify-between">
                     <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-300">
                       Prioridade por Estado
@@ -1210,30 +1205,30 @@ export default function RelatorioPage() {
               </div>
 
               {/* Gráfico 1: Total de WFC */}
-              <Card className="p-5 bg-[#0F1422] border-white/10 space-y-5">
+              <Card className="p-5 space-y-5">
                 <div className="flex items-start justify-between gap-4 flex-wrap">
                   <div>
                     <div className="flex items-center gap-2">
                       <BarChart3 className="w-5 h-5 text-red-400" />
-                      <h3 className="text-base font-bold text-white">Gráfico 1 — Total de WFC</h3>
+                      <h3 className="text-base font-bold text-white">Total de WFC</h3>
                     </div>
                     <div className="flex flex-wrap gap-2 mt-2 text-[11px]">
                       <span className="px-2.5 py-0.5 rounded-full bg-white/[0.05] border border-white/10 text-slate-300">
-                        Status (Col. Y): <strong className="text-white">Pendente / Técnico</strong>
+                        Status: <strong className="text-white">Pendente / Técnico</strong>
                       </span>
                       <span className="px-2.5 py-0.5 rounded-full bg-white/[0.05] border border-white/10 text-slate-300">
-                        Construtora (Col. G): <strong className="text-white">{construtoraFilter || 'Todas'}</strong>
+                        Construtora: <strong className="text-white">{construtoraFilter || 'Todas'}</strong>
                       </span>
                       <span className="px-2.5 py-0.5 rounded-full bg-white/[0.05] border border-white/10 text-slate-300">
-                        Classe (Col. N): <strong className="text-white">FO ou Coaxial</strong>
+                        Classe: <strong className="text-white">FO ou Coaxial</strong>
                       </span>
                       <span className="px-2.5 py-0.5 rounded-full bg-white/[0.05] border border-white/10 text-slate-300">
-                        Área (Col. K): <strong className="text-white">{areaFilter || 'Todas'}</strong>
+                        Área: <strong className="text-white">{areaFilter || 'Todas'}</strong>
                       </span>
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-4 bg-[#090D16] border border-white/10 rounded-xl px-4 py-2.5">
+                  <div className="flex items-center gap-4 bg-[var(--surface-raised)] border border-[var(--hairline)] rounded-xl px-4 py-2.5">
                     <div>
                       <div className="text-[10px] uppercase tracking-wider text-slate-400">Total de WFC</div>
                       <div className="text-2xl font-extrabold text-red-400 font-mono">{chart1Data.total}</div>
@@ -1253,7 +1248,7 @@ export default function RelatorioPage() {
 
                 {chart1Data.byArea.length === 0 ? (
                   <div className="p-8 text-center text-xs text-slate-400 border border-dashed border-white/10 rounded-xl">
-                    Nenhum registro encontrado para os critérios do Gráfico 1 nos filtros atuais.
+                    Nenhum registro encontrado para os critérios do gráfico nos filtros atuais.
                   </div>
                 ) : (
                   <div className="space-y-3">
@@ -1274,14 +1269,14 @@ export default function RelatorioPage() {
                             {item.fo > 0 && (
                               <div
                                 style={{ width: `${foPct}%` }}
-                                className="h-full bg-gradient-to-r from-sky-500 to-cyan-400 transition-all"
+                                className="h-full bg-sky-500 transition-all"
                                 title={`FO: ${item.fo}`}
                               />
                             )}
                             {item.coaxial > 0 && (
                               <div
                                 style={{ width: `${coxPct}%` }}
-                                className="h-full bg-gradient-to-r from-amber-500 to-orange-400 transition-all"
+                                className="h-full bg-amber-500 transition-all"
                                 title={`Coaxial: ${item.coaxial}`}
                               />
                             )}
@@ -1304,18 +1299,18 @@ export default function RelatorioPage() {
               {/* Tabelas Regionais: Interior, Capital, ES + Resumo RJ e ES */}
               <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
                 {[
-                  { title: "Relatório de WFC's Pendentes - Interior", data: regionalReport.interior },
-                  { title: "Relatório de WFC's Pendentes - Capital", data: regionalReport.capital },
-                  { title: "Relatório de WFC's Pendentes - ES", data: regionalReport.es },
+                  { title: "WFCs Pendentes — Interior", data: regionalReport.interior },
+                  { title: "WFCs Pendentes — Capital", data: regionalReport.capital },
+                  { title: "WFCs Pendentes — ES", data: regionalReport.es },
                 ].map((tbl) => (
-                  <Card key={tbl.title} className="overflow-hidden bg-[#0F1422] border-white/10">
-                    <div className="bg-gradient-to-r from-red-600 to-red-700 px-4 py-2.5 text-center text-xs font-extrabold uppercase tracking-wide text-white">
+                  <Card key={tbl.title} className="!p-0 overflow-hidden">
+                    <div className="bg-[var(--surface-raised)] border-b border-[var(--hairline)] px-4 py-2.5 text-xs font-bold text-[var(--ink)]">
                       {tbl.title}
                     </div>
                     <div className="overflow-x-auto">
                       <table className="w-full text-xs border-collapse">
                         <thead>
-                          <tr className="bg-red-950/60 text-red-100 border-b border-white/10">
+                          <tr className="bg-white/[0.03] text-[var(--ink-muted)] border-b border-white/10">
                             <th className="py-2 px-3 text-left font-bold">Área</th>
                             <th className="py-2 px-2.5 text-center font-bold">Qtd</th>
                             <th className="py-2 px-2.5 text-center font-bold">Fibra</th>
@@ -1345,8 +1340,8 @@ export default function RelatorioPage() {
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <Card className="overflow-hidden bg-[#0F1422] border-white/10">
-                  <div className="bg-gradient-to-r from-red-600 to-red-700 px-4 py-2 flex items-center justify-between text-xs font-extrabold uppercase tracking-wide text-white">
+                <Card className="!p-0 overflow-hidden">
+                  <div className="bg-[var(--surface-raised)] border-b border-[var(--hairline)] px-4 py-2.5 flex items-center justify-between text-xs font-bold text-[var(--ink)]">
                     <span>Resumo - RJ</span>
                     <span>Qtd</span>
                   </div>
@@ -1366,8 +1361,8 @@ export default function RelatorioPage() {
                   </div>
                 </Card>
 
-                <Card className="overflow-hidden bg-[#0F1422] border-white/10">
-                  <div className="bg-gradient-to-r from-red-600 to-red-700 px-4 py-2 flex items-center justify-between text-xs font-extrabold uppercase tracking-wide text-white">
+                <Card className="!p-0 overflow-hidden">
+                  <div className="bg-[var(--surface-raised)] border-b border-[var(--hairline)] px-4 py-2.5 flex items-center justify-between text-xs font-bold text-[var(--ink)]">
                     <span>Resumo - ES</span>
                     <span>Qtd</span>
                   </div>
@@ -1384,7 +1379,7 @@ export default function RelatorioPage() {
               <div className="space-y-2">
                 <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-300 px-1">
                   <TrendingUp className="w-4 h-4 text-red-400" />
-                  Gráfico 2 — Visão dos Últimos 15 Dias (WFCs Pendentes — RJ e ES)
+                  Últimos 15 Dias — WFCs Pendentes (RJ e ES)
                 </div>
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
                   <LineChart15Days
@@ -1404,10 +1399,10 @@ export default function RelatorioPage() {
             </div>
           ) : (
             /* Aba Base: tabela com coluna editável Prioridade ("sim" / "não") */
-            <Card className="p-4 bg-[#0F1422] border-white/10 space-y-4">
+            <Card className="p-4 space-y-4">
               <div className="flex flex-col sm:flex-row gap-3 items-stretch sm:items-center justify-between">
                 <div className="relative flex-1 max-w-md">
-                  <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
+                  <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 pointer-events-none" />
                   <Input
                     value={baseSearch}
                     onChange={(e) => {
@@ -1415,47 +1410,40 @@ export default function RelatorioPage() {
                       setPage(1);
                     }}
                     placeholder="Buscar na base WFC..."
-                    className="pl-10 bg-[#090D16] border-white/10 text-slate-100 text-xs"
+                    className="pl-10 text-xs"
                   />
                 </div>
                 <div className="flex items-center gap-2">
                   <span className="text-xs text-slate-400">Prioridade:</span>
-                  <div className="flex gap-1 p-1 bg-[#090D16] border border-white/10 rounded-xl">
-                    {(['todos', 'sim', 'não'] as const).map((opt) => (
-                      <button
-                        key={opt}
-                        type="button"
-                        onClick={() => {
-                          setPrioridadeFilter(opt);
-                          setPage(1);
-                        }}
-                        className={`px-3 py-1 rounded-lg text-xs font-bold capitalize transition-all ${
-                          prioridadeFilter === opt
-                            ? 'bg-red-500/20 text-red-300 border border-red-500/30'
-                            : 'text-slate-400 hover:text-slate-200'
-                        }`}
-                      >
-                        {opt}
-                      </button>
-                    ))}
-                  </div>
+                  <SegmentedControl
+                    value={prioridadeFilter}
+                    onChange={(opt) => {
+                      setPrioridadeFilter(opt);
+                      setPage(1);
+                    }}
+                    options={[
+                      { id: 'todos', label: 'Todos' },
+                      { id: 'sim', label: 'Sim' },
+                      { id: 'não', label: 'Não' },
+                    ]}
+                  />
                 </div>
               </div>
 
               <div className="overflow-x-auto border border-white/10 rounded-xl">
                 <table className="w-full text-xs text-left border-collapse">
                   <thead>
-                    <tr className="bg-white/[0.04] text-slate-300 border-b border-white/10">
-                      <th className="py-2.5 px-3 font-bold whitespace-nowrap sticky left-0 bg-[#141A2C] z-10">
+                    <tr className="bg-[var(--surface-raised)] text-[var(--ink-muted)] border-b border-[var(--hairline)]">
+                      <th className="py-2.5 px-3 font-bold whitespace-nowrap sticky left-0 bg-[var(--surface-raised)] z-10">
                         Prioridade
                       </th>
                       <th className="py-2.5 px-3 font-bold whitespace-nowrap">UF</th>
                       <th className="py-2.5 px-3 font-bold whitespace-nowrap">Cidade</th>
-                      <th className="py-2.5 px-3 font-bold whitespace-nowrap">Área (K)</th>
-                      <th className="py-2.5 px-3 font-bold whitespace-nowrap">Construtora (G)</th>
-                      <th className="py-2.5 px-3 font-bold whitespace-nowrap">Classe (N)</th>
-                      <th className="py-2.5 px-3 font-bold whitespace-nowrap">Status (Y)</th>
-                      {(uploadMeta.headers || []).map((h) => (
+                      <th className="py-2.5 px-3 font-bold whitespace-nowrap">Área</th>
+                      <th className="py-2.5 px-3 font-bold whitespace-nowrap">Construtora</th>
+                      <th className="py-2.5 px-3 font-bold whitespace-nowrap">Classe</th>
+                      <th className="py-2.5 px-3 font-bold whitespace-nowrap">Status</th>
+                      {extraHeaders.map((h) => (
                         <th key={h} className="py-2.5 px-3 font-bold whitespace-nowrap">
                           {h}
                         </th>
@@ -1466,7 +1454,7 @@ export default function RelatorioPage() {
                     {pagedRows.length === 0 ? (
                       <tr>
                         <td
-                          colSpan={7 + (uploadMeta.headers?.length || 0)}
+                          colSpan={7 + extraHeaders.length}
                           className="py-8 text-center text-slate-400"
                         >
                           Nenhum registro encontrado para os filtros aplicados.
@@ -1475,8 +1463,8 @@ export default function RelatorioPage() {
                     ) : (
                       pagedRows.map((r) => (
                         <tr key={r.id} className="hover:bg-white/[0.03] transition-colors">
-                          <td className="py-2 px-3 whitespace-nowrap sticky left-0 bg-[#0F1422] z-10">
-                            <select
+                          <td className="py-2 px-3 whitespace-nowrap sticky left-0 bg-[var(--surface)] z-10">
+                            <Select
                               value={r.prioridade}
                               disabled={!canEdit || savingRowId === r.id}
                               onChange={(e) =>
@@ -1485,15 +1473,13 @@ export default function RelatorioPage() {
                                   e.target.value === 'sim' ? 'sim' : 'não'
                                 )
                               }
-                              className={`px-2.5 py-1 rounded-lg text-xs font-bold border cursor-pointer focus:outline-none ${
-                                r.prioridade === 'sim'
-                                  ? 'bg-red-500/20 text-red-300 border-red-500/40'
-                                  : 'bg-slate-800 text-slate-300 border-white/10'
+                              className={`!h-7 !w-auto !px-2 !py-0.5 text-xs font-bold ${
+                                r.prioridade === 'sim' ? '!border-red-500/40 !text-red-300' : ''
                               }`}
                             >
                               <option value="não">não</option>
                               <option value="sim">sim</option>
-                            </select>
+                            </Select>
                           </td>
                           <td className="py-2 px-3 font-mono text-slate-300 whitespace-nowrap">
                             {r.uf || '-'}
@@ -1513,7 +1499,7 @@ export default function RelatorioPage() {
                           <td className="py-2 px-3 text-slate-300 whitespace-nowrap">
                             {r.status || '-'}
                           </td>
-                          {(uploadMeta.headers || []).map((h) => (
+                          {extraHeaders.map((h) => (
                             <td
                               key={h}
                               className="py-2 px-3 text-slate-400 whitespace-nowrap max-w-[220px] truncate"
@@ -1541,7 +1527,7 @@ export default function RelatorioPage() {
                       variant="outline"
                       disabled={safePage <= 1}
                       onClick={() => setPage((p) => Math.max(1, p - 1))}
-                      className="border-white/10 text-xs py-1 px-3"
+                      className="h-8 px-3 text-xs"
                     >
                       Anterior
                     </Button>
@@ -1549,7 +1535,7 @@ export default function RelatorioPage() {
                       variant="outline"
                       disabled={safePage >= totalPages}
                       onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-                      className="border-white/10 text-xs py-1 px-3"
+                      className="h-8 px-3 text-xs"
                     >
                       Próxima
                     </Button>
@@ -1899,12 +1885,12 @@ function DimensionamentoTab({ canEdit }: { canEdit: boolean }) {
       <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
         {(
           [
-            { key: 'ral', title: 'Base RAL (SubCluster · Mês Fecom)', meta: bases.ral },
-            { key: 'rec', title: 'Base REC (SubCluster · Mês Fecom)', meta: bases.rec },
-            { key: 'hfc', title: 'Base HFC (SubCluster · MÊS INCIDENTE · PARTE_REDE)', meta: bases.hfc },
+            { key: 'ral', title: 'Base RAL', meta: bases.ral },
+            { key: 'rec', title: 'Base REC', meta: bases.rec },
+            { key: 'hfc', title: 'Base HFC / GPON', meta: bases.hfc },
           ] as const
         ).map((b) => (
-          <Card key={b.key} className="p-3.5 bg-[#0F1422] border-white/10 flex items-center justify-between gap-2">
+          <Card key={b.key} className="p-3.5 flex items-center justify-between gap-2">
             <div className="min-w-0">
               <div className="text-[11px] font-bold text-slate-300 uppercase">{b.title}</div>
               <div className="text-xs text-slate-400 truncate mt-0.5">
@@ -1924,8 +1910,8 @@ function DimensionamentoTab({ canEdit }: { canEdit: boolean }) {
         ))}
       </div>
 
-      {/* Figura 1 (Retrátil): Quantidade de Colaboradores */}
-      <Card className="bg-[#0F1422] border-white/10 overflow-hidden">
+      {/* Quantidade de Colaboradores */}
+      <Card className="!p-0 overflow-hidden">
         <button
           type="button"
           onClick={() => setColabOpen((v) => !v)}
@@ -1935,7 +1921,7 @@ function DimensionamentoTab({ canEdit }: { canEdit: boolean }) {
             <Users className="w-4 h-4 text-red-400" />
             <div>
               <span className="text-sm font-bold text-white">
-                Figura 1 — Quantidade de Colaboradores por Área
+                Quantidade de Colaboradores por Área
               </span>
               <span className="ml-3 text-xs font-mono text-sky-300">
                 Total cadastrado: {totalColab}
@@ -1953,17 +1939,17 @@ function DimensionamentoTab({ canEdit }: { canEdit: boolean }) {
             <div className="overflow-x-auto border border-white/10 rounded-xl">
               <table className="w-full text-xs text-left border-collapse">
                 <thead>
-                  <tr className="bg-amber-400 text-slate-950 font-extrabold border-b border-black/15">
-                    <th className="py-2 px-3 whitespace-nowrap">Cluster</th>
-                    <th className="py-2 px-3 whitespace-nowrap">Areas</th>
-                    <th className="py-2 px-3 whitespace-nowrap">Áreas completa</th>
-                    <th className="py-2 px-2.5 text-center whitespace-nowrap">Supervisor</th>
-                    <th className="py-2 px-2.5 text-center whitespace-nowrap">Ponto Focal</th>
-                    <th className="py-2 px-2.5 text-center whitespace-nowrap">Tec_Proprio (Uni)</th>
-                    <th className="py-2 px-2.5 text-center whitespace-nowrap">Tec_Proprio (Uni) - Madrugada</th>
-                    <th className="py-2 px-2.5 text-center whitespace-nowrap">Equipe Parceira (Dupla)</th>
-                    <th className="py-2 px-2.5 text-center whitespace-nowrap">Equipe Parceira (Dupla) - Madrugada</th>
-                    <th className="py-2 px-3 text-right whitespace-nowrap">Total</th>
+                  <tr className="bg-[var(--surface-raised)] text-[var(--ink-muted)] font-semibold border-b border-[var(--hairline)]">
+                    <th className="py-2.5 px-3 whitespace-nowrap">Cluster</th>
+                    <th className="py-2.5 px-3 whitespace-nowrap">Área</th>
+                    <th className="py-2.5 px-3 whitespace-nowrap">Descrição</th>
+                    <th className="py-2.5 px-2.5 text-center whitespace-nowrap">Supervisor</th>
+                    <th className="py-2.5 px-2.5 text-center whitespace-nowrap">Ponto Focal</th>
+                    <th className="py-2.5 px-2.5 text-center whitespace-nowrap">Téc. Próprio (Uni)</th>
+                    <th className="py-2.5 px-2.5 text-center whitespace-nowrap">Téc. Próprio (Madrugada)</th>
+                    <th className="py-2.5 px-2.5 text-center whitespace-nowrap">Parceira (Dupla)</th>
+                    <th className="py-2.5 px-2.5 text-center whitespace-nowrap">Parceira (Madrugada)</th>
+                    <th className="py-2.5 px-3 text-right whitespace-nowrap">Total</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-white/10">
@@ -2015,7 +2001,7 @@ function DimensionamentoTab({ canEdit }: { canEdit: boolean }) {
                                   },
                                 }));
                               }}
-                              className="w-16 h-7 px-1.5 rounded-md bg-[#090D16] border border-white/15 text-center text-xs font-mono text-white focus:outline-none focus:border-red-500/60"
+                              className="w-16 h-7 px-1.5 rounded-md bg-[var(--surface)] border border-white/15 text-center text-xs font-mono text-white focus:outline-none focus:border-red-500/60"
                             />
                           </td>
                         ))}
@@ -2033,9 +2019,9 @@ function DimensionamentoTab({ canEdit }: { canEdit: boolean }) {
                 <Button
                   onClick={handleSaveColaboradores}
                   disabled={savingColab}
-                  className="bg-red-600 hover:bg-red-500 text-white text-xs font-semibold"
+                  className="text-xs"
                 >
-                  {savingColab ? <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" /> : <Save className="w-3.5 h-3.5 mr-1.5" />}
+                  {savingColab ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
                   Salvar Colaboradores
                 </Button>
               </div>
@@ -2045,7 +2031,7 @@ function DimensionamentoTab({ canEdit }: { canEdit: boolean }) {
       </Card>
 
       {/* Filtros + Exportação CSV */}
-      <Card className="p-4 bg-[#0F1422] border-white/10 space-y-3">
+      <Card className="p-4 space-y-3">
         <div className="flex items-center justify-between gap-3 flex-wrap">
           <div className="flex items-center gap-1.5 flex-wrap">
             {(
@@ -2064,7 +2050,7 @@ function DimensionamentoTab({ canEdit }: { canEdit: boolean }) {
                 className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
                   scopeFilter === s.id
                     ? 'bg-red-500/20 text-red-300 border border-red-500/40'
-                    : 'bg-[#090D16] text-slate-400 border border-white/10 hover:text-white'
+                    : 'bg-[var(--surface-raised)] text-slate-400 border border-white/10 hover:text-white'
                 }`}
               >
                 {s.label}
@@ -2077,7 +2063,7 @@ function DimensionamentoTab({ canEdit }: { canEdit: boolean }) {
               [
                 { label: 'RAL', active: showRal, toggle: () => setShowRal((v) => !v) },
                 { label: 'REC', active: showRec, toggle: () => setShowRec((v) => !v) },
-                { label: 'HFC', active: showHfc, toggle: () => setShowHfc((v) => !v) },
+                { label: 'HFC / GPON', active: showHfc, toggle: () => setShowHfc((v) => !v) },
               ] as const
             ).map((t) => (
               <button
@@ -2087,7 +2073,7 @@ function DimensionamentoTab({ canEdit }: { canEdit: boolean }) {
                 className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition cursor-pointer ${
                   t.active
                     ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
-                    : 'bg-[#090D16] text-slate-500 border-white/10'
+                    : 'bg-[var(--surface-raised)] text-slate-500 border-white/10'
                 }`}
               >
                 {t.label}
@@ -2097,9 +2083,9 @@ function DimensionamentoTab({ canEdit }: { canEdit: boolean }) {
             <Button
               variant="outline"
               onClick={handleExportDimCsv}
-              className="border-white/10 hover:border-emerald-500/40 text-slate-200 text-xs"
+              className="text-xs"
             >
-              <Download className="w-3.5 h-3.5 mr-1.5 text-emerald-400" />
+              <Download className="w-3.5 h-3.5 text-emerald-400" />
               Baixar Cálculo (.csv)
             </Button>
           </div>
@@ -2108,12 +2094,12 @@ function DimensionamentoTab({ canEdit }: { canEdit: boolean }) {
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-3 items-start">
           <div>
             <label className="text-[11px] font-semibold text-slate-400 block mb-1">
-              Área (SubCluster)
+              Área
             </label>
             <Select
               value={areaFilter}
               onChange={(e) => setAreaFilter(e.target.value)}
-              className="bg-[#090D16] border-white/10 text-slate-100 text-xs"
+              className="text-xs"
             >
               <option value="">Todas as Áreas</option>
               {(data?.areas || []).map((a) => (
@@ -2135,7 +2121,7 @@ function DimensionamentoTab({ canEdit }: { canEdit: boolean }) {
                 className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition cursor-pointer ${
                   periodMode === 'current'
                     ? 'bg-red-500/20 text-red-300 border-red-500/40'
-                    : 'bg-[#090D16] text-slate-400 border-white/10 hover:text-white'
+                    : 'bg-[var(--surface-raised)] text-slate-400 border-white/10 hover:text-white'
                 }`}
               >
                 Mês Corrente ({currentMonthKey})
@@ -2146,7 +2132,7 @@ function DimensionamentoTab({ canEdit }: { canEdit: boolean }) {
                 className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition cursor-pointer ${
                   periodMode === 'three_months'
                     ? 'bg-red-500/20 text-red-300 border-red-500/40'
-                    : 'bg-[#090D16] text-slate-400 border-white/10 hover:text-white'
+                    : 'bg-[var(--surface-raised)] text-slate-400 border-white/10 hover:text-white'
                 }`}
                 title={threeMonthsKeys.join(' / ').toUpperCase()}
               >
@@ -2158,7 +2144,7 @@ function DimensionamentoTab({ canEdit }: { canEdit: boolean }) {
                 className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition cursor-pointer ${
                   periodMode === 'all'
                     ? 'bg-red-500/20 text-red-300 border-red-500/40'
-                    : 'bg-[#090D16] text-slate-400 border-white/10 hover:text-white'
+                    : 'bg-[var(--surface-raised)] text-slate-400 border-white/10 hover:text-white'
                 }`}
               >
                 Todos os Meses
@@ -2186,7 +2172,7 @@ function DimensionamentoTab({ canEdit }: { canEdit: boolean }) {
                       className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-mono font-semibold border transition cursor-pointer ${
                         checked
                           ? 'bg-sky-500/20 text-sky-200 border-sky-400/50'
-                          : 'bg-[#090D16] text-slate-400 border-white/10 hover:text-white'
+                          : 'bg-[var(--surface-raised)] text-slate-400 border-white/10 hover:text-white'
                       }`}
                     >
                       <span
@@ -2206,37 +2192,44 @@ function DimensionamentoTab({ canEdit }: { canEdit: boolean }) {
         </div>
       </Card>
 
-      {/* Figura 2: Resumo RAL, REC e HFC */}
+      {/* Resumo RAL, REC e HFC / GPON */}
       <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
-        <Card className="p-4 bg-[#0F1422] border-white/10">
+        <Card className="p-4">
           <div className="text-[10px] uppercase tracking-wider text-slate-400 font-bold">Colaboradores</div>
           <div className="text-2xl font-extrabold text-white font-mono mt-1">{grandTotals.colab}</div>
         </Card>
-        <Card className="p-4 bg-[#0F1422] border-white/10">
+        <Card className="p-4">
           <div className="text-[10px] uppercase tracking-wider text-red-300 font-bold">RAL</div>
           <div className="text-2xl font-extrabold text-red-400 font-mono mt-1">{showRal ? grandTotals.ral : '-'}</div>
         </Card>
-        <Card className="p-4 bg-[#0F1422] border-white/10">
+        <Card className="p-4">
           <div className="text-[10px] uppercase tracking-wider text-sky-300 font-bold">REC</div>
           <div className="text-2xl font-extrabold text-sky-300 font-mono mt-1">{showRec ? grandTotals.rec : '-'}</div>
         </Card>
-        <Card className="p-4 bg-[#0F1422] border-white/10">
-          <div className="text-[10px] uppercase tracking-wider text-amber-300 font-bold">HFC</div>
-          <div className="text-2xl font-extrabold text-amber-300 font-mono mt-1">{showHfc ? grandTotals.hfc : '-'}</div>
+        <Card className="p-4">
+          <div className="text-[10px] uppercase tracking-wider text-amber-300 font-bold">HFC / GPON</div>
+          <div className="text-2xl font-extrabold text-amber-300 font-mono mt-1">
+            {showHfc ? grandTotals.hfc + grandTotals.gpon : '-'}
+          </div>
+          {showHfc && (
+            <div className="text-[10px] font-mono text-slate-400 mt-0.5">
+              HFC: {grandTotals.hfc} · GPON: {grandTotals.gpon}
+            </div>
+          )}
         </Card>
-        <Card className="p-4 bg-[#0F1422] border-emerald-500/30 col-span-2 sm:col-span-1">
+        <Card className="p-4 border-emerald-500/30 col-span-2 sm:col-span-1">
           <div className="text-[10px] uppercase tracking-wider text-emerald-300 font-bold">Total Acionamentos</div>
           <div className="text-2xl font-extrabold text-emerald-400 font-mono mt-1">{grandTotals.total}</div>
         </Card>
       </div>
 
-      <Card className="overflow-hidden bg-[#0F1422] border-white/10">
+      <Card className="!p-0 overflow-hidden">
         <div className="px-5 py-3 border-b border-white/10 flex items-center justify-between flex-wrap gap-2">
           <h3 className="text-sm font-bold text-white">
-            Figura 2 — Resumo de Acionamentos (RAL, REC e HFC)
+            Resumo de Acionamentos (RAL, REC, HFC e GPON)
           </h3>
           <span className="text-[11px] text-slate-400">
-            Capital: PARTE_REDE = HFC | GPON Capital consolidado em GPON_RJ
+            GPON Capital consolidado na linha RJ
           </span>
         </div>
         <div className="overflow-x-auto">

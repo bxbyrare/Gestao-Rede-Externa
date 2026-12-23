@@ -21,7 +21,6 @@ import {
   RefreshCw,
   Search,
   SlidersHorizontal,
-  Sparkles,
   Tag,
   Ticket,
   Upload,
@@ -338,15 +337,15 @@ function GrafanaCountdownBadge({
 }
 
 function getCountTone(count: number, type: QueueType): string {
-  if (count === 0) return 'bg-white/[0.03] border-white/5 text-slate-500';
+  if (count === 0) return 'bg-white/[0.02] border-white/[0.06] text-slate-500';
   if (type === 'QUALIDADE') {
     return count >= 5
-      ? 'bg-violet-500/20 border-violet-400/40 text-violet-200'
-      : 'bg-violet-500/10 border-violet-500/25 text-violet-300';
+      ? 'bg-sky-500/18 border-sky-400/40 text-sky-200'
+      : 'bg-sky-500/10 border-sky-500/25 text-sky-300';
   }
-  if (count >= 10) return 'bg-[#e20613]/20 border-[#e20613]/45 text-red-200';
-  if (count >= 5) return 'bg-amber-500/18 border-amber-400/40 text-amber-200';
-  return 'bg-emerald-500/14 border-emerald-500/30 text-emerald-300';
+  if (count >= 10) return 'bg-[#e20613]/18 border-[#e20613]/40 text-red-200';
+  if (count >= 5) return 'bg-amber-500/16 border-amber-400/35 text-amber-200';
+  return 'bg-emerald-500/12 border-emerald-500/25 text-emerald-300';
 }
 
 export default function GrafanaPage() {
@@ -447,9 +446,11 @@ export default function GrafanaPage() {
   const [globalClearedResults, setGlobalClearedResults] = useState<ClearedTicket[] | null>(null);
   const [pendingFocusTicketId, setPendingFocusTicketId] = useState<number | null>(null);
 
-  // Export menu
+  // Export & Coletor menus
   const [showExportMenu, setShowExportMenu] = useState(false);
   const exportMenuRef = useRef<HTMLDivElement>(null);
+  const [showToolsMenu, setShowToolsMenu] = useState(false);
+  const toolsMenuRef = useRef<HTMLDivElement>(null);
 
   // Per-ticket UI state
   const [openStatusFor, setOpenStatusFor] = useState<number | null>(null);
@@ -637,6 +638,9 @@ export default function GrafanaPage() {
     function handleOutsideClick(e: MouseEvent) {
       if (exportMenuRef.current && !exportMenuRef.current.contains(e.target as Node)) {
         setShowExportMenu(false);
+      }
+      if (toolsMenuRef.current && !toolsMenuRef.current.contains(e.target as Node)) {
+        setShowToolsMenu(false);
       }
     }
     document.addEventListener('mousedown', handleOutsideClick);
@@ -1558,234 +1562,219 @@ export default function GrafanaPage() {
       )}
       {/* Header Bar */}
       <div
-        className={`flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 bg-[#090C13]/90 border border-white/10 rounded-2xl backdrop-blur-xl transition-all ${
-          headerCollapsed ? 'px-4 py-3' : 'p-5'
+        className={`flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 bg-[#090C13] border border-white/10 rounded-xl transition-colors ${
+          headerCollapsed ? 'px-4 py-3' : 'p-4 sm:p-5'
         }`}
       >
-        <div>
+        <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2.5">
-            <span className="inline-flex h-2.5 w-2.5 rounded-full bg-emerald-400 animate-pulse" />
-            <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-white">
+            <span className="inline-flex h-2 w-2 rounded-full bg-emerald-400 shrink-0" />
+            <h1 className="text-lg sm:text-xl font-bold tracking-tight text-white">
               Grafana · COP REDE
             </h1>
             {!headerCollapsed && (
               <>
-                <span className="text-[11px] font-semibold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-white/5 border border-white/10 text-slate-300">
+                <span className="text-[11px] font-mono font-semibold uppercase tracking-wider px-2 py-0.5 rounded-md bg-white/[0.05] border border-white/10 text-slate-300">
                   RAL 6h · REC 4h
                 </span>
                 <span
-                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 text-xs font-extrabold font-mono shadow-sm"
-                  title={
-                    syncMeta.manual_updated_at
-                      ? `Última carga manual: ${syncMeta.manual_updated_at} por ${syncMeta.manual_updated_by || 'Operador'}`
-                      : syncMeta.last_sync_at
-                      ? `Última sincronização: ${syncMeta.last_sync_at}`
-                      : 'Aguardando carga da base Grafana'
-                  }
+                  className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-emerald-500/12 border border-emerald-500/25 text-emerald-300 text-xs font-mono font-semibold"
+                  title={syncMeta.last_sync_at || 'Aguardando sincronização'}
                 >
-                  <Clock className="w-3.5 h-3.5 text-emerald-400" />
-                  Atualizado em{' '}
+                  <Clock className="w-3 h-3 text-emerald-400 shrink-0" />
+                  Atualizado{' '}
                   {(
                     (syncMeta.manual_override_active ? syncMeta.manual_updated_at : null) ||
                     syncMeta.last_sync_at ||
                     syncMeta.manual_updated_at ||
                     ''
-                  ).match(/\b(\d{2}:\d{2})/)?.[1] || '00:00'}
-                  {(syncMeta.manual_updated_by || syncMeta.last_sync_by) && (
-                    <span className="font-sans font-semibold opacity-90">
-                      · por {syncMeta.manual_updated_by || syncMeta.last_sync_by}
-                    </span>
-                  )}
+                  ).match(/\b(\d{2}:\d{2})/)?.[1] || '--:--'}
                 </span>
+                {syncMeta.manual_override_active && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/12 border border-amber-400/30 text-amber-200 text-[11px] font-semibold">
+                    <Database className="w-3 h-3" />
+                    Modo Manual ({syncMeta.manual_updated_by || 'Operador'})
+                  </span>
+                )}
               </>
             )}
           </div>
           {!headerCollapsed && (
-            <p className="text-xs text-slate-400 mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1">
-              <span className="inline-flex items-center gap-1">
-                <Clock className="w-3.5 h-3.5 text-slate-400" />
-                Última sincronização:{' '}
-                <strong className="text-slate-200">{syncMeta.last_sync_at || 'Aguardando...'}</strong>
-                {(syncMeta.last_sync_by || syncMeta.manual_updated_by) && (
+            <p className="text-xs text-slate-400 mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1">
+              <span>
+                Sincronização:{' '}
+                <strong className="text-slate-200 font-mono">{syncMeta.last_sync_at || 'Aguardando...'}</strong>
+                {(syncMeta.last_sync_by || syncMeta.manual_updated_by) ? (
                   <span className="text-slate-300">
-                    ({syncMeta.last_sync_by || syncMeta.manual_updated_by})
+                    {' '}· {(syncMeta.last_sync_by || syncMeta.manual_updated_by || '').replace(/^Atualizado pelo coletor\s*·?\s*/i, '') || 'Coletor ativo'}
                   </span>
-                )}
+                ) : null}
               </span>
-              {syncMeta.manual_updated_at && (
-                <>
-                  <span className="text-slate-500">•</span>
-                  <span>
-                    Base manual enviada em <strong className="text-slate-200">{syncMeta.manual_updated_at}</strong>
-                    {syncMeta.manual_updated_by ? ` (${syncMeta.manual_updated_by})` : ''}
-                  </span>
-                </>
-              )}
-              <span className="text-slate-500">•</span>
+              <span className="text-slate-600">•</span>
               <GrafanaCountdownBadge syncSeconds={syncSeconds} syncTick={syncTick} onRefresh={handleAutoRefresh} />
-              {syncMeta.manual_override_active ? (
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-amber-500/15 border border-amber-400/40 text-amber-200 font-semibold">
-                  <Database className="w-3 h-3" />
-                  Modo Manual Ativo ({syncMeta.manual_updated_by || 'Operador'} · {syncMeta.manual_updated_at || ''})
-                </span>
-              ) : syncMeta.status === 'sir_collector' ? (
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-400/40 text-emerald-200 font-semibold">
-                  <Clock className="w-3 h-3" />
-                  Atualizado pelo coletor · {syncMeta.last_sync_at || ''}
-                </span>
-              ) : null}
               {syncMeta.status === 'error' && (
                 <span className="text-red-400 inline-flex items-center gap-1">
-                  <AlertTriangle className="w-3.5 h-3.5" /> Falha na última leitura CSV
+                  <AlertTriangle className="w-3.5 h-3.5" /> Falha na última leitura
                 </span>
               )}
             </p>
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
           {!headerCollapsed && (
             <>
               <button
-            onClick={openMyAreasSelector}
-            className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold border transition ${
-              isMyAreasFiltered
-                ? 'bg-[#3b82f6]/15 border-[#3b82f6]/60 text-blue-200 hover:bg-[#3b82f6]/25 shadow-lg shadow-blue-500/10'
-                : 'bg-white/5 hover:bg-white/10 border-white/10 text-slate-200'
-            }`}
-            title="Selecionar suas áreas (CFs) personalizadas"
-          >
-            <Layers className={`w-3.5 h-3.5 ${isMyAreasFiltered ? 'text-blue-300' : 'text-slate-300'}`} />
-            MINHAS ÁREAS
-            {myAreas.length > 0 && (
-              <span
-                className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold ${
+                onClick={openMyAreasSelector}
+                className={`inline-flex items-center gap-1.5 h-9 px-3 rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
                   isMyAreasFiltered
-                    ? 'bg-blue-500/30 text-blue-100'
-                    : 'bg-white/10 text-slate-300'
+                    ? 'bg-sky-500/15 border-sky-400/50 text-sky-200 hover:bg-sky-500/20'
+                    : 'bg-white/[0.04] hover:bg-white/[0.08] border-white/10 text-slate-200'
                 }`}
+                title="Selecionar suas áreas (CFs) personalizadas"
               >
-                {myAreas.length}
-              </span>
-            )}
-          </button>
-
-          {canUploadBase && (
-            <button
-              onClick={openManualUploadModal}
-              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/40 text-amber-200 transition"
-              title="Subir manualmente as bases RAL (separa RAL e QUA) e/ou REC"
-            >
-              <Upload className="w-3.5 h-3.5" />
-              Atualizar Base Manual
-            </button>
-          )}
-
-          <button
-            onClick={handleManualSync}
-            disabled={syncing}
-            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold bg-white/5 hover:bg-white/10 border border-white/10 text-slate-200 transition disabled:opacity-50 cursor-pointer"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
-            {syncing ? 'Sincronizando...' : 'Atualizar Agora'}
-          </button>
-
-          <a
-            href="/api/grafana/sir-extension.zip"
-            download="sir-collector-extension.zip"
-            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/40 text-emerald-200 transition"
-            title="Baixar extensão Chrome/Edge do Coletor SIR (v3.0 multi-rede) para instalar em qualquer notebook"
-          >
-            <Download className="w-3.5 h-3.5" />
-            Extensão Coletor (.zip)
-          </a>
-
-          <a
-            href="/api/grafana/sir-robot.zip"
-            download="sir-collector-robot.zip"
-            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/40 text-sky-200 transition"
-            title="Baixar Robô Contínuo SIR para rodar em segundo plano em qualquer computador mesmo com o navegador fechado"
-          >
-            <Download className="w-3.5 h-3.5" />
-            Robô Contínuo (.zip)
-          </a>
-
-          <button
-            onClick={() => setShowClassSummary(true)}
-            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold bg-white/5 hover:bg-white/10 border border-white/10 text-slate-200 transition"
-            title="Visualizar e copiar resumo simples de classificações de RAL e REC"
-          >
-            <ClipboardList className="w-3.5 h-3.5 text-emerald-400" />
-            Resumo Classificação
-          </button>
-
-          {canManageBase && (
-            <>
-              <button
-                onClick={() => {
-                  setShowCleared(true);
-                  fetchCleared();
-                }}
-                className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold bg-white/5 hover:bg-white/10 border border-white/10 text-slate-200 transition"
-              >
-                <Archive className="w-3.5 h-3.5 text-amber-400" />
-                Sanadas
-                <span className="px-1.5 py-0.5 rounded-md bg-amber-500/20 text-amber-300 text-[10px]">
-                  {clearedTotal}
-                </span>
+                <Layers className={`w-3.5 h-3.5 ${isMyAreasFiltered ? 'text-sky-300' : 'text-slate-300'}`} />
+                Minhas Áreas
+                {myAreas.length > 0 && (
+                  <span className="px-1.5 py-0.5 rounded bg-white/10 text-[10px] font-mono font-bold text-white">
+                    {myAreas.length}
+                  </span>
+                )}
               </button>
 
-              <div className="relative" ref={exportMenuRef}>
-                <button
-                  onClick={() => setShowExportMenu((v) => !v)}
-                  className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold bg-[#e20613] hover:bg-[#c80510] text-white transition shadow-lg shadow-[#e20613]/20"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  Exportar CSV
-                  <ChevronDown className="w-3.5 h-3.5" />
-                </button>
+              <button
+                onClick={handleManualSync}
+                disabled={syncing}
+                className="inline-flex items-center gap-1.5 h-9 px-3 rounded-xl text-xs font-semibold bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-slate-200 transition-colors disabled:opacity-50 cursor-pointer"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
+                {syncing ? 'Sincronizando...' : 'Atualizar'}
+              </button>
 
-                {showExportMenu && (
-                  <div className="absolute right-0 mt-2 w-60 rounded-xl bg-[#10141d] border border-white/15 shadow-2xl p-1.5 z-50">
-                    <button
-                      onClick={() => handleExportCsv('active')}
-                      className="w-full text-left px-3 py-2 rounded-lg text-xs text-slate-200 hover:bg-white/10 transition"
-                    >
-                      Base Ativa Completa (RAL + REC)
-                    </button>
-                    {selectedCf && (
+              {/* Menu consolidado: Coletor + Base Manual */}
+              <div className="relative" ref={toolsMenuRef}>
+                <button
+                  type="button"
+                  onClick={() => setShowToolsMenu((v) => !v)}
+                  className="inline-flex items-center gap-1.5 h-9 px-3 rounded-xl text-xs font-semibold bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-slate-200 transition-colors cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5 text-slate-300" />
+                  <span>Coletor / Base</span>
+                  <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+                </button>
+                {showToolsMenu && (
+                  <div className="absolute right-0 mt-2 w-60 rounded-xl bg-[#0d111a] border border-white/15 shadow-2xl p-1.5 z-50 space-y-0.5">
+                    {canUploadBase && (
                       <button
-                        onClick={() => handleExportCsv('filtered')}
-                        className="w-full text-left px-3 py-2 rounded-lg text-xs text-emerald-300 hover:bg-white/10 transition"
+                        type="button"
+                        onClick={() => {
+                          setShowToolsMenu(false);
+                          openManualUploadModal();
+                        }}
+                        className="w-full text-left px-3 py-2 rounded-lg text-xs text-amber-200 hover:bg-white/10 flex items-center gap-2 transition-colors cursor-pointer"
                       >
-                        Exportar Parcial ({selectedCf} · {selectedQueue})
+                        <Upload className="w-3.5 h-3.5 shrink-0" />
+                        Atualizar Base Manual
                       </button>
                     )}
-                    <button
-                      onClick={() => handleExportCsv('cleared')}
-                      className="w-full text-left px-3 py-2 rounded-lg text-xs text-amber-300 hover:bg-white/10 transition"
+                    <a
+                      href="/api/grafana/sir-extension.zip"
+                      download="sir-collector-extension.zip"
+                      onClick={() => setShowToolsMenu(false)}
+                      className="w-full text-left px-3 py-2 rounded-lg text-xs text-emerald-300 hover:bg-white/10 flex items-center gap-2 transition-colors"
                     >
-                      Base Apartada (Falhas Sanadas)
-                    </button>
-                    <button
-                      onClick={() => handleExportCsv('all')}
-                      className="w-full text-left px-3 py-2 rounded-lg text-xs text-slate-300 hover:bg-white/10 transition border-t border-white/10 mt-1 pt-2"
+                      <Download className="w-3.5 h-3.5 shrink-0" />
+                      Extensão Coletor (.zip)
+                    </a>
+                    <a
+                      href="/api/grafana/sir-robot.zip"
+                      download="sir-collector-robot.zip"
+                      onClick={() => setShowToolsMenu(false)}
+                      className="w-full text-left px-3 py-2 rounded-lg text-xs text-slate-200 hover:bg-white/10 flex items-center gap-2 transition-colors"
                     >
-                      Tudo (Ativas + Sanadas)
-                    </button>
+                      <Download className="w-3.5 h-3.5 shrink-0" />
+                      Robô Contínuo (.zip)
+                    </a>
                   </div>
                 )}
               </div>
-            </>
-          )}
+
+              <button
+                onClick={() => setShowClassSummary(true)}
+                className="inline-flex items-center gap-1.5 h-9 px-3 rounded-xl text-xs font-semibold bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-slate-200 transition-colors cursor-pointer"
+                title="Visualizar e copiar resumo de classificações de RAL e REC"
+              >
+                <ClipboardList className="w-3.5 h-3.5 text-slate-300" />
+                Resumo
+              </button>
+
+              {canManageBase && (
+                <>
+                  <button
+                    onClick={() => {
+                      setShowCleared(true);
+                      fetchCleared();
+                    }}
+                    className="inline-flex items-center gap-1.5 h-9 px-3 rounded-xl text-xs font-semibold bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-slate-200 transition-colors cursor-pointer"
+                  >
+                    <Archive className="w-3.5 h-3.5 text-amber-400" />
+                    Sanadas
+                    <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 text-[10px] font-mono">
+                      {clearedTotal}
+                    </span>
+                  </button>
+
+                  <div className="relative" ref={exportMenuRef}>
+                    <button
+                      onClick={() => setShowExportMenu((v) => !v)}
+                      className="inline-flex items-center gap-1.5 h-9 px-3 rounded-xl text-xs font-semibold bg-[#e20613] hover:bg-[#c80510] text-white transition-colors cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      CSV
+                      <ChevronDown className="w-3.5 h-3.5" />
+                    </button>
+
+                    {showExportMenu && (
+                      <div className="absolute right-0 mt-2 w-60 rounded-xl bg-[#0d111a] border border-white/15 shadow-2xl p-1.5 z-50">
+                        <button
+                          onClick={() => handleExportCsv('active')}
+                          className="w-full text-left px-3 py-2 rounded-lg text-xs text-slate-200 hover:bg-white/10 transition-colors cursor-pointer"
+                        >
+                          Base Ativa Completa (RAL + REC)
+                        </button>
+                        {selectedCf && (
+                          <button
+                            onClick={() => handleExportCsv('filtered')}
+                            className="w-full text-left px-3 py-2 rounded-lg text-xs text-emerald-300 hover:bg-white/10 transition-colors cursor-pointer"
+                          >
+                            Exportar Parcial ({selectedCf} · {selectedQueue})
+                          </button>
+                        )}
+                        <button
+                          onClick={() => handleExportCsv('cleared')}
+                          className="w-full text-left px-3 py-2 rounded-lg text-xs text-amber-300 hover:bg-white/10 transition-colors cursor-pointer"
+                        >
+                          Base Apartada (Falhas Sanadas)
+                        </button>
+                        <button
+                          onClick={() => handleExportCsv('all')}
+                          className="w-full text-left px-3 py-2 rounded-lg text-xs text-slate-300 hover:bg-white/10 transition-colors border-t border-white/10 mt-1 pt-2 cursor-pointer"
+                        >
+                          Tudo (Ativas + Sanadas)
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </>
+              )}
             </>
           )}
           <button
             type="button"
             onClick={toggleHeaderCollapsed}
             aria-expanded={!headerCollapsed}
-            title={headerCollapsed ? 'Expandir parte superior' : 'Encolher parte superior'}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-white/5 hover:bg-white/10 border border-white/10 text-slate-300 hover:text-white transition cursor-pointer"
+            title={headerCollapsed ? 'Expandir barra superior' : 'Recolher barra superior'}
+            className="inline-flex items-center gap-1 h-9 px-2.5 rounded-xl text-xs font-semibold bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-slate-300 hover:text-white transition-colors cursor-pointer"
           >
             {headerCollapsed ? (
               <>
@@ -1808,7 +1797,7 @@ export default function GrafanaPage() {
             value={globalClearedQuery}
             onChange={(e) => setGlobalClearedQuery(e.target.value)}
             placeholder="Pesquisar número de RAL, REC, WFC, designação ou endereço (Abertas e Sanadas)..."
-            className="w-full h-11 pl-11 pr-10 rounded-full bg-[#090C13]/95 border border-white/15 focus:border-amber-500/60 focus:outline-none text-sm text-white placeholder:text-slate-400 shadow-lg transition"
+            className="w-full h-11 pl-11 pr-10 rounded-xl bg-[#090C13] border border-white/15 focus:border-white/35 focus:outline-none text-sm text-white placeholder:text-slate-400 transition-colors"
           />
           {globalClearedQuery && (
             <button
@@ -1865,11 +1854,11 @@ export default function GrafanaPage() {
                               <span className="text-xs font-mono font-extrabold text-white">
                                 {item.ticket_type}-{item.ticket_number}
                               </span>
-                              <span className="px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-300 text-[10px] font-bold">
+                              <span className="px-2 py-0.5 rounded bg-white/[0.08] text-slate-200 text-[10px] font-mono font-bold">
                                 {item.cf}
                               </span>
                               {item.is_qualidade && (
-                                <span className="px-2 py-0.5 rounded bg-purple-500/15 text-purple-300 text-[10px] font-bold">
+                                <span className="px-2 py-0.5 rounded bg-sky-500/15 text-sky-300 text-[10px] font-bold">
                                   QUA
                                 </span>
                               )}
@@ -1910,11 +1899,11 @@ export default function GrafanaPage() {
                               <span className="text-xs font-mono font-extrabold text-white">
                                 {item.ticket_type}-{item.ticket_number}
                               </span>
-                              <span className="px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-300 text-[10px] font-bold">
+                              <span className="px-2 py-0.5 rounded bg-white/[0.08] text-slate-200 text-[10px] font-mono font-bold">
                                 {item.cf}
                               </span>
                               {item.is_qualidade && (
-                                <span className="px-2 py-0.5 rounded bg-purple-500/15 text-purple-300 text-[10px] font-bold">
+                                <span className="px-2 py-0.5 rounded bg-sky-500/15 text-sky-300 text-[10px] font-bold">
                                   QUA
                                 </span>
                               )}
@@ -2013,7 +2002,7 @@ export default function GrafanaPage() {
                       );
                       setShowClassSummary(true);
                     }}
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/30 text-emerald-400 transition cursor-pointer"
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-slate-300 hover:text-white transition-colors cursor-pointer"
                     title={`Ver resumo de classificações RAL e REC (${card.title})`}
                   >
                     <ClipboardList className="w-3 h-3" />
@@ -2036,7 +2025,7 @@ export default function GrafanaPage() {
                     handleSelectQueue(card.key === 'ALL' ? 'ALL' : `REG:${card.key}`, 'RAL')
                   }
                   title={`Ver detalhamento e notas de RAL (${card.title})`}
-                  className="text-left bg-white/[0.03] hover:bg-white/[0.08] border border-white/5 hover:border-white/20 rounded-xl px-2.5 py-2 transition cursor-pointer"
+                  className="text-left bg-white/[0.03] hover:bg-white/[0.08] border border-white/5 hover:border-white/20 rounded-xl px-2.5 py-2 transition-colors cursor-pointer"
                 >
                   <div className="text-[10px] font-semibold text-slate-400">RAL</div>
                   <div className="text-xl font-bold text-white tabular-nums">{t.ral}</div>
@@ -2047,7 +2036,7 @@ export default function GrafanaPage() {
                     handleSelectQueue(card.key === 'ALL' ? 'ALL' : `REG:${card.key}`, 'REC')
                   }
                   title={`Ver detalhamento e notas de REC (${card.title})`}
-                  className="text-left bg-white/[0.03] hover:bg-amber-500/15 border border-white/5 hover:border-amber-400/30 rounded-xl px-2.5 py-2 transition cursor-pointer"
+                  className="text-left bg-white/[0.03] hover:bg-amber-500/12 border border-white/5 hover:border-amber-400/30 rounded-xl px-2.5 py-2 transition-colors cursor-pointer"
                 >
                   <div className="text-[10px] font-semibold text-slate-400">REC</div>
                   <div className="text-xl font-bold text-amber-300 tabular-nums">{t.rec}</div>
@@ -2058,10 +2047,10 @@ export default function GrafanaPage() {
                     handleSelectQueue(card.key === 'ALL' ? 'ALL' : `REG:${card.key}`, 'QUALIDADE')
                   }
                   title={`Ver detalhamento e notas de RAL de Qualidade (${card.title})`}
-                  className="text-left bg-violet-500/10 hover:bg-violet-500/20 border border-violet-500/20 hover:border-violet-400/40 rounded-xl px-2.5 py-2 transition cursor-pointer"
+                  className="text-left bg-sky-500/[0.07] hover:bg-sky-500/15 border border-sky-500/20 hover:border-sky-400/35 rounded-xl px-2.5 py-2 transition-colors cursor-pointer"
                 >
-                  <div className="text-[10px] font-semibold text-violet-300">QUALID.</div>
-                  <div className="text-xl font-bold text-violet-200 tabular-nums">{t.qualidade}</div>
+                  <div className="text-[10px] font-semibold text-sky-300">QUALID.</div>
+                  <div className="text-xl font-bold text-sky-200 tabular-nums">{t.qualidade}</div>
                 </button>
               </div>
             </div>
@@ -2112,7 +2101,7 @@ export default function GrafanaPage() {
                               <div className="text-xs font-bold text-white leading-tight flex items-center gap-1.5">
                                 {cfItem.cf}
                                 {hasNew && (
-                                  <span className="px-1.5 py-0.2 rounded-full bg-[#e20613] text-white text-[9px] font-bold uppercase animate-pulse">
+                                  <span className="px-1.5 py-0.5 rounded bg-[#e20613]/15 border border-[#e20613]/35 text-red-300 text-[9px] font-bold uppercase">
                                     Novo
                                   </span>
                                 )}
@@ -2159,7 +2148,7 @@ export default function GrafanaPage() {
                                 'QUALIDADE'
                               )} ${
                                 isCfActive && selectedQueue === 'QUALIDADE'
-                                  ? 'ring-1 ring-violet-300'
+                                  ? 'ring-1 ring-sky-300'
                                   : ''
                               }`}
                               title={`Ver RAL de Qualidade de ${cfItem.cf}`}
@@ -2179,10 +2168,10 @@ export default function GrafanaPage() {
         </div>
 
         {/* Right Panel: New Faults Signal */}
-        <div className="xl:col-span-3 bg-[#090C13]/95 border border-white/10 rounded-2xl overflow-hidden">
+        <div className="xl:col-span-3 bg-[#090C13] border border-white/10 rounded-xl overflow-hidden">
           <div className="px-4 py-3 border-b border-white/10 flex items-center justify-between">
             <span className="text-xs font-bold uppercase tracking-wider text-white flex items-center gap-1.5">
-              <Sparkles className="w-3.5 h-3.5 text-[#e20613]" />
+              <AlertTriangle className="w-3.5 h-3.5 text-[#e20613]" />
               Novas Falhas
             </span>
             <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-white/10 text-slate-200">
@@ -2469,7 +2458,7 @@ export default function GrafanaPage() {
                       setAssociarQuery('');
                     }}
                     disabled={filteredTickets.length === 0}
-                    className="h-9 px-3.5 rounded-xl bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/30 text-indigo-300 text-xs font-bold inline-flex items-center gap-1.5 transition disabled:opacity-40 cursor-pointer"
+                    className="h-9 px-3.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/15 text-slate-200 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors disabled:opacity-40 cursor-pointer"
                   >
                     <UserPlus className="w-3.5 h-3.5" />
                     <span>
@@ -2500,7 +2489,7 @@ export default function GrafanaPage() {
                         value={associarQuery}
                         onChange={(e) => setAssociarQuery(e.target.value)}
                         placeholder="Buscar técnico / responsável..."
-                        className="w-full px-2.5 py-1.5 rounded-xl bg-[#090C13] border border-white/15 text-xs text-white focus:outline-none focus:border-indigo-400"
+                        className="w-full px-2.5 py-1.5 rounded-xl bg-[#090C13] border border-white/15 text-xs text-white focus:outline-none focus:border-white/40"
                       />
                       <div className="max-h-44 overflow-y-auto divide-y divide-white/5 rounded-xl border border-white/10">
                         <button
@@ -2625,7 +2614,7 @@ export default function GrafanaPage() {
                   onClick={() => setCompactGrid((v) => !v)}
                   className={`w-10 h-10 rounded-xl border flex items-center justify-center transition cursor-pointer shrink-0 ${
                     compactGrid
-                      ? 'bg-indigo-500/15 border-indigo-500/40 text-indigo-300'
+                      ? 'bg-sky-500/15 border-sky-500/40 text-sky-300'
                       : 'bg-white/[0.04] hover:bg-white/[0.1] border-white/15 text-slate-300'
                   }`}
                   title="Alternar disposição dos cards"
@@ -2733,7 +2722,7 @@ export default function GrafanaPage() {
                         }
                         className={`group rounded-2xl p-4 bg-[#0d111a] border transition-all flex flex-col justify-between gap-3 cursor-pointer ${
                           isSelected
-                            ? 'border-indigo-500 ring-1 ring-indigo-500/40'
+                            ? 'border-sky-400 ring-1 ring-sky-400/35'
                             : 'border-white/15 hover:border-white/30 shadow-sm'
                         }`}
                       >
@@ -2749,15 +2738,15 @@ export default function GrafanaPage() {
                                 }}
                                 className={`w-5 h-5 rounded-full border-2 flex items-center justify-center shrink-0 transition cursor-pointer ${
                                   isSelected
-                                    ? 'bg-indigo-500 border-indigo-500 text-white'
-                                    : 'border-slate-400/50 bg-white/[0.04] hover:border-indigo-400'
+                                    ? 'bg-sky-500 border-sky-500 text-white'
+                                    : 'border-slate-400/50 bg-white/[0.04] hover:border-sky-400'
                                 }`}
                                 title="Selecionar ticket para associação"
                               >
                                 {isSelected && <Check className="w-3 h-3" />}
                               </button>
 
-                              <span className="px-2 py-0.5 rounded-md text-[10px] font-extrabold uppercase bg-indigo-500/15 text-indigo-300 border border-indigo-500/25 shrink-0">
+                              <span className="px-2 py-0.5 rounded-md text-[10px] font-mono font-bold uppercase bg-white/[0.08] text-slate-200 border border-white/15 shrink-0">
                                 {t.cf}
                               </span>
 
@@ -2893,8 +2882,9 @@ export default function GrafanaPage() {
                                     </button>
                                   )}
                                   {t.responsible_name && (
-                                    <span className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-blue-500/15 text-blue-300 border border-blue-500/30 truncate max-w-[180px]">
-                                      👷 {t.responsible_name}
+                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-blue-500/15 text-blue-300 border border-blue-500/30 truncate max-w-[180px]">
+                                      <UserCheck className="w-3 h-3 shrink-0" />
+                                      <span className="truncate">{t.responsible_name}</span>
                                     </span>
                                   )}
                                   {t.distancia && (
@@ -2927,8 +2917,8 @@ export default function GrafanaPage() {
                                   className="space-y-1.5"
                                   onClick={(e) => e.stopPropagation()}
                                 >
-                                  <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1">
-                                    <span>📝 Notas ({t.notes.length})</span>
+                                  <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                                    Notas ({t.notes.length})
                                   </div>
                                   {t.notes.map((n) => (
                                     <div
@@ -3346,7 +3336,7 @@ export default function GrafanaPage() {
               {/* Header do Pop-up de Detalhamento */}
               <div className="px-6 py-4 border-b border-white/10 flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-2.5 min-w-0">
-                  <span className="px-2.5 py-1 rounded-lg text-xs font-extrabold uppercase bg-indigo-500/20 text-indigo-300 border border-indigo-500/30">
+                  <span className="px-2.5 py-1 rounded-lg text-xs font-mono font-bold uppercase bg-white/[0.08] text-slate-200 border border-white/15">
                     {detailTicket.cf}
                   </span>
                   <div>
@@ -3931,7 +3921,7 @@ export default function GrafanaPage() {
       })()}
 
       {/* Bottom Chart: Distribuição por Área (RAL / REC / RAL de Qualidade) */}
-      <div className="bg-[#090C13]/95 border border-white/10 rounded-2xl p-6 shadow-xl">
+      <div className="bg-[#090C13] border border-white/10 rounded-xl p-5">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-6">
           <div className="flex flex-wrap items-center gap-3">
             <div className="flex items-center gap-2.5">
@@ -3941,7 +3931,7 @@ export default function GrafanaPage() {
                     ? 'bg-emerald-400'
                     : chartMode === 'REC'
                     ? 'bg-amber-400'
-                    : 'bg-violet-400'
+                    : 'bg-sky-400'
                 }`}
               />
               <div>
@@ -3961,13 +3951,13 @@ export default function GrafanaPage() {
                 [
                   { id: 'RAL', label: 'RAL', activeCls: 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40' },
                   { id: 'REC', label: 'REC', activeCls: 'bg-amber-500/20 text-amber-300 border border-amber-500/40' },
-                  { id: 'QUALIDADE', label: 'RAL de Qualidade', activeCls: 'bg-violet-500/20 text-violet-300 border border-violet-500/40' },
+                  { id: 'QUALIDADE', label: 'RAL de Qualidade', activeCls: 'bg-sky-500/20 text-sky-300 border border-sky-500/40' },
                 ] as const
               ).map((tab) => (
                 <button
                   key={tab.id}
                   onClick={() => setChartMode(tab.id)}
-                  className={`px-3 py-1 rounded-lg text-[11px] font-semibold transition ${
+                  className={`px-3 py-1 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer ${
                     chartMode === tab.id ? tab.activeCls : 'text-slate-400 hover:text-white border border-transparent'
                   }`}
                 >
@@ -4007,21 +3997,21 @@ export default function GrafanaPage() {
               const isSelected = selectedCf === bar.cf && selectedQueue === chartMode;
               const barStyle =
                 chartMode === 'RAL'
-                  ? 'from-emerald-500/30 via-emerald-500/75 to-emerald-400 border-t border-emerald-300/70'
+                  ? 'bg-emerald-500/80 border-t border-emerald-300/70'
                   : chartMode === 'REC'
-                  ? 'from-amber-500/30 via-amber-500/75 to-amber-400 border-t border-amber-200/70'
-                  : 'from-violet-500/30 via-violet-500/75 to-violet-400 border-t border-violet-300/70';
+                  ? 'bg-amber-500/80 border-t border-amber-200/70'
+                  : 'bg-sky-500/80 border-t border-sky-300/70';
               const selectedText =
                 chartMode === 'RAL'
                   ? 'text-emerald-300'
                   : chartMode === 'REC'
                   ? 'text-amber-300'
-                  : 'text-violet-300';
+                  : 'text-sky-300';
               return (
                 <button
                   key={bar.cf}
                   onClick={() => handleSelectQueue(bar.cf, chartMode)}
-                  className="relative flex-1 h-full flex flex-col items-center justify-end group rounded-lg hover:bg-white/[0.025] transition px-0.5"
+                  className="relative flex-1 h-full flex flex-col items-center justify-end group rounded-lg hover:bg-white/[0.025] transition px-0.5 cursor-pointer"
                   title={`${bar.cf} (${bar.label}): ${bar.count} ${chartMode}`}
                 >
                   <span className="text-[11px] font-semibold text-slate-300 mb-1 tabular-nums h-4 leading-4">
@@ -4031,7 +4021,7 @@ export default function GrafanaPage() {
                     {bar.count > 0 ? (
                       <div
                         style={{ height: `${pct}%` }}
-                        className={`w-full rounded-t-md bg-gradient-to-t ${barStyle} transition-all duration-500 group-hover:brightness-115 ${
+                        className={`w-full rounded-t-md ${barStyle} transition-all duration-300 group-hover:brightness-110 ${
                           isSelected ? 'ring-1 ring-white/80' : ''
                         }`}
                       />
@@ -4164,7 +4154,7 @@ export default function GrafanaPage() {
             </div>
             <div className="h-1.5 w-full bg-white/[0.06] rounded-full overflow-hidden mt-2.5">
               <div
-                className="h-full bg-gradient-to-r from-sky-500 to-cyan-300 rounded-full transition-all duration-500"
+                className="h-full bg-sky-400 rounded-full transition-all duration-300"
                 style={{ width: `${timelineStats.withinPct}%` }}
               />
             </div>
@@ -4188,7 +4178,7 @@ export default function GrafanaPage() {
             </div>
             <div className="h-1.5 w-full bg-white/[0.06] rounded-full overflow-hidden mt-2.5">
               <div
-                className="h-full bg-gradient-to-r from-amber-500 to-[#e20613] rounded-full transition-all duration-500"
+                className="h-full bg-[#e20613] rounded-full transition-all duration-300"
                 style={{ width: `${timelineStats.overPct}%` }}
               />
             </div>
@@ -4239,10 +4229,10 @@ export default function GrafanaPage() {
                       {count > 0 ? (
                         <div
                           style={{ height: `${pct}%` }}
-                          className={`w-full rounded-t-md bg-gradient-to-t transition-all duration-500 group-hover:brightness-115 ${
+                          className={`w-full rounded-t-md transition-all duration-300 group-hover:brightness-110 ${
                             isOver
-                              ? 'from-[#e20613]/30 via-[#e20613]/75 to-red-400 border-t border-red-300/70'
-                              : 'from-sky-500/30 via-sky-500/75 to-sky-400 border-t border-sky-300/70'
+                              ? 'bg-[#e20613]/80 border-t border-red-300/70'
+                              : 'bg-sky-500/80 border-t border-sky-300/70'
                           } ${isSelected ? 'ring-1 ring-white/80' : ''}`}
                         />
                       ) : (
@@ -4344,7 +4334,7 @@ export default function GrafanaPage() {
                             )}
                           </button>
                         </div>
-                        <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-300 shrink-0">
+                        <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-white/[0.08] text-slate-200 shrink-0">
                           {item.cf}
                         </span>
                       </div>
@@ -4467,7 +4457,7 @@ export default function GrafanaPage() {
                           <span className="px-2 py-0.5 rounded bg-white/10 text-[10px] font-bold text-slate-200">
                             {item.ticket_type}
                           </span>
-                          <span className="px-2 py-0.5 rounded bg-indigo-500/20 text-[10px] font-bold text-indigo-300">
+                          <span className="px-2 py-0.5 rounded bg-white/[0.08] text-[10px] font-mono font-bold text-slate-200">
                             {item.cf}
                           </span>
                           <a

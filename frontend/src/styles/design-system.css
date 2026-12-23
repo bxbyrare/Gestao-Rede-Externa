@@ -266,69 +266,40 @@ html[data-theme="light"] select option { background: #ffffff; color: #000000; }
   color: #cbd5e1 !important;
 }
 
-/* ---------- Superfícies ---------- */
+/* ---------- Superfies ---------- */
 .glass {
   background: var(--surface-glass);
-  backdrop-filter: blur(24px) saturate(140%);
-  -webkit-backdrop-filter: blur(24px) saturate(140%);
   border: 1px solid var(--hairline);
 }
 
-/* Moldura dupla lapidada (double-bezel) */
+/* Moldura limpa sem brilhos artificiais */
 .ds-bezel {
-  padding: 1px;
-  border-radius: 22px;
-  background: linear-gradient(180deg, var(--bezel-from), var(--bezel-to));
+  border-radius: 16px;
 }
 
 .ds-card {
   position: relative;
-  border-radius: 20px;
-  background: color-mix(in srgb, var(--surface) 92%, transparent);
+  border-radius: 14px;
+  background: var(--surface);
   border: 1px solid var(--hairline);
-  box-shadow: var(--shadow-card);
-  backdrop-filter: blur(20px);
-  -webkit-backdrop-filter: blur(20px);
-  transition: border-color 0.3s ease, transform 0.4s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.4s ease;
-  isolation: isolate;
-}
-.ds-card::before {
-  /* fio especular no topo */
-  content: '';
-  position: absolute;
-  inset: 0 14% auto;
-  height: 1px;
-  background: linear-gradient(90deg, transparent, rgb(var(--ink-rgb) / 0.18), transparent);
-  pointer-events: none;
-}
-.ds-card::after {
-  /* lanterna especular que segue o cursor (Specular Spotlight Tracking) */
-  content: '';
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  background: radial-gradient(420px circle at var(--mx, 50%) var(--my, -20%), var(--spotlight), transparent 65%);
-  opacity: 0;
-  transition: opacity 0.35s ease;
-  pointer-events: none;
-  z-index: -1;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.16);
+  transition: border-color 0.2s ease, background-color 0.2s ease;
 }
 .ds-card:hover { border-color: var(--hairline-strong); }
-.ds-card:hover::after { opacity: 1; }
 
 /* ---------- Tipografia ---------- */
 .ds-eyebrow {
   font-family: var(--font-mono);
   font-size: 10.5px;
   font-weight: 600;
-  letter-spacing: 0.16em;
+  letter-spacing: 0.12em;
   text-transform: uppercase;
   color: var(--ink-faint);
 }
 .ds-title {
-  font-weight: 800;
-  letter-spacing: -0.035em;
-  line-height: 1.08;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  line-height: 1.15;
   color: var(--ink);
   text-wrap: balance;
 }
@@ -337,27 +308,23 @@ html[data-theme="light"] select option { background: #ffffff; color: #000000; }
   text-wrap: pretty;
 }
 .ds-brand-gradient {
-  background: linear-gradient(90deg, #ff382e 0%, #ee2c24 55%, #c72322 100%);
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
+  color: #ee2c24;
 }
 
-/* Máscara para revelar palavras (usada pelo GSAP no PageHeader) */
-.ds-word-mask { display: inline-block; overflow: hidden; vertical-align: top; padding-bottom: 0.08em; margin-bottom: -0.08em; }
-.ds-word { display: inline-block; will-change: transform; }
+/* Mscara para revelar palavras (compatibilidade) */
+.ds-word-mask { display: inline-block; }
+.ds-word { display: inline-block; }
 
-/* ---------- Navegação ---------- */
+/* ---------- Navegao ---------- */
 .ds-nav-indicator {
   position: absolute;
   left: 0;
   right: 0;
   top: 0;
   height: 40px;
-  border-radius: 12px;
+  border-radius: 10px;
   background: var(--nav-active);
-  border: 1px solid var(--hairline-strong);
-  box-shadow: 0 1px 0 rgb(var(--ink-rgb) / 0.06) inset;
+  border: 1px solid var(--hairline);
   pointer-events: none;
   opacity: 0;
 }
@@ -370,8 +337,7 @@ html[data-theme="light"] select option { background: #ffffff; color: #000000; }
   height: 18px;
   translate: 0 -50%;
   border-radius: 0 3px 3px 0;
-  background: linear-gradient(180deg, #ff382e, #c72322);
-  box-shadow: 0 0 12px rgb(238 44 36 / 0.7);
+  background: #ee2c24;
 }
 
 /* ---------- Carregamento ---------- */

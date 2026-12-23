@@ -1,5 +1,4 @@
-import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
-import gsap from 'gsap';
+import { useEffect, useRef, useState } from 'react';
 import { ArrowUpRight } from 'lucide-react';
 
 const CONSENT_STORAGE_KEY = 'claro_privacy_consent_v1';
@@ -70,23 +69,6 @@ export default function PrivacyCookieBanner() {
     };
   }, []);
 
-  useEffect(() => {
-    if (visible && bannerRef.current) {
-      gsap.fromTo(
-        bannerRef.current,
-        { y: 24, opacity: 0 },
-        { y: 0, opacity: 1, duration: 0.45, ease: 'power3.out' },
-      );
-    }
-  }, [visible]);
-
-  function handleMouseMove(e: ReactMouseEvent<HTMLDivElement>) {
-    const el = e.currentTarget;
-    const rect = el.getBoundingClientRect();
-    el.style.setProperty('--spot-x', `${e.clientX - rect.left}px`);
-    el.style.setProperty('--spot-y', `${e.clientY - rect.top}px`);
-  }
-
   function applyChoice(metrics: boolean) {
     const saved = savePrivacyConsent(metrics);
     setStorageBlocked(!saved);
@@ -102,16 +84,7 @@ export default function PrivacyCookieBanner() {
       aria-label="Preferências de privacidade e cookies"
       className="fixed bottom-3 left-3 right-3 sm:bottom-4 sm:left-4 sm:right-4 z-[950] flex justify-center pointer-events-none"
     >
-      {/* Double-Bezel Studio Black Card */}
-      <div
-        onMouseMove={handleMouseMove}
-        className="pointer-events-auto w-full max-w-4xl rounded-2xl p-[1px] bg-white/[0.1] shadow-[0_24px_80px_rgba(0,0,0,0.9)]"
-        style={{
-          backgroundImage:
-            'radial-gradient(420px circle at var(--spot-x, 50%) var(--spot-y, 50%), rgba(255,255,255,0.22), transparent 50%)',
-        }}
-      >
-        <div className="rounded-2xl bg-[#090C13]/95 backdrop-blur-2xl px-4 py-4 sm:px-6 sm:py-5 flex flex-col md:flex-row md:items-center justify-between gap-4 sm:gap-6">
+      <div className="pointer-events-auto w-full max-w-4xl rounded-xl bg-[#090C13] border border-white/[0.12] shadow-2xl px-4 py-4 sm:px-6 sm:py-5 flex flex-col md:flex-row md:items-center justify-between gap-4 sm:gap-6">
           <div className="space-y-1.5 flex-1">
             <div className="flex items-center gap-2.5">
               <span className="text-[10px] font-mono uppercase tracking-[0.2em] text-[#a1a1a6]">
@@ -148,19 +121,18 @@ export default function PrivacyCookieBanner() {
             <button
               type="button"
               onClick={() => applyChoice(false)}
-              className="px-3.5 sm:px-4 py-2.5 rounded-full text-xs font-semibold bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.12] text-white transition cursor-pointer text-center"
+              className="px-3.5 sm:px-4 py-2 rounded-xl text-xs font-semibold bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.12] text-white transition-colors cursor-pointer text-center"
             >
               Recusar métricas
             </button>
             <button
               type="button"
               onClick={() => applyChoice(true)}
-              className="px-4 sm:px-5 py-2.5 rounded-full text-xs font-bold bg-white text-black hover:bg-neutral-200 transition cursor-pointer text-center"
+              className="px-4 sm:px-5 py-2 rounded-xl text-xs font-bold bg-white text-black hover:bg-neutral-200 transition-colors cursor-pointer text-center"
             >
               Aceitar métricas
             </button>
           </div>
-        </div>
       </div>
     </div>
   );

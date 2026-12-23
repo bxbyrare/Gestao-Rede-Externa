@@ -8,6 +8,7 @@ import {
   Check,
   CheckCircle2,
   ClipboardCheck,
+  Clock,
   Disc,
   Download,
   Eye,
@@ -21,16 +22,14 @@ import {
   RotateCcw,
   Search,
   ShieldAlert,
-  ShieldCheck,
   Trash2,
-  Truck,
   UserCheck,
   Wrench,
   X,
 } from 'lucide-react';
 import { api, ApiError } from '../api/client';
 import type { Technician, TirePositionInfo, Vehicle } from '../api/types';
-import { Button, Card, Field, Input, PageHeader, Select, Textarea } from '../components/ui';
+import { Button, Card, Field, Input, PageHeader, Select, StatusNotice, Textarea } from '../components/ui';
 import Modal from '../components/Modal';
 import VehiclePreview from '../components/VehiclePreview';
 import { hasPermission, isCoordenador, useAuth } from '../state/AuthContext';
@@ -386,6 +385,8 @@ export default function VehiclesPage() {
   const [loadingInspDetail, setLoadingInspDetail] = useState(false);
   const [reviewNotesInput, setReviewNotesInput] = useState('');
   const [reviewSubmitting, setReviewSubmitting] = useState(false);
+  const [reviewError, setReviewError] = useState<string | null>(null);
+  const [fleetNotice, setFleetNotice] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
   // 2) Vehicle Complete History / Dossier Modal
   const [historyModalOpen, setHistoryModalOpen] = useState(false);
@@ -417,6 +418,7 @@ export default function VehiclesPage() {
   const [dmgNewStatus, setDmgNewStatus] = useState<'Aberta' | 'Em Análise' | 'Em Oficina' | 'Concluída'>('Em Análise');
   const [dmgResolutionNotes, setDmgResolutionNotes] = useState('');
   const [dmgUpdating, setDmgUpdating] = useState(false);
+  const [dmgUpdateError, setDmgUpdateError] = useState<string | null>(null);
 
   // 4) Tires Preventive Control state
   const [selectedTireVehicleId, setSelectedTireVehicleId] = useState<number | null>(null);
@@ -424,6 +426,7 @@ export default function VehiclesPage() {
   const [tireKmDraft, setTireKmDraft] = useState('');
   const [savingTires, setSavingTires] = useState(false);
   const [tireSavedToast, setTireSavedToast] = useState(false);
+  const [tireError, setTireError] = useState<string | null>(null);
 
   // 5) Maintenance Modal & View
   const [maintViewMode, setMaintViewMode] = useState<'agenda' | 'historico'>('agenda');
@@ -439,6 +442,11 @@ export default function VehiclesPage() {
   const [maintDesc, setMaintDesc] = useState('');
   const [maintVoucher, setMaintVoucher] = useState('');
   const [maintSubmitting, setMaintSubmitting] = useState(false);
+  const [maintError, setMaintError] = useState<string | null>(null);
+  const [completingMaint, setCompletingMaint] = useState<FleetMaintenance | null>(null);
+  const [completeMaintNotes, setCompleteMaintNotes] = useState('');
+  const [completeMaintError, setCompleteMaintError] = useState<string | null>(null);
+  const [completeMaintSubmitting, setCompleteMaintSubmitting] = useState(false);
 
   // 6) Fines Modal & Response/Decision Modals
   const [fineModalOpen, setFineModalOpen] = useState(false);
@@ -453,12 +461,15 @@ export default function VehiclesPage() {
   const [fineDesc, setFineDesc] = useState('');
   const [finePhoto, setFinePhoto] = useState('');
   const [fineSubmitting, setFineSubmitting] = useState(false);
+  const [fineError, setFineError] = useState<string | null>(null);
 
   const [respondingFine, setRespondingFine] = useState<FleetFine | null>(null);
   const [fineDriverInput, setFineDriverInput] = useState('');
   const [fineResponseText, setFineResponseText] = useState('');
+  const [fineResponseError, setFineResponseError] = useState<string | null>(null);
   const [decidingFine, setDecidingFine] = useState<FleetFine | null>(null);
   const [fineDecisionText, setFineDecisionText] = useState('');
+  const [fineDecisionError, setFineDecisionError] = useState<string | null>(null);
 
   const canReview = isSupervisorOrCoord || canReviewServer;
 
@@ -658,9 +669,9 @@ export default function VehiclesPage() {
       if (!canvas) return;
       const ctx = canvas.getContext('2d');
       if (!ctx) return;
-      ctx.fillStyle = '#090C13';
+      ctx.fillStyle = '#ffffff';
       ctx.fillRect(0, 0, canvas.width, canvas.height);
-      ctx.strokeStyle = '#ffffff';
+      ctx.strokeStyle = '#0f172a';
       ctx.lineWidth = 2.4;
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
@@ -821,11 +832,13 @@ export default function VehiclesPage() {
   async function openInspectionDetail(inspId: number) {
     setLoadingInspDetail(true);
     setReviewNotesInput('');
+    setReviewError(null);
+    setFleetNotice(null);
     try {
       const res = await api.get<FleetInspection>(`/api/fleet/inspections/${inspId}`);
       setViewingInsp(res);
     } catch {
-      alert('Erro ao carregar as fotos e comprovante da vistoria.');
+      setFleetNotice({ type: 'error', message: 'Erro ao carregar as fotos e comprovante da vistoria.' });
     } finally {
       setLoadingInspDetail(false);
     }
@@ -857,8 +870,13 @@ export default function VehiclesPage() {
 
   async function handleDelete(v: Vehicle) {
     if (!confirm(`Excluir o veículo de placa "${v.plate}"?`)) return;
-    await api.delete(`/api/vehicles/${v.id}`);
-    loadAll();
+    setFleetNotice(null);
+    try {
+      await api.delete(`/api/vehicles/${v.id}`);
+      loadAll();
+    } catch (err) {
+      setFleetNotice({ type: 'error', message: err instanceof ApiError ? err.message : 'Erro ao excluir veículo.' });
+    }
   }
 
   async function handleSubmitInspection() {
@@ -917,6 +935,7 @@ export default function VehiclesPage() {
   async function handleReviewInspection(action: 'aprovar' | 'reprovar') {
     if (!viewingInsp) return;
     setReviewSubmitting(true);
+    setReviewError(null);
     try {
       const res = await api.post<{
         success: boolean;
@@ -943,7 +962,7 @@ export default function VehiclesPage() {
       );
       loadAll();
     } catch (err) {
-      alert(err instanceof ApiError ? err.message : 'Falha ao revisar vistoria.');
+      setReviewError(err instanceof ApiError ? err.message : 'Falha ao revisar vistoria.');
     } finally {
       setReviewSubmitting(false);
     }
@@ -1009,7 +1028,7 @@ export default function VehiclesPage() {
           .photos { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 12px; }
           .photo-card { border: 1px solid #cbd5e1; border-radius: 8px; padding: 8px; text-align: center; }
           .photo-card img { width: 100%; max-height: 220px; object-fit: cover; border-radius: 6px; }
-          .sig { margin-top: 16px; border: 1px solid #cbd5e1; border-radius: 8px; padding: 12px; text-align: center; background: #090c13; color: #fff; }
+          .sig { margin-top: 16px; border: 1px solid #cbd5e1; border-radius: 8px; padding: 12px; text-align: center; background: #ffffff; color: #0f172a; }
           .sig img { max-height: 90px; }
         </style>
       </head>
@@ -1088,6 +1107,7 @@ export default function VehiclesPage() {
   async function handleUpdateDamageStatus() {
     if (!updatingDmg) return;
     setDmgUpdating(true);
+    setDmgUpdateError(null);
     try {
       await api.put(`/api/fleet/damages/${updatingDmg.id}`, {
         status: dmgNewStatus,
@@ -1096,7 +1116,7 @@ export default function VehiclesPage() {
       setUpdatingDmg(null);
       loadAll();
     } catch (err) {
-      alert(err instanceof ApiError ? err.message : 'Erro ao atualizar avaria.');
+      setDmgUpdateError(err instanceof ApiError ? err.message : 'Erro ao atualizar avaria.');
     } finally {
       setDmgUpdating(false);
     }
@@ -1105,6 +1125,7 @@ export default function VehiclesPage() {
   async function handleSaveTires() {
     if (!selectedTireVehicle) return;
     setSavingTires(true);
+    setTireError(null);
     try {
       await api.put(`/api/fleet/vehicles/${selectedTireVehicle.id}/tires`, {
         tires: tireDrafts,
@@ -1114,15 +1135,16 @@ export default function VehiclesPage() {
       setTimeout(() => setTireSavedToast(false), 2500);
       loadAll();
     } catch (err) {
-      alert(err instanceof ApiError ? err.message : 'Erro ao salvar pneus.');
+      setTireError(err instanceof ApiError ? err.message : 'Erro ao salvar pneus.');
     } finally {
       setSavingTires(false);
     }
   }
 
   async function handleSubmitMaintenance() {
+    setMaintError(null);
     if (!maintVehicleId || !maintTitle.trim() || !maintDate) {
-      alert('Preencha o veículo, descrição/título e a data agendada.');
+      setMaintError('Preencha o veículo, descrição/título e a data agendada.');
       return;
     }
     setMaintSubmitting(true);
@@ -1142,25 +1164,40 @@ export default function VehiclesPage() {
       setMaintModalOpen(false);
       loadAll();
     } catch (err) {
-      alert(err instanceof ApiError ? err.message : 'Erro ao agendar manutenção.');
+      setMaintError(err instanceof ApiError ? err.message : 'Erro ao agendar manutenção.');
     } finally {
       setMaintSubmitting(false);
     }
   }
 
-  async function handleCompleteMaintenance(m: FleetMaintenance) {
-    const notes = prompt('Observações da conclusão da manutenção (opcional):', m.completion_notes || '');
-    if (notes === null) return;
-    await api.put(`/api/fleet/maintenances/${m.id}`, {
-      status: 'Concluída',
-      completion_notes: notes,
-    });
-    loadAll();
+  function openCompleteMaintenanceModal(m: FleetMaintenance) {
+    setCompletingMaint(m);
+    setCompleteMaintNotes(m.completion_notes || '');
+    setCompleteMaintError(null);
+  }
+
+  async function handleConfirmCompleteMaintenance() {
+    if (!completingMaint) return;
+    setCompleteMaintSubmitting(true);
+    setCompleteMaintError(null);
+    try {
+      await api.put(`/api/fleet/maintenances/${completingMaint.id}`, {
+        status: 'Concluída',
+        completion_notes: completeMaintNotes.trim(),
+      });
+      setCompletingMaint(null);
+      loadAll();
+    } catch (err) {
+      setCompleteMaintError(err instanceof ApiError ? err.message : 'Erro ao concluir manutenção.');
+    } finally {
+      setCompleteMaintSubmitting(false);
+    }
   }
 
   async function handleSubmitFine() {
+    setFineError(null);
     if (!fineVehicleId || !fineAuto.trim() || !fineDesc.trim()) {
-      alert('Informe o veículo, número do auto e descrição da infração.');
+      setFineError('Informe o veículo, número do auto e descrição da infração.');
       return;
     }
     setFineSubmitting(true);
@@ -1180,7 +1217,7 @@ export default function VehiclesPage() {
       setFineModalOpen(false);
       loadAll();
     } catch (err) {
-      alert(err instanceof ApiError ? err.message : 'Erro ao cadastrar multa.');
+      setFineError(err instanceof ApiError ? err.message : 'Erro ao cadastrar multa.');
     } finally {
       setFineSubmitting(false);
     }
@@ -1188,22 +1225,32 @@ export default function VehiclesPage() {
 
   async function handleSendFineResponse() {
     if (!respondingFine || !fineResponseText.trim()) return;
-    await api.put(`/api/fleet/fines/${respondingFine.id}/respond`, {
-      driver_name: fineDriverInput.trim(),
-      driver_response: fineResponseText.trim(),
-    });
-    setRespondingFine(null);
-    loadAll();
+    setFineResponseError(null);
+    try {
+      await api.put(`/api/fleet/fines/${respondingFine.id}/respond`, {
+        driver_name: fineDriverInput.trim(),
+        driver_response: fineResponseText.trim(),
+      });
+      setRespondingFine(null);
+      loadAll();
+    } catch (err) {
+      setFineResponseError(err instanceof ApiError ? err.message : 'Erro ao enviar resposta.');
+    }
   }
 
   async function handleSendFineDecision() {
     if (!decidingFine || !fineDecisionText.trim()) return;
-    await api.put(`/api/fleet/fines/${decidingFine.id}/decide`, {
-      company_decision: fineDecisionText.trim(),
-      status: 'Concluída',
-    });
-    setDecidingFine(null);
-    loadAll();
+    setFineDecisionError(null);
+    try {
+      await api.put(`/api/fleet/fines/${decidingFine.id}/decide`, {
+        company_decision: fineDecisionText.trim(),
+        status: 'Concluída',
+      });
+      setDecidingFine(null);
+      loadAll();
+    } catch (err) {
+      setFineDecisionError(err instanceof ApiError ? err.message : 'Erro ao registrar decisão.');
+    }
   }
 
   function sendWhatsapp(v: Vehicle) {
@@ -1371,14 +1418,12 @@ export default function VehiclesPage() {
             <Button
               variant="outline"
               onClick={() => openInspectionModal()}
-              className="border-emerald-500/35 text-emerald-300 hover:bg-emerald-500/15"
             >
               <Camera className="w-4 h-4" /> Passar / Receber Veículo (4 Fotos)
             </Button>
             <Button
               variant="outline"
               onClick={() => openDamageModal()}
-              className="border-amber-500/35 text-amber-300 hover:bg-amber-500/15"
             >
               <AlertTriangle className="w-4 h-4" /> Reportar Avaria
             </Button>
@@ -1399,291 +1444,194 @@ export default function VehiclesPage() {
         }
       />
 
-      {/* ===================================================================== */}
-      {/* LISTA DE ESPERA ESPECIAL NO TOPO (ORDENADA POR CRITICIDADE & TEMPO)    */}
-      {/* ===================================================================== */}
-      <Card className="p-5 border border-amber-500/35 bg-gradient-to-b from-[#161118]/95 via-[#0c0f17]/95 to-[#090C13] shadow-[0_16px_45px_rgba(0,0,0,0.75)] space-y-4">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-3 border-b border-white/10">
-          <div className="space-y-1">
-            <div className="flex items-center gap-2 flex-wrap">
-              <span className="inline-flex h-2.5 w-2.5 rounded-full bg-red-500 animate-ping" />
-              <span className="text-[11px] font-black uppercase tracking-wider text-amber-300">
-                Fila Especial de Espera & Revisão de Supervisão
-              </span>
-              <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-red-500/20 text-red-200 border border-red-500/40">
-                {priorityWaitingQueue.length} pendente{priorityWaitingQueue.length === 1 ? '' : 's'}
-              </span>
-            </div>
-            <h2 className="text-base sm:text-lg font-extrabold text-white tracking-tight">
-              Veículos Pendentes de Revisão (Entrega / Recebimento & Avarias Críticas)
-            </h2>
-            <p className="text-xs text-slate-400">
-              Ordenados automaticamente pela <strong>gravidade/criticidade</strong> e pelo <strong>tempo de espera na fila</strong> para aprovação rápida do supervisor/coordenador.
-            </p>
-          </div>
+      {fleetNotice && (
+        <StatusNotice
+          type={fleetNotice.type}
+          message={fleetNotice.message}
+          onDismiss={() => setFleetNotice(null)}
+        />
+      )}
 
-          <div className="flex items-center gap-1.5 flex-wrap">
-            {(
-              [
-                { id: 'todos', label: 'Toda a Fila Prioritária' },
-                { id: 'repasses', label: `Entrega / Recebimento (${stats.pendingInsp})` },
-                { id: 'avarias', label: `Avarias / Quebrados (${stats.openDamages})` },
-              ] as const
-            ).map((f) => (
-              <button
-                key={f.id}
-                type="button"
-                onClick={() => setQueueFilter(f.id)}
-                className={`h-8 px-3 rounded-xl text-xs font-bold transition cursor-pointer ${
-                  queueFilter === f.id
-                    ? 'bg-white text-black shadow'
-                    : 'bg-white/[0.04] text-slate-300 hover:bg-white/10 border border-white/10'
-                }`}
-              >
-                {f.label}
-              </button>
-            ))}
+      {/* ===================================================================== */}
+      {/* FILA DE ESPERA ESPECIAL (COMPACTA QUANDO VAZIA)                       */}
+      {/* ===================================================================== */}
+      {stats.pendingInsp === 0 && stats.openDamages === 0 ? (
+        <div className="px-4 py-2.5 rounded-xl bg-white/[0.02] border border-white/[0.08] flex items-center justify-between gap-3 text-xs text-neutral-300">
+          <div className="flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+            <span>Fila de Revisão: nenhum repasse pendente ou avaria aberta no momento.</span>
           </div>
         </div>
+      ) : (
+        <Card className="p-4 space-y-3">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-3 border-b border-white/[0.08]">
+            <div className="space-y-0.5">
+              <div className="flex items-center gap-2 flex-wrap">
+                <h2 className="text-sm font-bold text-white">
+                  Fila Especial de Espera & Revisão de Supervisão
+                </h2>
+                <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-red-500/15 text-red-300 border border-red-500/30">
+                  {priorityWaitingQueue.length} pendente{priorityWaitingQueue.length === 1 ? '' : 's'}
+                </span>
+              </div>
+              <p className="text-xs text-[var(--color-text-muted)]">
+                Ordenados por criticidade e tempo de espera para aprovação rápida.
+              </p>
+            </div>
 
-        {priorityWaitingQueue.length === 0 ? (
-          <div className="py-6 text-center text-xs text-emerald-400 font-semibold flex items-center justify-center gap-2">
-            <CheckCircle2 className="w-4 h-4" />
-            <span>Nenhum veículo aguardando revisão de entrega/recebimento ou avaria aberta neste momento!</span>
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 xl:grid-cols-2 gap-3 max-h-[420px] overflow-y-auto pr-1">
-            {priorityWaitingQueue.map((item, idx) => {
-              const isCritical = item.tier === 1;
-              const isUrgent = item.tier === 2;
-
-              return (
-                <div
-                  key={item.uid}
-                  className={`p-4 rounded-2xl border flex flex-col justify-between gap-3 transition ${
-                    isCritical
-                      ? 'bg-red-950/25 border-red-500/50 shadow-[0_0_25px_rgba(239,68,68,0.12)]'
-                      : isUrgent
-                      ? 'bg-amber-950/20 border-amber-500/40'
-                      : 'bg-white/[0.03] border-white/15'
+            <div className="flex items-center gap-1.5 flex-wrap">
+              {(
+                [
+                  { id: 'todos', label: 'Toda a Fila' },
+                  { id: 'repasses', label: `Entrega / Recebimento (${stats.pendingInsp})` },
+                  { id: 'avarias', label: `Avarias (${stats.openDamages})` },
+                ] as const
+              ).map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => setQueueFilter(f.id)}
+                  className={`h-8 px-3 rounded-xl text-xs font-semibold transition cursor-pointer ${
+                    queueFilter === f.id
+                      ? 'bg-white text-black'
+                      : 'bg-white/[0.04] text-slate-300 hover:bg-white/10 border border-white/10'
                   }`}
                 >
-                  <div className="space-y-2">
-                    {/* Top Row: Queue Position + Criticality + Waiting Time */}
-                    <div className="flex items-center justify-between gap-2 flex-wrap">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="px-2 py-0.5 rounded-md bg-white/10 text-white font-mono text-[11px] font-black">
-                          #{idx + 1}
-                        </span>
-                        <span className="px-2.5 py-0.5 rounded-lg bg-[#003399] text-white font-mono text-xs font-black tracking-wider">
-                          {item.plate}
-                        </span>
+                  {f.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {priorityWaitingQueue.length === 0 ? (
+            <div className="py-4 text-center text-xs text-[var(--color-text-muted)]">
+              Nenhum item pendente para o filtro selecionado.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 xl:grid-cols-2 gap-3 max-h-[420px] overflow-y-auto pr-1">
+              {priorityWaitingQueue.map((item, idx) => {
+                const isCritical = item.tier === 1;
+                const isUrgent = item.tier === 2;
+
+                return (
+                  <div
+                    key={item.uid}
+                    className={`p-3.5 rounded-xl border flex flex-col justify-between gap-3 transition ${
+                      isCritical
+                        ? 'bg-red-950/20 border-red-500/40'
+                        : isUrgent
+                        ? 'bg-amber-950/15 border-amber-500/35'
+                        : 'bg-white/[0.02] border-white/10'
+                    }`}
+                  >
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="px-2 py-0.5 rounded-md bg-white/10 text-white font-mono text-[11px] font-bold">
+                            #{idx + 1}
+                          </span>
+                          <span className="px-2.5 py-0.5 rounded-lg bg-[#003399] text-white font-mono text-xs font-bold tracking-wider">
+                            {item.plate}
+                          </span>
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider border ${
+                              isCritical
+                                ? 'bg-red-500/20 text-red-200 border-red-400/40'
+                                : isUrgent
+                                ? 'bg-amber-500/20 text-amber-200 border-amber-400/40'
+                                : 'bg-emerald-500/15 text-emerald-200 border-emerald-400/30'
+                            }`}
+                          >
+                            {item.tierLabel}
+                          </span>
+                        </div>
+
                         <span
-                          className={`px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider border ${
+                          className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg font-mono text-[11px] font-semibold border ${
                             isCritical
-                              ? 'bg-red-500/25 text-red-200 border-red-400/50'
-                              : isUrgent
-                              ? 'bg-amber-500/25 text-amber-200 border-amber-400/50'
-                              : 'bg-emerald-500/20 text-emerald-200 border-emerald-400/40'
+                              ? 'bg-red-500/15 text-red-200 border-red-500/30'
+                              : 'bg-white/[0.04] text-amber-300 border-white/10'
                           }`}
+                          title={`Registrado em ${item.createdAtFmt}`}
                         >
-                          {item.tierLabel}
+                          <Clock className="w-3 h-3 shrink-0" />
+                          <span>{formatWaitingTime(item.waitingMinutes)}</span>
                         </span>
                       </div>
 
-                      <span
-                        className={`px-2.5 py-1 rounded-xl font-mono text-[11px] font-bold border ${
-                          isCritical
-                            ? 'bg-red-500/20 text-red-200 border-red-500/40'
-                            : 'bg-black/40 text-amber-300 border-white/10'
-                        }`}
-                        title={`Registrado em ${item.createdAtFmt}`}
-                      >
-                        ⏱ Espera: {formatWaitingTime(item.waitingMinutes)}
+                      <div>
+                        <div className="text-sm font-bold text-white">{item.title}</div>
+                        <div className="text-xs text-slate-300 mt-0.5">
+                          {item.vehicleModel} · Área: <strong className="text-white">{item.area}</strong> · {item.subtitle}
+                        </div>
+                      </div>
+
+                      {item.detail && (
+                        <div className="p-2.5 rounded-xl bg-white/[0.03] border border-white/10 text-xs text-amber-200 line-clamp-2">
+                          {item.detail}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 pt-2 border-t border-white/10">
+                      <span className="text-[11px] text-slate-400 font-mono">
+                        Enviado em {item.createdAtFmt}
                       </span>
-                    </div>
-
-                    {/* Title & Subtitle */}
-                    <div>
-                      <div className="text-sm font-extrabold text-white">{item.title}</div>
-                      <div className="text-xs text-slate-300 mt-0.5">
-                        {item.vehicleModel} · Área: <strong className="text-white">{item.area}</strong> · {item.subtitle}
-                      </div>
-                    </div>
-
-                    {item.detail && (
-                      <div className="p-2.5 rounded-xl bg-black/35 border border-white/10 text-xs text-amber-200 line-clamp-2">
-                        {item.detail}
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Action Footer */}
-                  <div className="flex items-center justify-between gap-2 pt-2 border-t border-white/10">
-                    <span className="text-[11px] text-slate-400 font-mono">
-                      Enviado em {item.createdAtFmt}
-                    </span>
-                    {item.kind === 'repasse' && item.inspection ? (
-                      <Button
-                        onClick={() => openInspectionDetail(item.inspection!.id)}
-                        className="h-9 px-3.5 text-xs bg-emerald-600 hover:bg-emerald-500 text-white"
-                      >
-                        <Eye className="w-3.5 h-3.5" /> Revisar 4 Fotos & Aprovar Repasse
-                      </Button>
-                    ) : item.damage ? (
-                      <div className="flex items-center gap-2">
+                      {item.kind === 'repasse' && item.inspection ? (
                         <Button
-                          variant="outline"
-                          onClick={() => {
-                            const v = (vehicles || []).find((veh) => veh.id === item.damage!.vehicle_id);
-                            if (v) openVehicleHistory(v);
-                          }}
-                          className="h-8 px-3 text-xs"
+                          onClick={() => openInspectionDetail(item.inspection!.id)}
+                          className="h-8 px-3 text-xs bg-emerald-600 hover:bg-emerald-500 text-white"
                         >
-                          Histórico
+                          <Eye className="w-3.5 h-3.5" /> Revisar 4 Fotos & Aprovar
                         </Button>
-                        {canReview && (
+                      ) : item.damage ? (
+                        <div className="flex items-center gap-2">
                           <Button
+                            variant="outline"
                             onClick={() => {
-                              setUpdatingDmg(item.damage!);
-                              setDmgNewStatus(
-                                item.damage!.status === 'Aberta' ? 'Em Análise' : item.damage!.status
-                              );
-                              setDmgResolutionNotes(item.damage!.resolution_notes || '');
+                              const v = (vehicles || []).find((veh) => veh.id === item.damage!.vehicle_id);
+                              if (v) openVehicleHistory(v);
                             }}
                             className="h-8 px-3 text-xs"
                           >
-                            <Wrench className="w-3.5 h-3.5" /> Tratar Avaria
+                            Histórico
                           </Button>
-                        )}
-                      </div>
-                    ) : null}
+                          {canReview && (
+                            <Button
+                              onClick={() => {
+                                setUpdatingDmg(item.damage!);
+                                setDmgNewStatus(
+                                  item.damage!.status === 'Aberta' ? 'Em Análise' : item.damage!.status
+                                );
+                                setDmgResolutionNotes(item.damage!.resolution_notes || '');
+                                setDmgUpdateError(null);
+                              }}
+                              className="h-8 px-3 text-xs"
+                            >
+                              <Wrench className="w-3.5 h-3.5" /> Tratar Avaria
+                            </Button>
+                          )}
+                        </div>
+                      ) : null}
+                    </div>
                   </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </Card>
+                );
+              })}
+            </div>
+          )}
+        </Card>
+      )}
 
-      {/* PAINEL DE INDICADORES OPERACIONAIS DA FROTA */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
-        <button
-          type="button"
-          onClick={() => setActiveTab('veiculos')}
-          className="p-3.5 rounded-2xl glass flex items-center gap-3 border border-white/5 hover:border-white/20 text-left transition cursor-pointer"
-        >
-          <div className="w-9 h-9 rounded-xl bg-white/[0.04] border border-white/[0.08] text-neutral-300 flex items-center justify-center shrink-0">
-            <Truck className="w-4 h-4" />
-          </div>
-          <div className="min-w-0">
-            <p className="text-[10px] uppercase font-bold tracking-wider text-neutral-500 truncate">
-              Frota Total
-            </p>
-            <p className="text-base font-extrabold text-white mono">{stats.total}</p>
-          </div>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => {
-            setActiveTab('checklists');
-            setInspStatusFilter('pendente');
-          }}
-          className="p-3.5 rounded-2xl glass flex items-center gap-3 border border-white/[0.07] hover:border-white/[0.16] text-left transition cursor-pointer"
-        >
-          <div className="w-9 h-9 rounded-xl bg-white/[0.04] border border-white/[0.08] text-neutral-300 flex items-center justify-center shrink-0">
-            <ClipboardCheck className="w-4 h-4" />
-          </div>
-          <div className="min-w-0">
-            <p className="text-[10px] uppercase font-bold tracking-wider text-neutral-500 truncate">
-              Repasses Pendentes
-            </p>
-            <p className="text-base font-extrabold text-white mono flex items-center gap-1.5">
-              <span>{stats.pendingInsp}</span>
-              {stats.pendingInsp > 0 && <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />}
-            </p>
-          </div>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveTab('ocorrencias')}
-          className="p-3.5 rounded-2xl glass flex items-center gap-3 border border-white/[0.07] hover:border-white/[0.16] text-left transition cursor-pointer"
-        >
-          <div className="w-9 h-9 rounded-xl bg-white/[0.04] border border-white/[0.08] text-neutral-300 flex items-center justify-center shrink-0">
-            <AlertTriangle className="w-4 h-4" />
-          </div>
-          <div className="min-w-0">
-            <p className="text-[10px] uppercase font-bold tracking-wider text-neutral-500 truncate">
-              Avarias em Aberto
-            </p>
-            <p className="text-base font-extrabold text-white mono flex items-center gap-1.5">
-              <span>{stats.openDamages}</span>
-              {stats.openDamages > 0 && <span className="w-1.5 h-1.5 rounded-full bg-red-400" />}
-            </p>
-          </div>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveTab('pneus')}
-          className="p-3.5 rounded-2xl glass flex items-center gap-3 border border-white/[0.07] hover:border-white/[0.16] text-left transition cursor-pointer"
-        >
-          <div className="w-9 h-9 rounded-xl bg-white/[0.04] border border-white/[0.08] text-neutral-300 flex items-center justify-center shrink-0">
-            <Disc className="w-4 h-4" />
-          </div>
-          <div className="min-w-0">
-            <p className="text-[10px] uppercase font-bold tracking-wider text-neutral-500 truncate">
-              Pneus por KM
-            </p>
-            <p className="text-xs font-bold text-neutral-200 mt-0.5">Monitorado</p>
-          </div>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveTab('manutencoes')}
-          className="p-3.5 rounded-2xl glass flex items-center gap-3 border border-white/[0.07] hover:border-white/[0.16] text-left transition cursor-pointer"
-        >
-          <div className="w-9 h-9 rounded-xl bg-white/[0.04] border border-white/[0.08] text-neutral-300 flex items-center justify-center shrink-0">
-            <Wrench className="w-4 h-4" />
-          </div>
-          <div className="min-w-0">
-            <p className="text-[10px] uppercase font-bold tracking-wider text-neutral-500 truncate">
-              Manutenções
-            </p>
-            <p className="text-base font-extrabold text-white mono">{stats.activeMaint}</p>
-          </div>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveTab('multas')}
-          className="p-3.5 rounded-2xl glass flex items-center gap-3 border border-white/[0.07] hover:border-white/[0.16] text-left transition cursor-pointer"
-        >
-          <div className="w-9 h-9 rounded-xl bg-white/[0.04] border border-white/[0.08] text-neutral-300 flex items-center justify-center shrink-0">
-            <BellRing className="w-4 h-4" />
-          </div>
-          <div className="min-w-0">
-            <p className="text-[10px] uppercase font-bold tracking-wider text-neutral-500 truncate">
-              Alertas & Multas
-            </p>
-            <p className="text-base font-extrabold text-white mono">{stats.totalAlerts}</p>
-          </div>
-        </button>
-      </div>
-
-      {/* BARRA DE NAVEGAÇÃO DOS 6 MÓDULOS DE FROTA */}
-      <div className="flex items-center gap-2 overflow-x-auto pb-1 border-b border-white/10">
+      {/* NAVEGAÇÃO UNIFICADA DOS 6 MÓDULOS DE FROTA (COM INDICADORES) */}
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
         {(
           [
-            { id: 'veiculos', label: 'Veículos & Documentos', icon: Car },
-            { id: 'checklists', label: `Vistoria 4 Lados & Repasse (${inspections.length})`, icon: ClipboardCheck, badge: stats.pendingInsp },
-            { id: 'ocorrencias', label: `Avarias & Ocorrências (${damages.length})`, icon: AlertTriangle, badge: stats.openDamages },
-            { id: 'pneus', label: 'Pneus por Quilometragem', icon: Disc },
-            { id: 'manutencoes', label: `Manutenções (${maintenances.length})`, icon: Wrench },
-            { id: 'multas', label: `Multas & Alertas (${alerts.length})`, icon: BellRing, badge: stats.pendingFines },
+            { id: 'veiculos', label: 'Veículos & Docs', metric: stats.total, icon: Car },
+            { id: 'checklists', label: 'Vistorias 4 Lados', metric: inspections.length, badge: stats.pendingInsp, badgeTone: 'amber', icon: ClipboardCheck },
+            { id: 'ocorrencias', label: 'Avarias', metric: damages.length, badge: stats.openDamages, badgeTone: 'red', icon: AlertTriangle },
+            { id: 'pneus', label: 'Pneus por KM', metric: 'Monitorado', icon: Disc },
+            { id: 'manutencoes', label: 'Manutenções', metric: stats.activeMaint, icon: Wrench },
+            { id: 'multas', label: 'Multas & Alertas', metric: alerts.length, badge: stats.pendingFines, badgeTone: 'amber', icon: BellRing },
           ] as const
         ).map((tab) => {
           const Icon = tab.icon;
@@ -1693,19 +1641,42 @@ export default function VehiclesPage() {
               key={tab.id}
               type="button"
               onClick={() => setActiveTab(tab.id)}
-              className={`h-10 px-4 rounded-xl text-xs font-bold flex items-center gap-2 shrink-0 transition-all cursor-pointer ${
+              className={`p-3 rounded-xl flex items-center gap-3 border text-left transition cursor-pointer ${
                 active
-                  ? 'bg-[var(--color-primary)] text-white shadow-lg shadow-[var(--color-primary)]/25'
-                  : 'bg-white/[0.03] hover:bg-white/[0.08] text-[var(--color-text-muted)] border border-white/10'
+                  ? 'bg-white/[0.08] border-[var(--color-primary)]/60 text-white'
+                  : 'bg-[#090C13] border-white/[0.08] hover:border-white/[0.18] text-[var(--color-text-muted)]'
               }`}
             >
-              <Icon className="w-4 h-4" />
-              <span>{tab.label}</span>
-              {'badge' in tab && tab.badge ? (
-                <span className="px-1.5 py-0.5 rounded-full text-[10px] font-black bg-black/30 text-white">
-                  {tab.badge}
-                </span>
-              ) : null}
+              <div
+                className={`w-9 h-9 rounded-lg border flex items-center justify-center shrink-0 ${
+                  active
+                    ? 'bg-[var(--color-primary)]/15 border-[var(--color-primary)]/40 text-white'
+                    : 'bg-white/[0.04] border-white/[0.08] text-neutral-300'
+                }`}
+              >
+                <Icon className="w-4 h-4" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <p className="text-[11px] font-semibold text-neutral-400 truncate">
+                  {tab.label}
+                </p>
+                <div className="flex items-center gap-1.5 mt-0.5">
+                  <span className={`font-bold text-white ${typeof tab.metric === 'number' ? 'text-base mono' : 'text-xs'}`}>
+                    {tab.metric}
+                  </span>
+                  {'badge' in tab && tab.badge ? (
+                    <span
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                        tab.badgeTone === 'red'
+                          ? 'bg-red-500/20 text-red-300'
+                          : 'bg-amber-500/20 text-amber-300'
+                      }`}
+                    >
+                      {tab.badge} pend.
+                    </span>
+                  ) : null}
+                </div>
+              </div>
             </button>
           );
         })}
@@ -1719,12 +1690,12 @@ export default function VehiclesPage() {
           <div className="flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-3">
             <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 flex-1">
               <div className="relative flex-1 max-w-md">
-                <Search className="absolute left-4 top-1/2 -translate-y-1/2 w-4 h-4 text-[var(--color-text-faint)]" />
+                <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-[var(--color-text-faint)]" />
                 <Input
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
                   placeholder="Buscar por placa, modelo, condutor, área..."
-                  className="pl-11 rounded-full"
+                  className="pl-10"
                 />
               </div>
 
@@ -1733,7 +1704,6 @@ export default function VehiclesPage() {
                   value={selectedArea}
                   onChange={(e) => setSelectedArea(e.target.value)}
                   aria-label="Filtrar veículos por área"
-                  className="rounded-full"
                 >
                   {availableAreas.map((a) => (
                     <option key={a} value={a}>
@@ -1752,9 +1722,9 @@ export default function VehiclesPage() {
                     key={m}
                     type="button"
                     onClick={() => setSelectedModel(m)}
-                    className={`h-9 px-3.5 rounded-full text-xs font-semibold transition-all shrink-0 cursor-pointer ${
+                    className={`h-9 px-3.5 rounded-xl text-xs font-semibold transition-all shrink-0 cursor-pointer ${
                       active
-                        ? 'bg-[var(--color-primary)] text-white shadow-lg shadow-[var(--color-primary)]/25'
+                        ? 'bg-[var(--color-primary)] text-white'
                         : 'bg-white/[0.03] hover:bg-white/[0.07] text-[var(--color-text-muted)] border border-white/10'
                     }`}
                   >
@@ -1921,79 +1891,83 @@ export default function VehiclesPage() {
                               )}
                             </div>
 
-                            {/* BARRA DE AÇÕES MINIMALISTA (2 BOTÕES LIMPOS + ATALHOS DISCRETOS) */}
-                            <div className="mt-auto flex items-center gap-1.5 pt-1">
-                              <button
-                                type="button"
-                                onClick={() => openInspectionModal(v)}
-                                className="flex-1 h-9 px-3 rounded-xl bg-white/[0.08] hover:bg-white/[0.14] border border-white/[0.12] text-white text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer"
-                                title="Passar ou receber veículo com 4 fotos obrigatórias"
-                              >
-                                <Camera className="w-3.5 h-3.5 shrink-0" />
-                                <span>Repasse</span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => openVehicleHistory(v)}
-                                className="flex-1 h-9 px-3 rounded-xl bg-white/[0.03] hover:bg-white/[0.08] border border-white/[0.08] text-neutral-200 text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer"
-                                title="Consultar histórico completo do veículo"
-                              >
-                                <History className="w-3.5 h-3.5 shrink-0" />
-                                <span>Histórico</span>
-                              </button>
+                            {/* BARRA DE AÇÕES AGRUPADA */}
+                            <div className="mt-auto flex items-center justify-between gap-2 pt-2 border-t border-white/[0.06]">
+                              <div className="flex items-center gap-1.5 flex-1 min-w-0">
+                                <button
+                                  type="button"
+                                  onClick={() => openInspectionModal(v)}
+                                  className="flex-1 h-8 px-2.5 rounded-xl bg-white/[0.08] hover:bg-white/[0.14] border border-white/[0.12] text-white text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer"
+                                  title="Passar ou receber veículo com 4 fotos obrigatórias"
+                                >
+                                  <Camera className="w-3.5 h-3.5 shrink-0" />
+                                  <span>Repasse</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => openVehicleHistory(v)}
+                                  className="flex-1 h-8 px-2.5 rounded-xl bg-white/[0.03] hover:bg-white/[0.08] border border-white/[0.08] text-neutral-200 text-xs font-medium flex items-center justify-center gap-1.5 transition cursor-pointer"
+                                  title="Consultar histórico completo do veículo"
+                                >
+                                  <History className="w-3.5 h-3.5 shrink-0" />
+                                  <span>Histórico</span>
+                                </button>
+                              </div>
 
-                              <button
-                                type="button"
-                                onClick={() => openDamageModal(v)}
-                                className="w-9 h-9 shrink-0 rounded-xl bg-white/[0.03] hover:bg-white/[0.09] border border-white/[0.08] flex items-center justify-center text-neutral-400 hover:text-amber-300 transition cursor-pointer"
-                                title="Reportar avaria ou quebrado"
-                                aria-label="Reportar avaria"
-                              >
-                                <AlertTriangle className="w-3.5 h-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setSelectedTireVehicleId(v.id);
-                                  setActiveTab('pneus');
-                                }}
-                                className="w-9 h-9 shrink-0 rounded-xl bg-white/[0.03] hover:bg-white/[0.09] border border-white/[0.08] flex items-center justify-center text-neutral-400 hover:text-white transition cursor-pointer"
-                                title="Pneus por KM"
-                                aria-label="Pneus por KM"
-                              >
-                                <Disc className="w-3.5 h-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => sendWhatsapp(v)}
-                                className="w-9 h-9 shrink-0 rounded-xl bg-white/[0.03] hover:bg-white/[0.09] border border-white/[0.08] flex items-center justify-center text-neutral-400 hover:text-emerald-400 transition cursor-pointer"
-                                title="Enviar resumo no WhatsApp"
-                                aria-label="WhatsApp"
-                              >
-                                <MessageCircle className="w-3.5 h-3.5" />
-                              </button>
-                              {canEdit && (
+                              <div className="inline-flex items-center gap-0.5 p-0.5 rounded-xl bg-white/[0.02] border border-white/[0.08] shrink-0">
                                 <button
                                   type="button"
-                                  onClick={() => openEdit(v)}
-                                  className="w-9 h-9 shrink-0 rounded-xl bg-white/[0.03] hover:bg-white/[0.09] border border-white/[0.08] flex items-center justify-center text-neutral-400 hover:text-white transition cursor-pointer"
-                                  title="Editar veículo"
-                                  aria-label="Editar veículo"
+                                  onClick={() => openDamageModal(v)}
+                                  className="w-7 h-7 rounded-lg hover:bg-white/[0.08] flex items-center justify-center text-neutral-400 hover:text-amber-300 transition cursor-pointer"
+                                  title="Reportar avaria ou quebrado"
+                                  aria-label="Reportar avaria"
                                 >
-                                  <Pencil className="w-3.5 h-3.5" />
+                                  <AlertTriangle className="w-3.5 h-3.5" />
                                 </button>
-                              )}
-                              {canDelete && (
                                 <button
                                   type="button"
-                                  onClick={() => handleDelete(v)}
-                                  aria-label="Excluir veículo"
-                                  title="Excluir veículo"
-                                  className="w-9 h-9 shrink-0 rounded-xl bg-white/[0.03] hover:bg-red-500/15 border border-white/[0.08] flex items-center justify-center text-neutral-400 hover:text-red-400 transition cursor-pointer"
+                                  onClick={() => {
+                                    setSelectedTireVehicleId(v.id);
+                                    setActiveTab('pneus');
+                                  }}
+                                  className="w-7 h-7 rounded-lg hover:bg-white/[0.08] flex items-center justify-center text-neutral-400 hover:text-white transition cursor-pointer"
+                                  title="Pneus por KM"
+                                  aria-label="Pneus por KM"
                                 >
-                                  <Trash2 className="w-3.5 h-3.5" />
+                                  <Disc className="w-3.5 h-3.5" />
                                 </button>
-                              )}
+                                <button
+                                  type="button"
+                                  onClick={() => sendWhatsapp(v)}
+                                  className="w-7 h-7 rounded-lg hover:bg-white/[0.08] flex items-center justify-center text-neutral-400 hover:text-emerald-400 transition cursor-pointer"
+                                  title="Enviar resumo no WhatsApp"
+                                  aria-label="WhatsApp"
+                                >
+                                  <MessageCircle className="w-3.5 h-3.5" />
+                                </button>
+                                {canEdit && (
+                                  <button
+                                    type="button"
+                                    onClick={() => openEdit(v)}
+                                    className="w-7 h-7 rounded-lg hover:bg-white/[0.08] flex items-center justify-center text-neutral-400 hover:text-white transition cursor-pointer"
+                                    title="Editar veículo"
+                                    aria-label="Editar veículo"
+                                  >
+                                    <Pencil className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                                {canDelete && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDelete(v)}
+                                    aria-label="Excluir veículo"
+                                    title="Excluir veículo"
+                                    className="w-7 h-7 rounded-lg hover:bg-red-500/15 flex items-center justify-center text-neutral-400 hover:text-red-400 transition cursor-pointer"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                              </div>
                             </div>
                           </Card>
                         );
@@ -2012,25 +1986,19 @@ export default function VehiclesPage() {
       {/* ===================================================================== */}
       {activeTab === 'checklists' && (
         <div className="space-y-5">
-          <Card className="p-5 border border-emerald-500/25 bg-gradient-to-r from-[#090C13] via-[#0d1520] to-[#090C13]">
-            <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-              <div className="space-y-1">
-                <div className="inline-flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-emerald-400">
-                  <ShieldCheck className="w-4 h-4" />
-                  <span>Vistoria Digital com 4 Fotos Obrigatórias, Assinatura e Revisão de Supervisor</span>
-                </div>
-                <h2 className="text-lg font-extrabold text-white">
-                  Entrega e Recebimento de Veículo com Rastreabilidade Total
-                </h2>
-                <p className="text-xs text-slate-300 max-w-3xl leading-relaxed">
-                  Todo repasse ou devolução exige fotos nítidas dos <strong>4 lados do veículo</strong> (Frente, Traseira, Lateral Esquerda e Lateral Direita), quilometragem, assinatura digital na tela e aprovação de um Supervisor ou Coordenador, gravando permanentemente no banco de dados quem aprovou, em qual data e hora, e de qual pessoa para qual pessoa.
-                </p>
-              </div>
-              <Button onClick={() => openInspectionModal()} className="shrink-0">
-                <Camera className="w-4 h-4" /> Novo Formulário de Entrega / Recebimento
-              </Button>
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h2 className="text-lg font-bold text-white">
+                Vistorias & Repasses (4 Fotos e Assinatura)
+              </h2>
+              <p className="text-xs text-[var(--color-text-muted)]">
+                Controle de entregas, devoluções e revisão de supervisão.
+              </p>
             </div>
-          </Card>
+            <Button onClick={() => openInspectionModal()} className="shrink-0">
+              <Camera className="w-4 h-4" /> Nova Vistoria / Repasse
+            </Button>
+          </div>
 
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2 flex-wrap">
@@ -2046,9 +2014,9 @@ export default function VehiclesPage() {
                   key={st.id}
                   type="button"
                   onClick={() => setInspStatusFilter(st.id)}
-                  className={`h-9 px-3.5 rounded-xl text-xs font-bold transition cursor-pointer ${
+                  className={`h-9 px-3.5 rounded-xl text-xs font-semibold transition cursor-pointer ${
                     inspStatusFilter === st.id
-                      ? 'bg-white text-black shadow'
+                      ? 'bg-white text-black'
                       : 'bg-white/[0.04] text-slate-300 hover:bg-white/10 border border-white/10'
                   }`}
                 >
@@ -2060,19 +2028,19 @@ export default function VehiclesPage() {
 
           {filteredInspections.length === 0 ? (
             <Card className="p-12 text-center text-sm text-[var(--color-text-muted)]">
-              Nenhum formulário veicular registrado neste filtro. Clique em <strong>Novo Formulário de Entrega / Recebimento</strong> para iniciar.
+              Nenhum formulário veicular registrado neste filtro. Clique em <strong>Nova Vistoria / Repasse</strong> para iniciar.
             </Card>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {filteredInspections.map((insp) => (
-                <Card key={insp.id} className="p-5 flex flex-col justify-between gap-4 border border-white/10">
+                <Card key={insp.id} className="p-5 flex flex-col justify-between gap-4">
                   <div className="space-y-3">
                     <div className="flex items-start justify-between gap-2">
                       <div className="flex items-center gap-2 flex-wrap">
-                        <span className="px-2.5 py-1 rounded-lg bg-[#003399] text-white font-mono text-xs font-black tracking-wider">
+                        <span className="px-2.5 py-1 rounded-lg bg-[#003399] text-white font-mono text-xs font-bold tracking-wider">
                           {insp.plate}
                         </span>
-                        <span className="text-xs font-bold uppercase px-2.5 py-0.5 rounded-full bg-white/10 text-slate-200">
+                        <span className="text-xs font-semibold uppercase px-2.5 py-0.5 rounded-full bg-white/10 text-slate-200">
                           {insp.inspection_type === 'entrega'
                             ? 'Entrega / Repasse'
                             : insp.inspection_type === 'recebimento'
@@ -2080,26 +2048,26 @@ export default function VehiclesPage() {
                             : 'Vistoria Periódica'}
                         </span>
                         {insp.has_damage && (
-                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-red-500/20 border border-red-500/40 text-red-300">
+                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-red-500/15 border border-red-500/35 text-red-300">
                             Com Apontamento de Avaria
                           </span>
                         )}
                       </div>
 
                       <span
-                        className={`px-2.5 py-1 rounded-full text-[11px] font-bold ${
+                        className={`px-2.5 py-1 rounded-full text-[11px] font-semibold ${
                           insp.status === 'aprovado'
-                            ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/35'
+                            ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
                             : insp.status === 'reprovado'
-                            ? 'bg-red-500/15 text-red-300 border border-red-500/35'
-                            : 'bg-amber-500/15 text-amber-300 border border-amber-500/35'
+                            ? 'bg-red-500/15 text-red-300 border border-red-500/30'
+                            : 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
                         }`}
                       >
                         {insp.status === 'aprovado'
-                          ? '✓ Aprovado pelo Supervisor'
+                          ? 'Aprovado'
                           : insp.status === 'reprovado'
-                          ? '✕ Reprovado'
-                          : '⏳ Aguardando Aprovação'}
+                          ? 'Reprovado'
+                          : 'Aguardando Aprovação'}
                       </span>
                     </div>
 
@@ -2137,7 +2105,7 @@ export default function VehiclesPage() {
                       >
                         <div className="font-bold flex items-center justify-between gap-2">
                           <span>
-                            {insp.status === 'aprovado' ? 'Aprovado e revisado por:' : 'Revisado por:'}{' '}
+                            {insp.status === 'aprovado' ? 'Aprovado por:' : 'Revisado por:'}{' '}
                             {insp.approved_by_name} ({insp.approved_by_role || 'Supervisor'})
                           </span>
                           <span className="font-mono text-[11px]">{insp.approved_at_fmt}</span>
@@ -2155,8 +2123,8 @@ export default function VehiclesPage() {
                   </div>
 
                   <div className="flex items-center justify-between gap-2 pt-2 border-t border-white/10">
-                    <span className="text-[10px] font-mono text-slate-500">
-                      4 Fotos + Assinatura no BD · SHA256: {(insp.photos_sha256 || '').slice(0, 10)}...
+                    <span className="text-[11px] text-slate-400">
+                      4 fotos + assinatura
                     </span>
                     <Button
                       variant="outline"
@@ -2166,7 +2134,7 @@ export default function VehiclesPage() {
                       <Eye className="w-3.5 h-3.5" />
                       {insp.status === 'pendente' && canReview
                         ? 'Revisar Fotos & Aprovar'
-                        : 'Ver 4 Fotos & Comprovante'}
+                        : 'Ver Comprovante'}
                     </Button>
                   </div>
                 </Card>
@@ -2187,7 +2155,7 @@ export default function VehiclesPage() {
                 Ocorrências & Avarias — Do Registro à Conclusão
               </h2>
               <p className="text-xs text-slate-400">
-                Qualquer quebrado, batida ou defeito reportado fica gravado permanentemente no histórico do veículo com fotos no banco de dados.
+                Qualquer quebrado, batida ou defeito reportado fica gravado permanentemente no histórico do veículo com registro fotográfico.
               </p>
             </div>
             <Button onClick={() => openDamageModal()}>
@@ -2285,6 +2253,7 @@ export default function VehiclesPage() {
                           setUpdatingDmg(dmg);
                           setDmgNewStatus(dmg.status === 'Aberta' ? 'Em Análise' : dmg.status);
                           setDmgResolutionNotes(dmg.resolution_notes || '');
+                          setDmgUpdateError(null);
                         }}
                         className="h-9 px-3.5 text-xs"
                       >
@@ -2360,10 +2329,10 @@ export default function VehiclesPage() {
                       const st = getTireComputedState(tireDrafts[pos], Number(tireKmDraft || 0));
                       const tone =
                         st === 'critical'
-                          ? 'bg-red-500/30 border-red-400 text-red-200 shadow-[0_0_15px_rgba(239,68,68,0.4)]'
+                          ? 'bg-red-500/25 border-red-400 text-red-200'
                           : st === 'warning'
-                          ? 'bg-amber-500/30 border-amber-400 text-amber-200 shadow-[0_0_15px_rgba(245,158,11,0.3)]'
-                          : 'bg-emerald-500/25 border-emerald-400 text-emerald-200';
+                          ? 'bg-amber-500/25 border-amber-400 text-amber-200'
+                          : 'bg-emerald-500/20 border-emerald-400 text-emerald-200';
                       return (
                         <div
                           key={pos}
@@ -2387,10 +2356,10 @@ export default function VehiclesPage() {
                       const st = getTireComputedState(tireDrafts[pos], Number(tireKmDraft || 0));
                       const tone =
                         st === 'critical'
-                          ? 'bg-red-500/30 border-red-400 text-red-200 shadow-[0_0_15px_rgba(239,68,68,0.4)]'
+                          ? 'bg-red-500/25 border-red-400 text-red-200'
                           : st === 'warning'
-                          ? 'bg-amber-500/30 border-amber-400 text-amber-200 shadow-[0_0_15px_rgba(245,158,11,0.3)]'
-                          : 'bg-emerald-500/25 border-emerald-400 text-emerald-200';
+                          ? 'bg-amber-500/25 border-amber-400 text-amber-200'
+                          : 'bg-emerald-500/20 border-emerald-400 text-emerald-200';
                       return (
                         <div
                           key={pos}
@@ -2441,10 +2410,14 @@ export default function VehiclesPage() {
                   <h3 className="text-sm font-bold text-white">Parâmetros por Posição do Pneu</h3>
                   {tireSavedToast && (
                     <span className="text-xs font-bold text-emerald-400 inline-flex items-center gap-1">
-                      <Check className="w-4 h-4" /> Dados de pneus salvos no banco!
+                      <Check className="w-4 h-4" /> Dados de pneus salvos!
                     </span>
                   )}
                 </div>
+
+                {tireError && (
+                  <StatusNotice type="error" message={tireError} onDismiss={() => setTireError(null)} />
+                )}
 
                 <div className="space-y-3">
                   {TIRE_POSITIONS.map((pos) => {
@@ -2581,6 +2554,7 @@ export default function VehiclesPage() {
                 setMaintDowntime('');
                 setMaintDesc('');
                 setMaintVoucher('');
+                setMaintError(null);
                 setMaintModalOpen(true);
               }}
             >
@@ -2644,7 +2618,7 @@ export default function VehiclesPage() {
 
                     {m.status !== 'Concluída' && (
                       <div className="flex justify-end pt-2 border-t border-white/10">
-                        <Button variant="outline" onClick={() => handleCompleteMaintenance(m)} className="h-8 px-3 text-xs">
+                        <Button variant="outline" onClick={() => openCompleteMaintenanceModal(m)} className="h-8 px-3 text-xs">
                           <Check className="w-3.5 h-3.5" /> Marcar como Concluída
                         </Button>
                       </div>
@@ -2737,6 +2711,7 @@ export default function VehiclesPage() {
                   setFineDiscount('');
                   setFineDesc('');
                   setFinePhoto('');
+                  setFineError(null);
                   setFineModalOpen(true);
                 }}
               >
@@ -2809,6 +2784,7 @@ export default function VehiclesPage() {
                           setRespondingFine(fn);
                           setFineDriverInput(fn.driver_name || formatPersonName(user?.name || user?.username || ''));
                           setFineResponseText(fn.driver_response || '');
+                          setFineResponseError(null);
                         }}
                         className="h-8 px-3 text-xs"
                       >
@@ -2820,6 +2796,7 @@ export default function VehiclesPage() {
                         onClick={() => {
                           setDecidingFine(fn);
                           setFineDecisionText(fn.company_decision || '');
+                          setFineDecisionError(null);
                         }}
                         className="h-8 px-3 text-xs"
                       >
@@ -2850,7 +2827,7 @@ export default function VehiclesPage() {
             <Button onClick={handleSubmitInspection} disabled={inspSubmitting}>
               {inspSubmitting ? (
                 <>
-                  <Loader2 className="w-4 h-4 animate-spin" /> Salvando no Banco de Dados...
+                  <Loader2 className="w-4 h-4 animate-spin" /> Salvando vistoria...
                 </>
               ) : (
                 <>
@@ -2976,7 +2953,7 @@ export default function VehiclesPage() {
             <div className="flex items-center justify-between mb-2">
               <h4 className="text-xs font-bold uppercase tracking-wider text-white flex items-center gap-2">
                 <Camera className="w-4 h-4 text-[var(--color-primary)]" />
-                Fotos Obrigatórias dos 4 Lados do Veículo (Salvas no Banco de Dados) *
+                Fotos Obrigatórias dos 4 Lados do Veículo *
               </h4>
               <span className="text-[11px] text-emerald-400 font-semibold">
                 {[photoFront, photoBack, photoLeft, photoRight].filter(Boolean).length} de 4 lados fotografados
@@ -3136,7 +3113,7 @@ export default function VehiclesPage() {
                 <RotateCcw className="w-3.5 h-3.5" /> Limpar Assinatura
               </button>
             </div>
-            <div className="rounded-2xl overflow-hidden border border-white/20 bg-[#090C13]">
+            <div className="rounded-xl overflow-hidden border border-white/20 bg-white">
               <canvas
                 ref={sigCanvasRef}
                 width={680}
@@ -3198,10 +3175,14 @@ export default function VehiclesPage() {
       >
         {loadingInspDetail || !viewingInsp ? (
           <div className="py-12 text-center text-sm text-slate-400 flex items-center justify-center gap-2">
-            <Loader2 className="w-5 h-5 animate-spin" /> Carregando fotos de alta definição do banco de dados...
+            <Loader2 className="w-5 h-5 animate-spin" /> Carregando fotos da vistoria...
           </div>
         ) : (
           <div className="space-y-5">
+            {reviewError && (
+              <StatusNotice type="error" message={reviewError} onDismiss={() => setReviewError(null)} />
+            )}
+
             {/* Selo de Aprovação do Supervisor */}
             <div
               className={`p-4 rounded-2xl border ${
@@ -3215,10 +3196,10 @@ export default function VehiclesPage() {
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                 <div className="font-extrabold text-sm">
                   {viewingInsp.status === 'aprovado'
-                    ? `✓ FORMULÁRIO APROVADO E REVISADO POR ${viewingInsp.approved_by_name?.toUpperCase()} (${viewingInsp.approved_by_role})`
+                    ? `APROVADO E REVISADO POR ${viewingInsp.approved_by_name?.toUpperCase()} (${viewingInsp.approved_by_role})`
                     : viewingInsp.status === 'reprovado'
-                    ? `✕ FORMULÁRIO REPROVADO POR ${viewingInsp.approved_by_name?.toUpperCase()}`
-                    : '⏳ FORMULÁRIO AGUARDANDO REVISÃO E APROVAÇÃO DE SUPERVISOR / COORDENADOR'}
+                    ? `REPROVADO POR ${viewingInsp.approved_by_name?.toUpperCase()}`
+                    : 'AGUARDANDO REVISÃO E APROVAÇÃO DE SUPERVISOR / COORDENADOR'}
                 </div>
                 {viewingInsp.approved_at_fmt && (
                   <span className="font-mono text-xs font-bold">{viewingInsp.approved_at_fmt}</span>
@@ -3229,12 +3210,17 @@ export default function VehiclesPage() {
                 <strong>{viewingInsp.to_person_name}</strong> em <strong>{viewingInsp.created_at_fmt}</strong> · KM:{' '}
                 <strong>{viewingInsp.km.toLocaleString('pt-BR')} km</strong>
               </div>
+              {viewingInsp.photos_sha256 && (
+                <div className="text-[11px] font-mono opacity-80 mt-1.5 break-all">
+                  Integridade SHA-256: {viewingInsp.photos_sha256}
+                </div>
+              )}
             </div>
 
             {/* Fotos dos 4 Lados */}
             <div>
               <h4 className="text-xs font-bold uppercase tracking-wider text-slate-300 mb-2.5">
-                Fotos Obrigatórias dos 4 Lados do Veículo (Armazenadas no PostgreSQL)
+                Fotos Obrigatórias dos 4 Lados do Veículo
               </h4>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 {(
@@ -3267,9 +3253,9 @@ export default function VehiclesPage() {
 
             {/* Assinatura Digital */}
             {viewingInsp.signature_data && (
-              <div className="p-3.5 rounded-2xl bg-[#090C13] border border-white/15 text-center space-y-1">
-                <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                  Assinatura Digital na Tela ({viewingInsp.to_person_name})
+              <div className="p-3.5 rounded-xl bg-white border border-white/15 text-center space-y-1.5">
+                <div className="text-[11px] font-bold uppercase tracking-wider text-slate-600">
+                  Assinatura Digital ({viewingInsp.to_person_name})
                 </div>
                 <img src={viewingInsp.signature_data} alt="Assinatura" className="max-h-24 mx-auto object-contain" />
               </div>
@@ -3476,7 +3462,7 @@ export default function VehiclesPage() {
 
         <div>
           <label className="block text-xs font-semibold text-neutral-400 uppercase tracking-wider mb-2">
-            Fotos da Avaria (Salvas diretamente no Banco de Dados)
+            Fotos da Avaria
           </label>
           <div className="flex flex-wrap items-center gap-2">
             <label className="py-2 px-3.5 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-bold text-white inline-flex items-center gap-1.5 cursor-pointer">
@@ -3531,6 +3517,11 @@ export default function VehiclesPage() {
           </>
         }
       >
+        {dmgUpdateError && (
+          <div className="mb-4">
+            <StatusNotice type="error" message={dmgUpdateError} onDismiss={() => setDmgUpdateError(null)} />
+          </div>
+        )}
         <Field label="Status da Ocorrência">
           <Select
             value={dmgNewStatus}
@@ -3569,6 +3560,11 @@ export default function VehiclesPage() {
           </>
         }
       >
+        {maintError && (
+          <div className="mb-4">
+            <StatusNotice type="error" message={maintError} onDismiss={() => setMaintError(null)} />
+          </div>
+        )}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <Field label="Veículo">
             <Select value={maintVehicleId} onChange={(e) => setMaintVehicleId(e.target.value)}>
@@ -3617,6 +3613,42 @@ export default function VehiclesPage() {
         </Field>
       </Modal>
 
+      {/* MODAL: CONCLUIR MANUTENÇÃO */}
+      <Modal
+        open={Boolean(completingMaint)}
+        onClose={() => !completeMaintSubmitting && setCompletingMaint(null)}
+        title={completingMaint ? `Concluir Manutenção — ${completingMaint.plate}` : 'Concluir Manutenção'}
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setCompletingMaint(null)} disabled={completeMaintSubmitting}>
+              Cancelar
+            </Button>
+            <Button onClick={handleConfirmCompleteMaintenance} disabled={completeMaintSubmitting}>
+              {completeMaintSubmitting ? 'Concluindo...' : 'Confirmar Conclusão'}
+            </Button>
+          </>
+        }
+      >
+        {completeMaintError && (
+          <div className="mb-4">
+            <StatusNotice type="error" message={completeMaintError} onDismiss={() => setCompleteMaintError(null)} />
+          </div>
+        )}
+        {completingMaint && (
+          <p className="text-xs text-[var(--color-text-muted)] mb-4">
+            Serviço: <strong className="text-white">{completingMaint.title}</strong>
+          </p>
+        )}
+        <Field label="Observações da conclusão (opcional)">
+          <Textarea
+            rows={3}
+            value={completeMaintNotes}
+            onChange={(e) => setCompleteMaintNotes(e.target.value)}
+            placeholder="Descreva os serviços realizados, peças trocadas ou observações finais..."
+          />
+        </Field>
+      </Modal>
+
       {/* MODAL 7: CADASTRAR MULTA & RESPONDER / DECIDIR */}
       <Modal
         open={fineModalOpen}
@@ -3633,6 +3665,11 @@ export default function VehiclesPage() {
           </>
         }
       >
+        {fineError && (
+          <div className="mb-4">
+            <StatusNotice type="error" message={fineError} onDismiss={() => setFineError(null)} />
+          </div>
+        )}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <Field label="Veículo">
             <Select value={fineVehicleId} onChange={(e) => setFineVehicleId(e.target.value)}>
@@ -3678,6 +3715,11 @@ export default function VehiclesPage() {
           </>
         }
       >
+        {fineResponseError && (
+          <div className="mb-4">
+            <StatusNotice type="error" message={fineResponseError} onDismiss={() => setFineResponseError(null)} />
+          </div>
+        )}
         <Field label="Condutor Responsável">
           <Input value={fineDriverInput} onChange={(e) => setFineDriverInput(e.target.value)} />
         </Field>
@@ -3704,6 +3746,11 @@ export default function VehiclesPage() {
           </>
         }
       >
+        {fineDecisionError && (
+          <div className="mb-4">
+            <StatusNotice type="error" message={fineDecisionError} onDismiss={() => setFineDecisionError(null)} />
+          </div>
+        )}
         <Field label="Decisão e Observação da Empresa">
           <Textarea
             rows={3}

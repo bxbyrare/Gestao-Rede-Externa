@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Download, Plus, Trash2, Pencil } from 'lucide-react';
 import { api, ApiError } from '../api/client';
 import type { ConsumableFinanceRecord, TeamFinanceRecord, Technician } from '../api/types';
-import { Button, Card, Field, Input, PageHeader, Select } from '../components/ui';
+import { Button, Card, Field, Input, PageHeader, SegmentedControl, Select, StatusNotice } from '../components/ui';
 import Modal from '../components/Modal';
 import { hasPermission, useAuth } from '../state/AuthContext';
 
@@ -64,9 +64,14 @@ export default function FinancePage() {
   }
   async function submitTeam() {
     setError(null);
+    const amountNum = Number(teamForm.amount);
+    if (!Number.isFinite(amountNum) || amountNum <= 0) {
+      setError('Informe um valor maior que zero.');
+      return;
+    }
     setIsSaving(true);
     try {
-      const payload = { ...teamForm, amount: Number(teamForm.amount) };
+      const payload = { ...teamForm, amount: amountNum };
       if (editingTeam) await api.put(`/api/finance/teams/${editingTeam.id}`, payload);
       else await api.post('/api/finance/teams', payload);
       setTeamModalOpen(false);
@@ -97,9 +102,14 @@ export default function FinancePage() {
   }
   async function submitCons() {
     setError(null);
+    const amountNum = Number(consForm.amount);
+    if (!Number.isFinite(amountNum) || amountNum <= 0) {
+      setError('Informe um valor maior que zero.');
+      return;
+    }
     setIsSaving(true);
     try {
-      const payload = { ...consForm, amount: Number(consForm.amount) };
+      const payload = { ...consForm, amount: amountNum };
       if (editingCons) await api.put(`/api/finance/consumables/${editingCons.id}`, payload);
       else await api.post('/api/finance/consumables', payload);
       setConsModalOpen(false);
@@ -128,39 +138,47 @@ export default function FinancePage() {
         }
       />
 
-      <div className="grid grid-cols-2 gap-4 mb-6 max-w-lg">
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-6">
         <Card className="p-4">
           <div className="text-[11px] uppercase tracking-wider text-[var(--color-text-faint)]">Total Equipes</div>
-          <div className="text-xl font-extrabold mt-1">{formatBRL(totalTeams)}</div>
+          <div className="text-xl font-extrabold mt-1 mono">{formatBRL(totalTeams)}</div>
         </Card>
         <Card className="p-4">
           <div className="text-[11px] uppercase tracking-wider text-[var(--color-text-faint)]">Total Consumíveis</div>
-          <div className="text-xl font-extrabold mt-1">{formatBRL(totalConsumables)}</div>
+          <div className="text-xl font-extrabold mt-1 mono">{formatBRL(totalConsumables)}</div>
         </Card>
       </div>
 
-      <div className="flex gap-2 mb-6">
-        <button onClick={() => setTab('equipes')} className={`h-10 px-5 rounded-full text-sm font-semibold transition-colors ${tab === 'equipes' ? 'bg-[var(--color-primary-dim)] text-[var(--color-primary)] border border-[var(--color-primary)]/30' : 'bg-white/[0.03] border border-white/10 text-[var(--color-text-muted)]'}`}>Equipes Externas</button>
-        <button onClick={() => setTab('consumiveis')} className={`h-10 px-5 rounded-full text-sm font-semibold transition-colors ${tab === 'consumiveis' ? 'bg-[var(--color-primary-dim)] text-[var(--color-primary)] border border-[var(--color-primary)]/30' : 'bg-white/[0.03] border border-white/10 text-[var(--color-text-muted)]'}`}>Consumíveis</button>
+      <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
+        <SegmentedControl
+          value={tab}
+          onChange={setTab}
+          options={[
+            { id: 'equipes', label: 'Equipes Externas', count: teams?.length },
+            { id: 'consumiveis', label: 'Consumíveis', count: consumables?.length },
+          ]}
+        />
+        {canCreate && (
+          tab === 'equipes' ? (
+            <Button onClick={openCreateTeam}><Plus className="w-4 h-4" /> Novo Lançamento</Button>
+          ) : (
+            <Button onClick={openCreateCons}><Plus className="w-4 h-4" /> Novo Custo</Button>
+          )
+        )}
       </div>
 
       {tab === 'equipes' ? (
         <>
-          {canCreate && (
-            <div className="flex justify-end mb-4">
-              <Button onClick={openCreateTeam}><Plus className="w-4 h-4" /> Novo Lançamento</Button>
-            </div>
-          )}
           {teams === null ? (
             <p className="text-sm text-[var(--color-text-muted)]">Carregando...</p>
           ) : teams.length === 0 ? (
             <Card className="p-10 text-center text-sm text-[var(--color-text-muted)]">Nenhum lançamento de equipe.</Card>
           ) : (
-            <Card className="overflow-x-auto">
+            <Card className="!p-0 overflow-x-auto">
               <table className="w-full text-sm">
                 <thead>
                   <tr className="text-left text-[11px] uppercase tracking-wider text-[var(--color-text-faint)] border-b border-white/10">
-                    <th className="px-5 py-3">Mês</th><th className="px-5 py-3">Equipe</th><th className="px-5 py-3">Área</th><th className="px-5 py-3">Valor</th><th className="px-5 py-3"></th>
+                    <th className="px-5 py-3">Mês</th><th className="px-5 py-3">Equipe</th><th className="px-5 py-3">Área</th><th className="px-5 py-3 text-right">Valor</th><th className="px-5 py-3"></th>
                   </tr>
                 </thead>
                 <tbody>
@@ -169,11 +187,11 @@ export default function FinancePage() {
                       <td className="px-5 py-3 mono">{t.reference_month}</td>
                       <td className="px-5 py-3">{t.tech1_name} + {t.tech2_name}</td>
                       <td className="px-5 py-3 text-[var(--color-text-muted)]">{t.area}</td>
-                      <td className="px-5 py-3 font-semibold">{formatBRL(t.amount)}</td>
+                      <td className="px-5 py-3 font-semibold text-right mono">{formatBRL(t.amount)}</td>
                       <td className="px-5 py-3">
                         <div className="flex items-center justify-end gap-1.5">
-                          {canEdit && <button onClick={() => openEditTeam(t)} className="w-9 h-9 rounded-full flex items-center justify-center text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-white/[0.07]"><Pencil className="w-4 h-4" /></button>}
-                          {canDelete && <button onClick={() => deleteTeam(t)} className="w-9 h-9 rounded-full flex items-center justify-center text-[var(--color-text-muted)] hover:text-[var(--color-danger)] hover:bg-[var(--color-danger-dim)]"><Trash2 className="w-4 h-4" /></button>}
+                          {canEdit && <button type="button" onClick={() => openEditTeam(t)} aria-label="Editar lançamento" title="Editar lançamento" className="w-9 h-9 rounded-xl flex items-center justify-center text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-white/[0.07] cursor-pointer"><Pencil className="w-4 h-4" /></button>}
+                          {canDelete && <button type="button" onClick={() => deleteTeam(t)} aria-label="Excluir lançamento" title="Excluir lançamento" className="w-9 h-9 rounded-xl flex items-center justify-center text-[var(--color-text-muted)] hover:text-[var(--color-danger)] hover:bg-[var(--color-danger-dim)] cursor-pointer"><Trash2 className="w-4 h-4" /></button>}
                         </div>
                       </td>
                     </tr>
@@ -185,21 +203,16 @@ export default function FinancePage() {
         </>
       ) : (
         <>
-          {canCreate && (
-            <div className="flex justify-end mb-4">
-              <Button onClick={openCreateCons}><Plus className="w-4 h-4" /> Novo Custo</Button>
-            </div>
-          )}
           {consumables === null ? (
             <p className="text-sm text-[var(--color-text-muted)]">Carregando...</p>
           ) : consumables.length === 0 ? (
             <Card className="p-10 text-center text-sm text-[var(--color-text-muted)]">Nenhum custo de consumível.</Card>
           ) : (
-            <Card className="overflow-x-auto">
+            <Card className="!p-0 overflow-x-auto">
               <table className="w-full text-sm">
                 <thead>
                   <tr className="text-left text-[11px] uppercase tracking-wider text-[var(--color-text-faint)] border-b border-white/10">
-                    <th className="px-5 py-3">Mês</th><th className="px-5 py-3">Descrição</th><th className="px-5 py-3">Área</th><th className="px-5 py-3">Valor</th><th className="px-5 py-3"></th>
+                    <th className="px-5 py-3">Mês</th><th className="px-5 py-3">Descrição</th><th className="px-5 py-3">Área</th><th className="px-5 py-3 text-right">Valor</th><th className="px-5 py-3"></th>
                   </tr>
                 </thead>
                 <tbody>
@@ -208,11 +221,11 @@ export default function FinancePage() {
                       <td className="px-5 py-3 mono">{c.reference_month}</td>
                       <td className="px-5 py-3">{c.description}</td>
                       <td className="px-5 py-3 text-[var(--color-text-muted)]">{c.area}</td>
-                      <td className="px-5 py-3 font-semibold">{formatBRL(c.amount)}</td>
+                      <td className="px-5 py-3 font-semibold text-right mono">{formatBRL(c.amount)}</td>
                       <td className="px-5 py-3">
                         <div className="flex items-center justify-end gap-1.5">
-                          {canEdit && <button onClick={() => openEditCons(c)} className="w-9 h-9 rounded-full flex items-center justify-center text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-white/[0.07]"><Pencil className="w-4 h-4" /></button>}
-                          {canDelete && <button onClick={() => deleteCons(c)} className="w-9 h-9 rounded-full flex items-center justify-center text-[var(--color-text-muted)] hover:text-[var(--color-danger)] hover:bg-[var(--color-danger-dim)]"><Trash2 className="w-4 h-4" /></button>}
+                          {canEdit && <button type="button" onClick={() => openEditCons(c)} aria-label="Editar custo" title="Editar custo" className="w-9 h-9 rounded-xl flex items-center justify-center text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-white/[0.07] cursor-pointer"><Pencil className="w-4 h-4" /></button>}
+                          {canDelete && <button type="button" onClick={() => deleteCons(c)} aria-label="Excluir custo" title="Excluir custo" className="w-9 h-9 rounded-xl flex items-center justify-center text-[var(--color-text-muted)] hover:text-[var(--color-danger)] hover:bg-[var(--color-danger-dim)] cursor-pointer"><Trash2 className="w-4 h-4" /></button>}
                         </div>
                       </td>
                     </tr>
@@ -230,8 +243,8 @@ export default function FinancePage() {
         title={editingTeam ? 'Editar Lançamento de Equipe' : 'Novo Lançamento de Equipe'}
         footer={<><Button variant="ghost" onClick={() => setTeamModalOpen(false)}>Cancelar</Button><Button onClick={submitTeam} disabled={isSaving}>{isSaving ? 'Salvando...' : 'Salvar'}</Button></>}
       >
-        {error && <div className="mb-4 rounded-xl border border-[var(--color-danger)]/30 bg-[var(--color-danger-dim)] px-4 py-3 text-sm text-[var(--color-danger)]">{error}</div>}
-        <div className="grid grid-cols-2 gap-x-4">
+        {error && <div className="mb-4"><StatusNotice type="error" message={error} onDismiss={() => setError(null)} /></div>}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4">
           <Field label="Pessoa 1">
             <Select value={teamForm.tech1_id} onChange={(e) => setTeamForm((f) => ({ ...f, tech1_id: e.target.value }))}>
               <option value="">Selecione...</option>
@@ -248,9 +261,9 @@ export default function FinancePage() {
         <Field label="Área">
           <Input value={teamForm.area} onChange={(e) => setTeamForm((f) => ({ ...f, area: e.target.value }))} />
         </Field>
-        <div className="grid grid-cols-2 gap-x-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4">
           <Field label="Valor (R$)">
-            <Input type="number" step="0.01" value={teamForm.amount} onChange={(e) => setTeamForm((f) => ({ ...f, amount: e.target.value }))} />
+            <Input type="number" step="0.01" min="0.01" value={teamForm.amount} onChange={(e) => setTeamForm((f) => ({ ...f, amount: e.target.value }))} />
           </Field>
           <Field label="Mês de Referência">
             <Input value={teamForm.reference_month} onChange={(e) => setTeamForm((f) => ({ ...f, reference_month: e.target.value }))} placeholder="ex: julho-26" />
@@ -264,16 +277,16 @@ export default function FinancePage() {
         title={editingCons ? 'Editar Custo' : 'Novo Custo de Consumível'}
         footer={<><Button variant="ghost" onClick={() => setConsModalOpen(false)}>Cancelar</Button><Button onClick={submitCons} disabled={isSaving}>{isSaving ? 'Salvando...' : 'Salvar'}</Button></>}
       >
-        {error && <div className="mb-4 rounded-xl border border-[var(--color-danger)]/30 bg-[var(--color-danger-dim)] px-4 py-3 text-sm text-[var(--color-danger)]">{error}</div>}
+        {error && <div className="mb-4"><StatusNotice type="error" message={error} onDismiss={() => setError(null)} /></div>}
         <Field label="Descrição">
           <Input value={consForm.description} onChange={(e) => setConsForm((f) => ({ ...f, description: e.target.value }))} />
         </Field>
         <Field label="Área">
           <Input value={consForm.area} onChange={(e) => setConsForm((f) => ({ ...f, area: e.target.value }))} />
         </Field>
-        <div className="grid grid-cols-2 gap-x-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4">
           <Field label="Valor (R$)">
-            <Input type="number" step="0.01" value={consForm.amount} onChange={(e) => setConsForm((f) => ({ ...f, amount: e.target.value }))} />
+            <Input type="number" step="0.01" min="0.01" value={consForm.amount} onChange={(e) => setConsForm((f) => ({ ...f, amount: e.target.value }))} />
           </Field>
           <Field label="Mês de Referência">
             <Input value={consForm.reference_month} onChange={(e) => setConsForm((f) => ({ ...f, reference_month: e.target.value }))} placeholder="ex: julho-26" />

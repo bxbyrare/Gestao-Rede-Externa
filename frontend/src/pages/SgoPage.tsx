@@ -19,7 +19,6 @@ import {
   Plus,
   Search,
   SlidersHorizontal,
-  Sparkles,
   Ticket,
   Upload,
   UserCheck,
@@ -258,11 +257,11 @@ const ALL_STATUSES = [
 const SGO_QUEUES: SgoQueueType[] = ['FO', 'MDU', 'GPON', 'HFC', 'HFC_MDU'];
 
 const QUEUE_BADGE_CLS: Record<SgoQueueType, string> = {
-  FO: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/35',
-  MDU: 'bg-sky-500/20 text-sky-300 border-sky-500/35',
-  GPON: 'bg-violet-500/20 text-violet-300 border-violet-500/35',
-  HFC: 'bg-amber-500/20 text-amber-300 border-amber-500/35',
-  HFC_MDU: 'bg-orange-500/20 text-orange-300 border-orange-500/35',
+  FO: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
+  MDU: 'bg-sky-500/15 text-sky-300 border-sky-500/30',
+  GPON: 'bg-teal-500/15 text-teal-300 border-teal-500/30',
+  HFC: 'bg-amber-500/15 text-amber-300 border-amber-500/30',
+  HFC_MDU: 'bg-orange-500/15 text-orange-300 border-orange-500/30',
 };
 
 function getStatusBadgeInlineStyle(st: StatusStyleConfig): CSSProperties {
@@ -290,8 +289,8 @@ function getQueueBoxTone(count: number, queue: SgoQueueType): string {
   }
   if (queue === 'GPON') {
     return count >= 5
-      ? 'bg-violet-500/22 border-violet-400/45 text-violet-200'
-      : 'bg-violet-500/12 border-violet-500/30 text-violet-300';
+      ? 'bg-teal-500/20 border-teal-400/45 text-teal-200'
+      : 'bg-teal-500/12 border-teal-500/30 text-teal-300';
   }
   // HFC
   if (count >= 10) return 'bg-[#e20613]/20 border-[#e20613]/45 text-red-200';
@@ -1471,38 +1470,36 @@ export default function SgoPage() {
         </div>
       )}
 
-      {/* Header Bar com "Atualizado em 00:00" na parte superior */}
-      <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 bg-[#090C13]/90 border border-white/10 rounded-2xl p-5 backdrop-blur-xl">
+      {/* Header Bar */}
+      <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 bg-[#090C13] border border-white/10 rounded-xl p-4 sm:p-5">
         <div>
           <div className="flex flex-wrap items-center gap-2.5">
-            <span className="inline-flex h-2.5 w-2.5 rounded-full bg-emerald-400 animate-pulse" />
-            <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-white">
+            <span className="inline-flex h-2 w-2 rounded-full bg-emerald-400" />
+            <h1 className="text-lg sm:text-xl font-bold tracking-tight text-white">
               SGO · COP REDE
             </h1>
-            <span className="text-[11px] font-semibold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-white/5 border border-white/10 text-slate-300">
+            <span className="text-[11px] font-mono font-semibold uppercase tracking-wider px-2 py-0.5 rounded-md bg-white/[0.05] border border-white/10 text-slate-300">
               FO · MDU · GPON · HFC · SLA 6h
             </span>
             <span
-              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 text-xs font-extrabold font-mono shadow-sm"
+              className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-emerald-500/12 border border-emerald-500/25 text-emerald-300 text-xs font-mono font-semibold"
               title={
                 syncMeta.last_sync_at
                   ? `Última carga: ${syncMeta.last_sync_at} por ${syncMeta.updated_by || 'Operador'}`
                   : 'Aguardando primeira carga manual da planilha SGO'
               }
             >
-              <Clock className="w-3.5 h-3.5 text-emerald-400" />
-              Atualizado em {syncMeta.updated_hm || '00:00'}
+              <Clock className="w-3 h-3 text-emerald-400" />
+              Atualizado {syncMeta.updated_hm || '--:--'}
             </span>
           </div>
-          <p className="text-xs text-slate-400 mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1">
-            <span>
-              Monitoramento de Outages SGO por Cidade/CF · Cálculo automático de SLA de 6 horas
-            </span>
+          <p className="text-xs text-slate-400 mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1">
+            <span>Monitoramento de Outages SGO · SLA 6h</span>
             {syncMeta.last_sync_at && (
               <>
-                <span className="text-slate-500">•</span>
+                <span className="text-slate-600">•</span>
                 <span>
-                  Base enviada em <strong className="text-slate-200">{syncMeta.last_sync_at}</strong>
+                  Base enviada em <strong className="text-slate-200 font-mono">{syncMeta.last_sync_at}</strong>
                   {syncMeta.updated_by ? ` (${syncMeta.updated_by})` : ''}
                 </span>
               </>
@@ -1510,24 +1507,20 @@ export default function SgoPage() {
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             onClick={openMyAreasSelector}
-            className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold border transition cursor-pointer ${
+            className={`inline-flex items-center gap-1.5 h-9 px-3 rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
               isMyAreasFiltered
-                ? 'bg-[#3b82f6]/15 border-[#3b82f6]/60 text-blue-200 hover:bg-[#3b82f6]/25 shadow-lg shadow-blue-500/10'
-                : 'bg-white/5 hover:bg-white/10 border-white/10 text-slate-200'
+                ? 'bg-sky-500/15 border-sky-400/50 text-sky-200 hover:bg-sky-500/20'
+                : 'bg-white/[0.04] hover:bg-white/[0.08] border-white/10 text-slate-200'
             }`}
             title="Selecionar suas áreas (CFs) personalizadas"
           >
-            <Layers className={`w-3.5 h-3.5 ${isMyAreasFiltered ? 'text-blue-300' : 'text-slate-300'}`} />
-            MINHAS ÁREAS
+            <Layers className={`w-3.5 h-3.5 ${isMyAreasFiltered ? 'text-sky-300' : 'text-slate-300'}`} />
+            Minhas Áreas
             {myAreas.length > 0 && (
-              <span
-                className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold ${
-                  isMyAreasFiltered ? 'bg-blue-500/30 text-blue-100' : 'bg-white/10 text-slate-300'
-                }`}
-              >
+              <span className="px-1.5 py-0.5 rounded bg-white/10 text-[10px] font-mono font-bold text-white">
                 {myAreas.length}
               </span>
             )}
@@ -1535,7 +1528,7 @@ export default function SgoPage() {
 
           <button
             onClick={openManualUploadModal}
-            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold bg-[#e20613] hover:bg-[#c80510] text-white transition shadow-lg shadow-[#e20613]/25 cursor-pointer"
+            className="inline-flex items-center gap-1.5 h-9 px-3 rounded-xl text-xs font-semibold bg-[#e20613] hover:bg-[#c80510] text-white transition-colors cursor-pointer"
             title="Carregar planilha manual da base SGO (.xlsx, .xlsm, .xls, .csv, .html)"
           >
             <Upload className="w-3.5 h-3.5" />
@@ -1549,10 +1542,10 @@ export default function SgoPage() {
               setAutSuccess(null);
               setShowAutModal(true);
             }}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-extrabold bg-emerald-600 hover:bg-emerald-500 text-white shadow-sm transition cursor-pointer"
+            className="inline-flex items-center gap-1.5 h-9 px-3 rounded-xl text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white transition-colors cursor-pointer"
             title="Carga automática (AUT) a partir de outage.claro.com.br/inc/list (Aberto até Segurança Pública)"
           >
-            <Sparkles className="w-3.5 h-3.5" />
+            <Network className="w-3.5 h-3.5" />
             AUT
           </button>
 
@@ -1567,7 +1560,7 @@ export default function SgoPage() {
             type="button"
             disabled={uploadingEnderecos}
             onClick={() => enderecosInputRef.current?.click()}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/35 text-sky-300 transition cursor-pointer disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 h-9 px-3 rounded-xl text-xs font-semibold bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-slate-200 transition-colors cursor-pointer disabled:opacity-50"
             title="Subir nova planilha de endereços e referências para todas as caixas (FO, MDU, GPON, HFC)"
           >
             <Upload className="w-3.5 h-3.5" />
@@ -1581,19 +1574,19 @@ export default function SgoPage() {
                   setShowCleared(true);
                   fetchCleared();
                 }}
-                className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/30 text-amber-300 transition cursor-pointer"
+                className="inline-flex items-center gap-1.5 h-9 px-3 rounded-xl text-xs font-semibold bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-slate-200 transition-colors cursor-pointer"
               >
-                <Archive className="w-3.5 h-3.5" />
+                <Archive className="w-3.5 h-3.5 text-amber-400" />
                 Sanadas ({clearedTotal})
               </button>
 
               <div className="relative" ref={exportMenuRef}>
                 <button
                   onClick={() => setShowExportMenu((v) => !v)}
-                  className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold bg-white/5 hover:bg-white/10 border border-white/10 text-slate-200 transition cursor-pointer"
+                  className="inline-flex items-center gap-1.5 h-9 px-3 rounded-xl text-xs font-semibold bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-slate-200 transition-colors cursor-pointer"
                 >
                   <Download className="w-3.5 h-3.5" />
-                  Exportar CSV
+                  CSV
                   <ChevronDown className="w-3.5 h-3.5" />
                 </button>
 
@@ -1642,7 +1635,7 @@ export default function SgoPage() {
             value={globalQuery}
             onChange={(e) => setGlobalQuery(e.target.value)}
             placeholder="Pesquisar Node, incidente, cidade ou endereço (Abertas, Sanadas e Endereços)..."
-            className="w-full h-11 pl-11 pr-10 rounded-full bg-[#090C13]/95 border border-white/15 focus:border-sky-500/60 focus:outline-none text-sm text-white placeholder:text-slate-400 shadow-lg transition"
+            className="w-full h-11 pl-11 pr-10 rounded-xl bg-[#090C13] border border-white/15 focus:border-white/35 focus:outline-none text-sm text-white placeholder:text-slate-400 transition-colors"
           />
           {globalQuery && (
             <button
@@ -1695,7 +1688,7 @@ export default function SgoPage() {
                               <span className="text-xs font-mono font-extrabold text-white">
                                 {item.incident_number}
                               </span>
-                              <span className="px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-300 text-[10px] font-bold">
+                              <span className="px-2 py-0.5 rounded bg-white/[0.08] text-slate-200 text-[10px] font-mono font-bold">
                                 {item.cf} · {item.queue_type}
                               </span>
                               <span className="text-[11px] text-slate-300 font-semibold">
@@ -1785,7 +1778,7 @@ export default function SgoPage() {
                             <span className="text-xs font-mono font-extrabold text-white">
                               {item.incident_number}
                             </span>
-                            <span className="px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-300 text-[10px] font-bold">
+                            <span className="px-2 py-0.5 rounded bg-white/[0.08] text-slate-200 text-[10px] font-mono font-bold">
                               {item.cf}
                             </span>
                             <span className="px-2 py-0.5 rounded bg-white/10 text-slate-200 text-[10px] font-bold">
@@ -1910,10 +1903,10 @@ export default function SgoPage() {
                   type="button"
                   onClick={() => handleSelectQueue(scopeKey, 'GPON')}
                   title={`Ver incidentes FO GPON (${card.title})`}
-                  className="text-left bg-violet-500/10 hover:bg-violet-500/20 border border-violet-500/25 hover:border-violet-400/45 rounded-xl px-2 py-2 transition cursor-pointer"
+                  className="text-left bg-teal-500/10 hover:bg-teal-500/20 border border-teal-500/25 hover:border-teal-400/45 rounded-xl px-2 py-2 transition cursor-pointer"
                 >
-                  <div className="text-[10px] font-bold text-violet-300 truncate">FO GPON</div>
-                  <div className="text-xl font-extrabold text-violet-200 tabular-nums">{t.gpon}</div>
+                  <div className="text-[10px] font-bold text-teal-300 truncate">FO GPON</div>
+                  <div className="text-xl font-extrabold text-teal-200 tabular-nums">{t.gpon}</div>
                 </button>
 
                 <button
@@ -1992,7 +1985,7 @@ export default function SgoPage() {
                               <div className="text-xs font-bold text-white leading-tight flex items-center gap-1.5">
                                 <span>{cfItem.cf}</span>
                                 {hasNew && (
-                                  <span className="px-1.5 py-0.2 rounded-full bg-[#e20613] text-white text-[9px] font-bold uppercase animate-pulse">
+                                  <span className="px-1.5 py-0.5 rounded bg-[#e20613]/15 border border-[#e20613]/35 text-red-300 text-[9px] font-bold uppercase">
                                     Novo
                                   </span>
                                 )}
@@ -2061,10 +2054,10 @@ export default function SgoPage() {
         </div>
 
         {/* Right Panel: Novas Falhas SGO */}
-        <div className="xl:col-span-3 bg-[#090C13]/95 border border-white/10 rounded-2xl overflow-hidden">
+        <div className="xl:col-span-3 bg-[#090C13] border border-white/10 rounded-xl overflow-hidden">
           <div className="px-4 py-3 border-b border-white/10 flex items-center justify-between">
             <span className="text-xs font-bold uppercase tracking-wider text-white flex items-center gap-1.5">
-              <Sparkles className="w-3.5 h-3.5 text-[#e20613]" />
+              <Network className="w-3.5 h-3.5 text-[#e20613]" />
               Novos Incidentes SGO
             </span>
             <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-white/10 text-slate-200">
@@ -2128,7 +2121,7 @@ export default function SgoPage() {
                                 <Copy className="w-3 h-3 text-slate-400 shrink-0" />
                               )}
                             </button>
-                            <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-300 shrink-0">
+                            <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-white/[0.08] text-slate-200 shrink-0">
                               {item.cf}
                             </span>
                           </div>
@@ -2196,7 +2189,7 @@ export default function SgoPage() {
                       setAssociarQuery('');
                     }}
                     disabled={filteredTickets.length === 0}
-                    className="h-9 px-3.5 rounded-xl bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/30 text-indigo-300 text-xs font-bold inline-flex items-center gap-1.5 transition disabled:opacity-40 cursor-pointer"
+                    className="h-9 px-3.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/15 text-slate-200 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors disabled:opacity-40 cursor-pointer"
                   >
                     <UserPlus className="w-3.5 h-3.5" />
                     <span>
@@ -2227,7 +2220,7 @@ export default function SgoPage() {
                         value={associarQuery}
                         onChange={(e) => setAssociarQuery(e.target.value)}
                         placeholder="Buscar técnico / responsável..."
-                        className="w-full px-2.5 py-1.5 rounded-xl bg-[#090C13] border border-white/15 text-xs text-white focus:outline-none focus:border-indigo-400"
+                        className="w-full px-2.5 py-1.5 rounded-xl bg-[#090C13] border border-white/15 text-xs text-white focus:outline-none focus:border-white/40"
                       />
                       <div className="max-h-44 overflow-y-auto divide-y divide-white/5 rounded-xl border border-white/10">
                         <button
@@ -2348,7 +2341,7 @@ export default function SgoPage() {
                   onClick={() => setCompactGrid((v) => !v)}
                   className={`w-10 h-10 rounded-xl border flex items-center justify-center transition cursor-pointer shrink-0 ${
                     compactGrid
-                      ? 'bg-indigo-500/15 border-indigo-500/40 text-indigo-300'
+                      ? 'bg-sky-500/15 border-sky-500/40 text-sky-300'
                       : 'bg-white/[0.04] hover:bg-white/[0.1] border-white/15 text-slate-300'
                   }`}
                   title="Alternar disposição dos cards"
@@ -2456,7 +2449,7 @@ export default function SgoPage() {
                         }
                         className={`group rounded-2xl p-4 bg-[#0d111a] border transition-all flex flex-col justify-between gap-3 cursor-pointer ${
                           isSelected
-                            ? 'border-indigo-500 ring-1 ring-indigo-500/40'
+                            ? 'border-sky-400 ring-1 ring-sky-400/35'
                             : 'border-white/15 hover:border-white/30 shadow-sm'
                         }`}
                       >
@@ -2472,15 +2465,15 @@ export default function SgoPage() {
                                 }}
                                 className={`w-5 h-5 rounded-full border-2 flex items-center justify-center shrink-0 transition cursor-pointer ${
                                   isSelected
-                                    ? 'bg-indigo-500 border-indigo-500 text-white'
-                                    : 'border-slate-400/50 bg-white/[0.04] hover:border-indigo-400'
+                                    ? 'bg-sky-500 border-sky-500 text-white'
+                                    : 'border-slate-400/50 bg-white/[0.04] hover:border-sky-400'
                                 }`}
                                 title="Selecionar incidente para associação"
                               >
                                 {isSelected && <Check className="w-3 h-3" />}
                               </button>
 
-                              <span className="px-2 py-0.5 rounded-md text-[10px] font-extrabold uppercase bg-indigo-500/15 text-indigo-300 border border-indigo-500/25 shrink-0">
+                              <span className="px-2 py-0.5 rounded-md text-[10px] font-mono font-bold uppercase bg-white/[0.08] text-slate-200 border border-white/15 shrink-0">
                                 {t.cf}
                               </span>
 
@@ -2917,7 +2910,7 @@ export default function SgoPage() {
                   <button
                     type="button"
                     onClick={() => setVisibleLimit(filteredTickets.length)}
-                    className="px-4 py-2 rounded-xl bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/30 text-xs font-bold text-indigo-300 transition cursor-pointer"
+                    className="px-4 py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/15 text-xs font-bold text-white transition-colors cursor-pointer"
                   >
                     Mostrar todos ({filteredTickets.length})
                   </button>
@@ -2960,7 +2953,7 @@ export default function SgoPage() {
               {/* Header */}
               <div className="px-6 py-4 border-b border-white/10 flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-2.5 min-w-0">
-                  <span className="px-2.5 py-1 rounded-lg text-xs font-extrabold uppercase bg-indigo-500/20 text-indigo-300 border border-indigo-500/30">
+                  <span className="px-2.5 py-1 rounded-lg text-xs font-mono font-bold uppercase bg-white/[0.08] text-slate-200 border border-white/15">
                     {detailTicket.cf}
                   </span>
                   <span
@@ -3516,7 +3509,7 @@ export default function SgoPage() {
                     : chartMode === 'MDU'
                     ? 'bg-sky-400'
                     : chartMode === 'GPON'
-                    ? 'bg-violet-400'
+                    ? 'bg-teal-400'
                     : 'bg-amber-400'
                 }`}
               />
@@ -3546,7 +3539,7 @@ export default function SgoPage() {
                   {
                     id: 'GPON' as SgoQueueType,
                     label: 'GPON',
-                    activeCls: 'bg-violet-500/20 text-violet-300 border border-violet-500/40',
+                    activeCls: 'bg-teal-500/20 text-teal-300 border border-teal-500/40',
                   },
                   {
                     id: 'HFC' as SgoQueueType,
@@ -3601,12 +3594,12 @@ export default function SgoPage() {
               const isSelected = selectedCf === bar.cf && selectedQueue === chartMode;
               const barStyle =
                 chartMode === 'FO'
-                  ? 'from-emerald-500/30 via-emerald-500/75 to-emerald-400 border-t border-emerald-300/70'
+                  ? 'bg-emerald-500/80 border-t border-emerald-300/70'
                   : chartMode === 'MDU'
-                  ? 'from-sky-500/30 via-sky-500/75 to-sky-400 border-t border-sky-300/70'
+                  ? 'bg-sky-500/80 border-t border-sky-300/70'
                   : chartMode === 'GPON'
-                  ? 'from-violet-500/30 via-violet-500/75 to-violet-400 border-t border-violet-300/70'
-                  : 'from-amber-500/30 via-amber-500/75 to-amber-400 border-t border-amber-200/70';
+                  ? 'bg-teal-500/80 border-t border-teal-300/70'
+                  : 'bg-amber-500/80 border-t border-amber-200/70';
               return (
                 <button
                   key={bar.cf}
@@ -3621,7 +3614,7 @@ export default function SgoPage() {
                     {bar.count > 0 ? (
                       <div
                         style={{ height: `${pct}%` }}
-                        className={`w-full rounded-t-md bg-gradient-to-t ${barStyle} transition-all duration-500 group-hover:brightness-115 ${
+                        className={`w-full rounded-t-md ${barStyle} transition-all duration-300 group-hover:brightness-110 ${
                           isSelected ? 'ring-1 ring-white/80' : ''
                         }`}
                       />
@@ -3769,10 +3762,10 @@ export default function SgoPage() {
                       {count > 0 ? (
                         <div
                           style={{ height: `${pct}%` }}
-                          className={`w-full rounded-t-md bg-gradient-to-t transition-all duration-500 group-hover:brightness-115 ${
+                          className={`w-full rounded-t-md transition-all duration-300 group-hover:brightness-110 ${
                             isOver
-                              ? 'from-[#e20613]/30 via-[#e20613]/75 to-red-400 border-t border-red-300/70'
-                              : 'from-sky-500/30 via-sky-500/75 to-sky-400 border-t border-sky-300/70'
+                              ? 'bg-[#e20613]/80 border-t border-red-300/70'
+                              : 'bg-sky-500/80 border-t border-sky-300/70'
                           } ${isSelected ? 'ring-1 ring-white/80' : ''}`}
                         />
                       ) : (
@@ -3822,7 +3815,7 @@ export default function SgoPage() {
                           <span className="text-xs font-mono font-bold text-white">
                             {item.incident_number}
                           </span>
-                          <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-300">
+                          <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-white/[0.08] text-slate-200">
                             {item.cf}
                           </span>
                         </div>
@@ -3853,7 +3846,7 @@ export default function SgoPage() {
           >
             <div className="px-5 py-4 border-b border-white/10 flex items-center justify-between">
               <div className="flex items-center gap-2.5">
-                <Sparkles className="w-5 h-5 text-emerald-400" />
+                <Network className="w-5 h-5 text-emerald-400" />
                 <div>
                   <h3 className="text-base font-bold text-white">Carga Automática SGO (AUT)</h3>
                   <p className="text-[11px] text-slate-400">
@@ -4045,7 +4038,7 @@ export default function SgoPage() {
                   </li>
                   <li>
                     <strong className="text-slate-200">Coluna L = Rede Óptica</strong> → se Coluna N for{' '}
-                    <strong className="text-violet-300">GPON</strong> vai para GPON; se Coluna N for{' '}
+                    <strong className="text-teal-300">GPON</strong> vai para GPON; se Coluna N for{' '}
                     <strong className="text-emerald-300">HFC</strong> vai para FO.
                   </li>
                   <li>
@@ -4259,7 +4252,7 @@ export default function SgoPage() {
                             >
                               {item.queue_type}
                             </span>
-                            <span className="px-2 py-0.5 rounded bg-indigo-500/20 text-[10px] font-bold text-indigo-300">
+                            <span className="px-2 py-0.5 rounded bg-white/[0.08] text-[10px] font-mono font-bold text-slate-200">
                               {item.cf}
                             </span>
                             <button

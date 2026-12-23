@@ -7,7 +7,7 @@ import {
 import { api, assetUrl } from '../api/client';
 import type { Auditoria, Technician } from '../api/types';
 import { hasPermission, useAuth } from '../state/AuthContext';
-import { Button, Card, Field, Input, PageHeader, Select, Textarea } from '../components/ui';
+import { Button, Card, Field, Input, PageHeader, Select, StatusNotice, Textarea } from '../components/ui';
 import Modal from '../components/Modal';
 import AccordionGallery from '../components/AccordionGallery';
 import { formatPersonName } from '../utils/formatName';
@@ -68,6 +68,7 @@ export default function AuditoriaPage() {
 
   // Delete modal/action
   const [deletingId, setDeletingId] = useState<number | null>(null);
+  const [pageError, setPageError] = useState<string | null>(null);
 
   useEffect(() => {
     loadData();
@@ -243,11 +244,12 @@ export default function AuditoriaPage() {
   async function handleDelete(id: number) {
     if (!window.confirm('Tem certeza que deseja remover este registro de auditoria?')) return;
     setDeletingId(id);
+    setPageError(null);
     try {
       await api.delete(`/api/auditorias/${id}`);
       await loadData();
     } catch (err: any) {
-      alert(err.message || 'Erro ao excluir');
+      setPageError(err?.message || 'Erro ao excluir auditoria.');
     } finally {
       setDeletingId(null);
     }
@@ -293,7 +295,7 @@ export default function AuditoriaPage() {
         );
       case 'Reclassificado':
         return (
-          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40 shadow-[0_0_12px_rgba(245,158,11,0.2)]">
+          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-amber-500/15 text-amber-300 border border-amber-500/30">
             <AlertTriangle className="w-3.5 h-3.5" /> Reclassificado
           </span>
         );
@@ -336,7 +338,7 @@ export default function AuditoriaPage() {
               <Button
                 variant="primary"
                 onClick={handleOpenCreate}
-                className="gap-2 text-xs shadow-[0_0_20px_rgba(238,44,36,0.3)]"
+                className="gap-2 text-xs"
               >
                 <Plus className="w-4 h-4" />
                 Nova Auditoria
@@ -346,91 +348,93 @@ export default function AuditoriaPage() {
         }
       />
 
+      {pageError && (
+        <StatusNotice type="error" message={pageError} onDismiss={() => setPageError(null)} />
+      )}
+
       {/* Cards de Métricas */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 sm:gap-4">
-        <Card className="p-4 flex items-center gap-3 border border-white/5 bg-white/[0.02]">
-          <div className="w-10 h-10 rounded-xl bg-white/5 flex items-center justify-center text-white shrink-0">
+        <Card className="p-4 flex items-center gap-3">
+          <div className="w-10 h-10 rounded-xl bg-white/[0.04] border border-white/[0.08] flex items-center justify-center text-white shrink-0">
             <FileText className="w-5 h-5" />
           </div>
           <div>
-            <div className="text-xs text-[var(--color-text-faint)] font-medium">Total OS</div>
-            <div className="text-xl font-black text-white">{stats.total}</div>
+            <div className="text-xs text-[var(--color-text-muted)] font-medium">Total OS</div>
+            <div className="text-xl font-bold text-white tabular-nums">{stats.total}</div>
           </div>
         </Card>
 
-        <Card className="p-4 flex items-center gap-3 border border-sky-500/20 bg-sky-500/5">
-          <div className="w-10 h-10 rounded-xl bg-sky-500/10 flex items-center justify-center text-sky-400 shrink-0">
+        <Card className="p-4 flex items-center gap-3">
+          <div className="w-10 h-10 rounded-xl bg-white/[0.04] border border-white/[0.08] flex items-center justify-center text-sky-400 shrink-0">
             <Clock className="w-5 h-5" />
           </div>
           <div>
-            <div className="text-xs text-sky-300 font-medium">Acionadas</div>
-            <div className="text-xl font-black text-sky-400">{stats.acionadas}</div>
+            <div className="text-xs text-[var(--color-text-muted)] font-medium">Acionadas</div>
+            <div className="text-xl font-bold text-white tabular-nums">{stats.acionadas}</div>
           </div>
         </Card>
 
-        <Card className="p-4 flex items-center gap-3 border border-emerald-500/20 bg-emerald-500/5">
-          <div className="w-10 h-10 rounded-xl bg-emerald-500/10 flex items-center justify-center text-emerald-400 shrink-0">
+        <Card className="p-4 flex items-center gap-3">
+          <div className="w-10 h-10 rounded-xl bg-white/[0.04] border border-white/[0.08] flex items-center justify-center text-emerald-400 shrink-0">
             <CheckCircle2 className="w-5 h-5" />
           </div>
           <div>
-            <div className="text-xs text-emerald-300 font-medium">Aprovadas</div>
-            <div className="text-xl font-black text-emerald-400">{stats.aprovadas}</div>
+            <div className="text-xs text-[var(--color-text-muted)] font-medium">Aprovadas</div>
+            <div className="text-xl font-bold text-white tabular-nums">{stats.aprovadas}</div>
           </div>
         </Card>
 
-        <Card className="p-4 flex items-center gap-3 border border-red-500/20 bg-red-500/5">
-          <div className="w-10 h-10 rounded-xl bg-red-500/10 flex items-center justify-center text-red-400 shrink-0">
+        <Card className="p-4 flex items-center gap-3">
+          <div className="w-10 h-10 rounded-xl bg-white/[0.04] border border-white/[0.08] flex items-center justify-center text-red-400 shrink-0">
             <XCircle className="w-5 h-5" />
           </div>
           <div>
-            <div className="text-xs text-red-300 font-medium">Reprovadas</div>
-            <div className="text-xl font-black text-red-400">{stats.reprovadas}</div>
+            <div className="text-xs text-[var(--color-text-muted)] font-medium">Reprovadas</div>
+            <div className="text-xl font-bold text-white tabular-nums">{stats.reprovadas}</div>
           </div>
         </Card>
 
-        <Card className="p-4 flex items-center gap-3 border border-amber-500/20 bg-amber-500/5 col-span-2 sm:col-span-1">
-          <div className="w-10 h-10 rounded-xl bg-amber-500/10 flex items-center justify-center text-amber-300 shrink-0">
+        <Card className="p-4 flex items-center gap-3 col-span-2 sm:col-span-1">
+          <div className="w-10 h-10 rounded-xl bg-white/[0.04] border border-white/[0.08] flex items-center justify-center text-amber-400 shrink-0">
             <AlertTriangle className="w-5 h-5" />
           </div>
           <div>
-            <div className="text-xs text-amber-200 font-medium">Reclassificadas</div>
-            <div className="text-xl font-black text-amber-300">{stats.reclassificadas}</div>
+            <div className="text-xs text-[var(--color-text-muted)] font-medium">Reclassificadas</div>
+            <div className="text-xl font-bold text-white tabular-nums">{stats.reclassificadas}</div>
           </div>
         </Card>
       </div>
 
       {/* Barra de Filtros e Busca */}
-      <Card className="p-4 border border-white/5">
-        <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
-          <div className="relative flex-1">
-            <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-[var(--color-text-faint)]" />
-            <Input
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Buscar por OS, responsável, criador ou observação..."
-              className="pl-10 text-xs sm:text-sm"
-            />
-          </div>
-
-          <div className="flex items-center gap-2">
-            <Filter className="w-4 h-4 text-[var(--color-text-faint)] shrink-0" />
-            <Select
-              value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value)}
-              className="w-44 text-xs font-semibold"
-            >
-              <option value="ALL">Todos os Status</option>
-              <option value="Acionado">Acionado</option>
-              <option value="Aprovado">Aprovado</option>
-              <option value="Reprovado">Reprovado</option>
-              <option value="Reclassificado">Reclassificado</option>
-            </Select>
-          </div>
+      <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
+        <div className="relative flex-1">
+          <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-[var(--color-text-faint)]" />
+          <Input
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Buscar por OS, responsável, criador ou observação..."
+            className="pl-10 text-xs sm:text-sm"
+          />
         </div>
-      </Card>
+
+        <div className="flex items-center gap-2">
+          <Filter className="w-4 h-4 text-[var(--color-text-faint)] shrink-0" />
+          <Select
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value)}
+            className="w-44 text-xs font-semibold"
+          >
+            <option value="ALL">Todos os Status</option>
+            <option value="Acionado">Acionado</option>
+            <option value="Aprovado">Aprovado</option>
+            <option value="Reprovado">Reprovado</option>
+            <option value="Reclassificado">Reclassificado</option>
+          </Select>
+        </div>
+      </div>
 
       {/* Tabela de Auditorias */}
-      <Card className="overflow-hidden border border-white/5">
+      <Card className="p-0 overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse text-xs sm:text-sm">
             <thead>
@@ -519,10 +523,10 @@ export default function AuditoriaPage() {
                         <Button
                           variant="outline"
                           onClick={() => handleOpenReport(item)}
-                          className="h-8 px-3 rounded-xl text-xs gap-1.5 bg-white/[0.04] hover:bg-[var(--color-primary)]/20 hover:border-[var(--color-primary)]/40 hover:text-white border-white/10"
+                          className="h-8 px-3 rounded-xl text-xs gap-1.5 bg-white/[0.04] hover:bg-[var(--color-primary)]/15 hover:border-[var(--color-primary)]/40 hover:text-white border-white/10"
                         >
-                          <Plus className="w-3.5 h-3.5 text-[var(--color-primary)]" />
-                          <span>Incluir / Ver</span>
+                          <FileText className="w-3.5 h-3.5 text-[var(--color-primary)]" />
+                          <span>Abrir Relatório</span>
                         </Button>
                       </td>
                       <td className="py-3.5 px-4 text-right">
@@ -781,8 +785,9 @@ export default function AuditoriaPage() {
                     <button
                       type="button"
                       onClick={() => handleRemovePhoto(0)}
-                      className="p-2 rounded-xl bg-red-600/80 hover:bg-red-600 text-white backdrop-blur-md transition-colors"
+                      className="p-2 rounded-xl bg-red-600/85 hover:bg-red-600 text-white transition-colors cursor-pointer"
                       title="Remover foto"
+                      aria-label="Remover foto"
                     >
                       <Trash2 className="w-4 h-4" />
                     </button>

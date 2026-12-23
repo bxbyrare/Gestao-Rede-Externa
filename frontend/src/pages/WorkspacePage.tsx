@@ -12,7 +12,7 @@ import {
 } from 'lucide-react';
 import { api, ApiError } from '../api/client';
 import type { Technician, UserTask } from '../api/types';
-import { Button, Card, Field, Input, PageHeader, Select, Textarea } from '../components/ui';
+import { Button, Card, Field, Input, PageHeader, Select, StatusNotice, Textarea } from '../components/ui';
 import Modal from '../components/Modal';
 import { hasPermission, useAuth } from '../state/AuthContext';
 
@@ -170,7 +170,7 @@ export default function WorkspacePage() {
   }
 
   async function handleDelete(t: UserTask) {
-    if (!confirm(`Excluir permanentemente a tarefa "${t.title}"?`)) return;
+    if (!confirm(`Excluir permanentemente a atividade "${t.title}"?`)) return;
     await api.delete(`/api/user-tasks/${t.id}`);
     load();
   }
@@ -206,39 +206,36 @@ export default function WorkspacePage() {
             <Button
               variant="outline"
               onClick={() => { window.location.href = '/api/user-tasks/export'; }}
-              className="border-white/10 hover:border-red-500/40 text-slate-200"
             >
-              <Download className="w-4 h-4 text-red-500 mr-1.5" /> Exportar Tarefas (CSV)
+              <Download className="w-4 h-4" /> Exportar Atividades (CSV)
             </Button>
             {canCreate && (
-              <Button
-                onClick={openCreate}
-                className="gap-2 h-11 !bg-[#e20613] !border-[#e20613] !text-white hover:!bg-[#c20511] font-bold shadow-lg shadow-[#e20613]/25"
-              >
-                <Plus className="w-4 h-4 mr-1.5" /> Nova Atividade
+              <Button onClick={openCreate}>
+                <Plus className="w-4 h-4" /> Nova Atividade
               </Button>
             )}
           </div>
         }
       />
 
-      {/* Barra de Busca de Projetos e Filtros Rápidos */}
-      <div className="flex flex-col md:flex-row items-stretch md:items-center gap-3 p-3.5 bg-[#0F1422] rounded-xl border border-white/10">
+      {/* Barra de Busca e Filtros Rápidos */}
+      <Card className="p-3.5 flex flex-col md:flex-row items-stretch md:items-center gap-3">
         <div className="relative flex-1">
-          <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-          <input
+          <Search className="w-4 h-4 text-[var(--color-text-faint)] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <Input
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Buscar projeto, trecho, obra, ticket, técnico ou descrição..."
-            className="w-full h-10 pl-10 pr-9 rounded-lg bg-[#090C14] border border-white/10 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-red-500/50 transition-colors"
+            placeholder="Buscar atividade, ticket, responsável ou descrição..."
+            className="pl-10 pr-9"
           />
           {searchQuery && (
             <button
               type="button"
               onClick={() => setSearchQuery('')}
               title="Limpar busca"
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-md text-slate-400 hover:text-slate-200 hover:bg-white/5 transition-colors"
+              aria-label="Limpar busca"
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-md text-slate-400 hover:text-slate-200 hover:bg-white/5 transition-colors cursor-pointer"
             >
               <X className="w-3.5 h-3.5" />
             </button>
@@ -246,10 +243,10 @@ export default function WorkspacePage() {
         </div>
 
         <div className="flex items-center gap-2.5 flex-wrap sm:flex-nowrap">
-          <select
+          <Select
             value={priorityFilter}
             onChange={(e) => setPriorityFilter(e.target.value)}
-            className="h-10 px-3 rounded-lg bg-[#090C14] border border-white/10 text-xs font-medium text-slate-300 focus:outline-none focus:border-red-500/50 transition-colors"
+            className="!w-auto text-xs font-medium"
           >
             <option value="">Todas as Prioridades</option>
             {PRIORITIES.map((p) => (
@@ -257,12 +254,12 @@ export default function WorkspacePage() {
                 Prioridade: {p}
               </option>
             ))}
-          </select>
+          </Select>
 
-          <select
+          <Select
             value={techFilter}
             onChange={(e) => setTechFilter(e.target.value)}
-            className="h-10 px-3 rounded-lg bg-[#090C14] border border-white/10 text-xs font-medium text-slate-300 focus:outline-none focus:border-red-500/50 transition-colors max-w-[210px] truncate"
+            className="!w-auto max-w-[210px] text-xs font-medium truncate"
           >
             <option value="">Todos os Responsáveis</option>
             {uniqueTechNames.map((name) => (
@@ -270,29 +267,29 @@ export default function WorkspacePage() {
                 {name}
               </option>
             ))}
-          </select>
+          </Select>
 
           {(searchQuery || priorityFilter || techFilter) && (
-            <button
-              type="button"
+            <Button
+              variant="outline"
               onClick={() => {
                 setSearchQuery('');
                 setPriorityFilter('');
                 setTechFilter('');
               }}
-              className="h-10 px-3 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-semibold text-slate-300 transition-colors whitespace-nowrap"
+              className="text-xs whitespace-nowrap"
             >
               Limpar filtros
-            </button>
+            </Button>
           )}
 
           {tasks !== null && (
-            <span className="px-2.5 py-1.5 rounded-lg bg-white/[0.03] border border-white/5 text-xs font-semibold text-slate-400 whitespace-nowrap">
-              {filteredTasks.length} {filteredTasks.length === 1 ? 'projeto' : 'projetos'}
+            <span className="px-2.5 py-1.5 rounded-xl bg-white/[0.03] border border-white/5 text-xs font-semibold text-slate-400 whitespace-nowrap">
+              {filteredTasks.length} {filteredTasks.length === 1 ? 'atividade' : 'atividades'}
             </span>
           )}
         </div>
-      </div>
+      </Card>
 
       {tasks === null ? (
         <div className="p-12 text-center text-sm text-slate-400 flex items-center justify-center gap-2">
@@ -308,7 +305,7 @@ export default function WorkspacePage() {
 
             return (
               <div key={statusKey} className="flex flex-col gap-3">
-                <div className="flex items-center justify-between px-3 py-2 bg-[#0F1422] rounded-xl border border-white/5">
+                <div className="flex items-center justify-between px-3 py-2 bg-[var(--surface)] rounded-xl border border-white/[0.08]">
                   <div className="flex items-center gap-2">
                     <span
                       className={`w-2.5 h-2.5 rounded-full ${
@@ -322,138 +319,141 @@ export default function WorkspacePage() {
                   </span>
                 </div>
 
-                <div className="space-y-3 min-h-[300px]">
+                <div className="space-y-3 min-h-[100px]">
                   {colTasks.length === 0 ? (
-                    <div className="p-8 text-center text-xs text-slate-500 border border-dashed border-white/5 rounded-2xl">
+                    <div className="p-6 text-center text-xs text-slate-500 border border-dashed border-white/10 rounded-xl">
                       Nenhuma atividade {statusKey.toLowerCase()}.
                     </div>
                   ) : (
-                    colTasks.map((t) => (
-                      <Card
-                        key={t.id}
-                        className="p-4 bg-[#0F1422] border-white/10 hover:border-red-500/40 transition-all shadow-md group flex flex-col gap-3"
-                      >
-                        <div className="flex items-center justify-between gap-2 flex-wrap">
-                          <span
-                            className={`px-2 py-0.5 rounded text-[10px] uppercase font-bold border ${
-                              PRIORITY_BADGE[t.priority] || PRIORITY_BADGE.Média
-                            }`}
-                          >
-                            {t.priority}
-                          </span>
-                          <div className="flex items-center gap-1.5 text-xs text-slate-400">
-                            {t.region && (
-                              <span className="px-2 py-0.5 rounded bg-slate-800 text-[10px] font-semibold text-slate-300 border border-white/5">
-                                {t.region}
+                    colTasks.map((t) => {
+                      const metaParts = [
+                        t.ticket ? `#${t.ticket}` : null,
+                        t.event_type || null,
+                        t.region || null,
+                      ].filter(Boolean);
+
+                      return (
+                        <Card
+                          key={t.id}
+                          className="p-4 flex flex-col gap-2.5 group"
+                        >
+                          <div className="flex items-center justify-between gap-2 flex-wrap">
+                            <span
+                              className={`px-2 py-0.5 rounded text-[10px] uppercase font-bold border ${
+                                PRIORITY_BADGE[t.priority] || PRIORITY_BADGE.Média
+                              }`}
+                            >
+                              {t.priority}
+                            </span>
+                            {metaParts.length > 0 && (
+                              <span className="text-[11px] font-mono text-slate-400 truncate">
+                                {metaParts.join(' · ')}
                               </span>
                             )}
-                            {t.event_type && (
-                              <span className="px-2 py-0.5 rounded bg-red-500/10 text-red-400 text-[10px] font-bold border border-red-500/20">
-                                {t.event_type}
-                              </span>
-                            )}
                           </div>
-                        </div>
 
-                        <div>
-                          {t.ticket && (
-                            <div className="text-[11px] font-mono text-red-400 font-bold mb-1">
-                              #{t.ticket}
-                            </div>
-                          )}
-                          <h4 className="font-bold text-sm text-slate-100 group-hover:text-red-400 transition-colors">
-                            {t.title}
-                          </h4>
-                          {t.description && (
-                            <p className="text-xs text-slate-400 line-clamp-2 mt-1 leading-relaxed">
-                              {t.description}
-                            </p>
-                          )}
-                        </div>
-
-                        {t.measurement && (
-                          <div className="text-xs font-mono text-slate-300 bg-[#090D16] p-2 rounded-lg border border-white/5">
-                            Medição: <span className="text-emerald-400 font-semibold">{t.measurement}</span>
-                          </div>
-                        )}
-
-                        {t.attachments && t.attachments.length > 0 && (
-                          <div className="flex items-center gap-1.5 flex-wrap pt-1">
-                            {t.attachments.map((att) => (
-                              <a
-                                key={att.id}
-                                href={att.filepath}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white/5 hover:bg-white/10 text-[11px] text-sky-400 border border-white/5 transition-colors"
-                                title={att.filename}
-                              >
-                                <Paperclip className="w-3 h-3" />
-                                <span className="max-w-[100px] truncate">{att.filename}</span>
-                              </a>
-                            ))}
-                          </div>
-                        )}
-
-                        <div className="pt-2 border-t border-white/5 flex items-center justify-between text-xs text-slate-400">
                           <div>
-                            {t.assigned_tech_name ? (
-                              <span className="text-slate-300 font-medium">{t.assigned_tech_name}</span>
-                            ) : (
-                              <span className="text-slate-500">Sem responsável</span>
+                            <h4 className="font-bold text-sm text-slate-100 group-hover:text-red-400 transition-colors">
+                              {t.title}
+                            </h4>
+                            {t.description && (
+                              <p className="text-xs text-slate-400 line-clamp-2 mt-1 leading-relaxed">
+                                {t.description}
+                              </p>
                             )}
                           </div>
-                          {t.due_date && (
-                            <div className="flex items-center gap-1 text-[11px] text-slate-400">
-                              <Clock className="w-3 h-3" /> {t.due_date}
+
+                          {t.measurement && (
+                            <div className="text-xs text-slate-400">
+                              Medição:{' '}
+                              <span className="font-mono text-emerald-400 font-semibold">{t.measurement}</span>
                             </div>
                           )}
-                        </div>
 
-                        <div className="flex items-center justify-between pt-1">
-                          <div className="flex gap-1">
-                            {canEdit && !isDone && (
-                              <button
-                                onClick={() => quickSetStatus(t, 'Concluída')}
-                                title="Marcar como Concluída"
-                                className="px-2 py-1 rounded-lg bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 text-xs font-semibold flex items-center gap-1 transition-colors"
-                              >
-                                <CheckCircle2 className="w-3 h-3" /> Concluir
-                              </button>
-                            )}
-                            {canEdit && statusKey === 'Pendente' && (
-                              <button
-                                onClick={() => quickSetStatus(t, 'Em Andamento')}
-                                title="Iniciar Atividade"
-                                className="px-2 py-1 rounded-lg bg-sky-500/10 hover:bg-sky-500/20 text-sky-400 text-xs font-semibold flex items-center gap-1 transition-colors"
-                              >
-                                Iniciar
-                              </button>
-                            )}
-                          </div>
-                          <div className="flex items-center gap-1">
-                            {canEdit && (
-                              <button
-                                onClick={() => openEdit(t)}
-                                title="Editar atividade"
-                                className="w-7 h-7 rounded-lg flex items-center justify-center text-slate-400 hover:text-slate-100 hover:bg-white/10 transition-colors"
-                              >
-                                <Pencil className="w-3.5 h-3.5" />
-                              </button>
-                            )}
-                            {canDelete && (
-                              <button
-                                onClick={() => handleDelete(t)}
-                                title="Excluir atividade"
-                                className="w-7 h-7 rounded-lg flex items-center justify-center text-slate-400 hover:text-red-400 hover:bg-red-500/10 transition-colors"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
+                          {t.attachments && t.attachments.length > 0 && (
+                            <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
+                              {t.attachments.map((att) => (
+                                <a
+                                  key={att.id}
+                                  href={att.filepath}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white/5 hover:bg-white/10 text-[11px] text-sky-400 border border-white/5 transition-colors"
+                                  title={att.filename}
+                                >
+                                  <Paperclip className="w-3 h-3" />
+                                  <span className="max-w-[100px] truncate">{att.filename}</span>
+                                </a>
+                              ))}
+                            </div>
+                          )}
+
+                          <div className="pt-2 border-t border-white/5 flex items-center justify-between text-xs text-slate-400">
+                            <div>
+                              {t.assigned_tech_name ? (
+                                <span className="text-slate-300 font-medium">{t.assigned_tech_name}</span>
+                              ) : (
+                                <span className="text-slate-500">Sem responsável</span>
+                              )}
+                            </div>
+                            {t.due_date && (
+                              <div className="flex items-center gap-1 text-[11px] text-slate-400">
+                                <Clock className="w-3 h-3" /> {t.due_date}
+                              </div>
                             )}
                           </div>
-                        </div>
-                      </Card>
-                    ))
+
+                          <div className="flex items-center justify-between pt-0.5">
+                            <div className="flex gap-1">
+                              {canEdit && !isDone && (
+                                <button
+                                  type="button"
+                                  onClick={() => quickSetStatus(t, 'Concluída')}
+                                  title="Marcar como Concluída"
+                                  className="px-2 py-1 rounded-lg bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 text-xs font-semibold flex items-center gap-1 transition-colors cursor-pointer"
+                                >
+                                  <CheckCircle2 className="w-3 h-3" /> Concluir
+                                </button>
+                              )}
+                              {canEdit && statusKey === 'Pendente' && (
+                                <button
+                                  type="button"
+                                  onClick={() => quickSetStatus(t, 'Em Andamento')}
+                                  title="Iniciar Atividade"
+                                  className="px-2 py-1 rounded-lg bg-sky-500/10 hover:bg-sky-500/20 text-sky-400 text-xs font-semibold flex items-center gap-1 transition-colors cursor-pointer"
+                                >
+                                  Iniciar
+                                </button>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-1">
+                              {canEdit && (
+                                <button
+                                  type="button"
+                                  onClick={() => openEdit(t)}
+                                  aria-label="Editar atividade"
+                                  title="Editar atividade"
+                                  className="w-7 h-7 rounded-lg flex items-center justify-center text-slate-400 hover:text-slate-100 hover:bg-white/10 transition-colors cursor-pointer"
+                                >
+                                  <Pencil className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                              {canDelete && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleDelete(t)}
+                                  aria-label="Excluir atividade"
+                                  title="Excluir atividade"
+                                  className="w-7 h-7 rounded-lg flex items-center justify-center text-slate-400 hover:text-red-400 hover:bg-red-500/10 transition-colors cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        </Card>
+                      );
+                    })
                   )}
                 </div>
               </div>
@@ -470,22 +470,18 @@ export default function WorkspacePage() {
         maxWidth="max-w-2xl"
         footer={
           <>
-            <Button variant="ghost" onClick={() => setModalOpen(false)} className="text-slate-400">
+            <Button variant="ghost" onClick={() => setModalOpen(false)}>
               Cancelar
             </Button>
-            <Button
-              onClick={handleSubmit}
-              disabled={isSaving}
-              className="bg-red-600 hover:bg-red-500 text-white font-semibold"
-            >
+            <Button onClick={handleSubmit} disabled={isSaving}>
               {isSaving ? 'Salvando...' : 'Salvar Atividade'}
             </Button>
           </>
         }
       >
         {error && (
-          <div className="mb-4 rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-400">
-            {error}
+          <div className="mb-4">
+            <StatusNotice type="error" message={error} onDismiss={() => setError(null)} />
           </div>
         )}
         <div className="space-y-4">
@@ -494,7 +490,6 @@ export default function WorkspacePage() {
               value={form.title}
               onChange={(e) => setForm((f) => ({ ...f, title: e.target.value }))}
               placeholder="Ex: Correção de atenuação no anel óptico 04"
-              className="bg-[#090D16] border-white/10 text-slate-100"
             />
           </Field>
 
@@ -504,14 +499,12 @@ export default function WorkspacePage() {
                 value={form.ticket}
                 onChange={(e) => setForm((f) => ({ ...f, ticket: e.target.value }))}
                 placeholder="Ex: INC-992144"
-                className="bg-[#090D16] border-white/10 text-slate-100"
               />
             </Field>
             <Field label="Região">
               <Select
                 value={form.region}
                 onChange={(e) => setForm((f) => ({ ...f, region: e.target.value }))}
-                className="bg-[#090D16] border-white/10 text-slate-100"
               >
                 <option value="Capital">Capital</option>
                 <option value="Interior">Interior</option>
@@ -523,7 +516,6 @@ export default function WorkspacePage() {
               <Select
                 value={form.event_type}
                 onChange={(e) => setForm((f) => ({ ...f, event_type: e.target.value }))}
-                className="bg-[#090D16] border-white/10 text-slate-100"
               >
                 <option value="RAL">RAL</option>
                 <option value="REC">REC</option>
@@ -539,7 +531,6 @@ export default function WorkspacePage() {
               <Select
                 value={form.priority}
                 onChange={(e) => setForm((f) => ({ ...f, priority: e.target.value }))}
-                className="bg-[#090D16] border-white/10 text-slate-100"
               >
                 {PRIORITIES.map((p) => <option key={p} value={p}>{p}</option>)}
               </Select>
@@ -548,7 +539,6 @@ export default function WorkspacePage() {
               <Select
                 value={form.status}
                 onChange={(e) => setForm((f) => ({ ...f, status: e.target.value }))}
-                className="bg-[#090D16] border-white/10 text-slate-100"
               >
                 {STATUSES.map((s) => <option key={s} value={s}>{s}</option>)}
               </Select>
@@ -558,7 +548,6 @@ export default function WorkspacePage() {
                 type="date"
                 value={form.due_date}
                 onChange={(e) => setForm((f) => ({ ...f, due_date: e.target.value }))}
-                className="bg-[#090D16] border-white/10 text-slate-100"
               />
             </Field>
           </div>
@@ -568,7 +557,6 @@ export default function WorkspacePage() {
               <Select
                 value={form.assigned_tech_id}
                 onChange={(e) => setForm((f) => ({ ...f, assigned_tech_id: e.target.value }))}
-                className="bg-[#090D16] border-white/10 text-slate-100"
               >
                 <option value="">Não atribuído</option>
                 {technicians.map((t) => <option key={t.id} value={t.id}>{t.name} ({t.company || 'FFA'})</option>)}
@@ -579,7 +567,6 @@ export default function WorkspacePage() {
                 value={form.measurement}
                 onChange={(e) => setForm((f) => ({ ...f, measurement: e.target.value }))}
                 placeholder="Ex: -19.4 dBm / 240m"
-                className="bg-[#090D16] border-white/10 text-slate-100"
               />
             </Field>
           </div>
@@ -590,24 +577,24 @@ export default function WorkspacePage() {
               value={form.description}
               onChange={(e) => setForm((f) => ({ ...f, description: e.target.value }))}
               placeholder="Descreva os detalhes da ocorrência, pontos de emenda, testes ou observações de campo..."
-              className="bg-[#090D16] border-white/10 text-slate-100"
             />
           </Field>
 
           {/* Anexos Existentes */}
           {editing && editing.attachments && editing.attachments.length > 0 && (
-            <div className="p-3 bg-[#090D16] rounded-xl border border-white/5 space-y-2">
+            <div className="p-3 bg-white/[0.03] rounded-xl border border-white/10 space-y-2">
               <div className="text-xs font-bold text-slate-300">Anexos Vinculados ({editing.attachments.length})</div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 {editing.attachments.map((att) => (
-                  <div key={att.id} className="p-2 bg-[#0F1422] rounded-lg border border-white/5 flex items-center justify-between text-xs">
+                  <div key={att.id} className="p-2 bg-white/[0.03] rounded-lg border border-white/10 flex items-center justify-between text-xs">
                     <a href={att.filepath} target="_blank" rel="noopener noreferrer" className="text-sky-400 hover:text-sky-300 truncate max-w-[180px]">
                       {att.filename}
                     </a>
                     <button
                       type="button"
                       onClick={() => handleDeleteAttachment(att.id)}
-                      className="text-slate-500 hover:text-red-400 transition-colors"
+                      className="text-slate-500 hover:text-red-400 transition-colors cursor-pointer"
+                      aria-label="Excluir anexo"
                       title="Excluir anexo"
                     >
                       <Trash2 className="w-3.5 h-3.5" />

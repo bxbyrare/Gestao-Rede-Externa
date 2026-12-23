@@ -6,7 +6,6 @@ import {
   ChevronRight,
   Compass,
   Download,
-  Eye,
   FileUp,
   Filter,
   Loader2,
@@ -17,13 +16,11 @@ import {
   Search,
   Trash2,
   UserCheck,
-  CheckCircle2,
-  AlertTriangle,
 } from 'lucide-react';
 import 'leaflet/dist/leaflet.css';
 import { api, ApiError } from '../api/client';
 import type { RouteItem } from '../api/types';
-import { Button, Card, Field, Input, PageHeader, Select } from '../components/ui';
+import { Button, Card, Field, Input, PageHeader, SegmentedControl, Select, StatusNotice } from '../components/ui';
 import Modal from '../components/Modal';
 import { hasPermission, useAuth } from '../state/AuthContext';
 
@@ -113,16 +110,32 @@ function MapBoundsController({ paths, points }: { paths: [number, number][][]; p
         allCoords.push([p.lat, p.lng]);
       }
     }
-    if (allCoords.length === 0) return;
-    if (allCoords.length === 1) {
-      map.setView(allCoords[0], 15, { animate: true });
-      return;
-    }
-    try {
-      map.fitBounds(allCoords, { padding: [36, 36], maxZoom: 16 });
-    } catch {
-      // ignore invalid bounds
-    }
+
+    const fit = () => {
+      try {
+        map.invalidateSize();
+      } catch {
+        // ignore
+      }
+      if (allCoords.length === 0) return;
+      if (allCoords.length === 1) {
+        map.setView(allCoords[0], 15, { animate: true });
+        return;
+      }
+      try {
+        map.fitBounds(allCoords, { padding: [36, 36], maxZoom: 16 });
+      } catch {
+        // ignore invalid bounds
+      }
+    };
+
+    fit();
+    const t1 = window.setTimeout(fit, 180);
+    const t2 = window.setTimeout(fit, 400);
+    return () => {
+      window.clearTimeout(t1);
+      window.clearTimeout(t2);
+    };
   }, [map, paths, points]);
 
   return null;
@@ -139,17 +152,15 @@ export default function PreventivaPage() {
   const [technicians, setTechnicians] = useState<TechnicianOption[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
-  // Filtros superiores
   const [selectedMonth, setSelectedMonth] = useState<string>(getInitialMonthKey());
   const [routeFilter, setRouteFilter] = useState<string>('ALL');
   const [techFilter, setTechFilter] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState<string>('');
 
-  // Item focado no mapa (null = exibe todos os filtrados)
   const [focusedItemId, setFocusedItemId] = useState<number | null>(null);
 
-  // Modal Nova / Editar Preventiva
   const [modalOpen, setModalOpen] = useState(false);
   const [editingItem, setEditingItem] = useState<PreventivaItem | null>(null);
   const [formRouteMode, setFormRouteMode] = useState<'select' | 'custom'>('select');
@@ -167,11 +178,10 @@ export default function PreventivaPage() {
   const [modalError, setModalError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  const [toastMessage, setToastMessage] = useState<string | null>(null);
-  const showToast = useCallback((msg: string) => {
-    setToastMessage(msg);
+  const showNotice = useCallback((message: string, type: 'success' | 'error' = 'success') => {
+    setNotice({ type, message });
     setTimeout(() => {
-      setToastMessage((prev) => (prev === msg ? null : prev));
+      setNotice((prev) => (prev?.message === message ? null : prev));
     }, 4000);
   }, []);
 
@@ -247,7 +257,6 @@ export default function PreventivaPage() {
     setSelectedMonth(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`);
   }
 
-  // Opções únicas para o filtro de Rotas (combina rotas cadastradas + rotas nas preventivas)
   const routeFilterOptions = useMemo(() => {
     const set = new Set<string>();
     for (const r of routes) {
@@ -259,7 +268,6 @@ export default function PreventivaPage() {
     return Array.from(set).sort((a, b) => a.localeCompare(b, 'pt-BR'));
   }, [routes, items]);
 
-  // Opções únicas para o filtro de Técnico Executor
   const techFilterOptions = useMemo(() => {
     const set = new Set<string>();
     for (const t of technicians) {
@@ -271,7 +279,6 @@ export default function PreventivaPage() {
     return Array.from(set).sort((a, b) => a.localeCompare(b, 'pt-BR'));
   }, [technicians, items]);
 
-  // Itens filtrados por Rota, Técnico Executor e Busca
   const filteredItems = useMemo(() => {
     return items.filter((item) => {
       if (routeFilter !== 'ALL') {
@@ -293,7 +300,6 @@ export default function PreventivaPage() {
     });
   }, [items, routeFilter, techFilter, searchQuery]);
 
-  // KPIs Superiores: Resumo Total de Vistorias e Total de KM
   const summaryStats = useMemo(() => {
     const totalVistorias = filteredItems.length;
     const totalKm = filteredItems.reduce((acc, it) => acc + (Number(it.distance_km) || 0), 0);
@@ -303,7 +309,6 @@ export default function PreventivaPage() {
     };
   }, [filteredItems]);
 
-  // Itens atualmente plotados no mapa principal
   const mapDisplayedItems = useMemo(() => {
     if (focusedItemId !== null) {
       const found = filteredItems.find((it) => it.id === focusedItemId);
@@ -448,11 +453,11 @@ export default function PreventivaPage() {
 
       if (editingItem) {
         const res = await api.postFormData<{ item: PreventivaItem }>(`/api/preventivas/${editingItem.id}`, fd);
-        showToast('Preventiva atualizada com sucesso!');
+        showNotice('Preventiva atualizada com sucesso!');
         if (res?.item) setFocusedItemId(res.item.id);
       } else {
         const res = await api.postFormData<{ item: PreventivaItem }>('/api/preventivas', fd);
-        showToast('Preventiva cadastrada e KMZ plotado com sucesso!');
+        showNotice('Preventiva cadastrada e KMZ plotado com sucesso!');
         if (res?.item) setFocusedItemId(res.item.id);
       }
       setModalOpen(false);
@@ -471,116 +476,100 @@ export default function PreventivaPage() {
     try {
       await api.delete(`/api/preventivas/${item.id}`);
       if (focusedItemId === item.id) setFocusedItemId(null);
-      showToast('Preventiva removida.');
+      showNotice('Preventiva removida.');
       await loadData();
     } catch (err) {
-      alert(err instanceof ApiError ? err.message : 'Erro ao remover preventiva.');
+      showNotice(err instanceof ApiError ? err.message : 'Erro ao remover preventiva.', 'error');
     }
   }
 
   return (
-    <div className="space-y-6">
-      {toastMessage && (
-        <div className="fixed bottom-5 right-5 z-50 flex items-center gap-2.5 px-4 py-3 rounded-2xl bg-[#090C13] border border-emerald-500/40 text-emerald-300 text-xs font-semibold shadow-2xl animate-in">
-          <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-          <span>{toastMessage}</span>
-        </div>
-      )}
-
+    <div className="space-y-5">
       <PageHeader
         title="Preventiva de Rede Externa"
         subtitle="Gestão de vistorias preventivas, quilometragem percorrida e plotagem georreferenciada via KMZ"
         actions={
-          canCreate ? (
-            <Button onClick={openCreateModal}>
-              <Plus className="w-4 h-4" /> Nova Preventiva
-            </Button>
-          ) : undefined
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="inline-flex items-center h-10 rounded-xl bg-white/[0.03] border border-white/10 px-1">
+              <button
+                type="button"
+                onClick={handlePrevMonth}
+                className="w-8 h-8 rounded-lg hover:bg-white/[0.08] flex items-center justify-center text-neutral-400 hover:text-white transition-colors cursor-pointer"
+                title="Mês anterior"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+
+              <div className="px-2 flex items-center gap-1.5">
+                <Calendar className="w-3.5 h-3.5 text-red-400 shrink-0" />
+                <select
+                  value={selectedMonth}
+                  onChange={(e) => setSelectedMonth(e.target.value)}
+                  className="bg-transparent font-semibold text-xs text-white outline-none cursor-pointer pr-1"
+                >
+                  <option value="ALL">Todos os Meses</option>
+                  {monthOptions.map((m) => (
+                    <option key={m.key} value={m.key}>
+                      {m.label.toUpperCase()} ({m.key})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleNextMonth}
+                className="w-8 h-8 rounded-lg hover:bg-white/[0.08] flex items-center justify-center text-neutral-400 hover:text-white transition-colors cursor-pointer"
+                title="Próximo mês"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            </div>
+
+            {canCreate && (
+              <Button onClick={openCreateModal}>
+                <Plus className="w-4 h-4" /> Nova Preventiva
+              </Button>
+            )}
+          </div>
         }
       />
 
-      {/* Parte Superior: Resumo Total de Vistorias, Total de KM e Seleção de Mês */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-        {/* Card 1: Total de Vistorias */}
+      {notice && (
+        <StatusNotice
+          type={notice.type}
+          message={notice.message}
+          onDismiss={() => setNotice(null)}
+        />
+      )}
+
+      {error && (
+        <StatusNotice type="error" message={error} onDismiss={() => setError(null)} />
+      )}
+
+      {/* KPIs Operacionais */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
         <Card className="p-5 flex items-center justify-between">
           <div>
-            <span className="ds-eyebrow">Resumo Operacional</span>
+            <span className="ds-eyebrow">Vistorias Preventivas ({currentMonthDisplayLabel})</span>
             <div className="text-3xl font-extrabold text-white font-mono mt-1">
               {summaryStats.totalVistorias}
             </div>
-            <p className="text-xs text-neutral-400 mt-1">
-              Total de vistorias preventivas ({currentMonthDisplayLabel})
-            </p>
           </div>
-          <div className="w-12 h-12 rounded-2xl bg-red-500/15 border border-red-500/30 text-red-400 flex items-center justify-center shrink-0">
-            <Compass className="w-6 h-6" />
+          <div className="w-11 h-11 rounded-xl bg-red-500/12 border border-red-500/25 text-red-400 flex items-center justify-center shrink-0">
+            <Compass className="w-5 h-5" />
           </div>
         </Card>
 
-        {/* Card 2: Total de KM */}
         <Card className="p-5 flex items-center justify-between">
           <div>
             <span className="ds-eyebrow">Extensão Vistoriada (KMZ)</span>
             <div className="text-3xl font-extrabold text-white font-mono mt-1">
               {formatKm(summaryStats.totalKm)} <span className="text-base font-bold text-red-400">km</span>
             </div>
-            <p className="text-xs text-neutral-400 mt-1">
-              Total de quilômetros plotados no período
-            </p>
           </div>
-          <div className="w-12 h-12 rounded-2xl bg-red-500/15 border border-red-500/30 text-red-400 flex items-center justify-center shrink-0">
-            <RouteIcon className="w-6 h-6" />
-          </div>
-        </Card>
-
-        {/* Card 3: Seleção de Mês */}
-        <Card className="p-5 flex flex-col justify-between">
-          <div className="flex items-center justify-between">
-            <span className="ds-eyebrow flex items-center gap-1.5">
-              <Calendar className="w-3.5 h-3.5 text-red-400" /> Período de Competência
-            </span>
-            {selectedMonth !== 'ALL' && (
-              <button
-                type="button"
-                onClick={() => setSelectedMonth('ALL')}
-                className="text-[11px] font-semibold text-red-400 hover:underline cursor-pointer"
-              >
-                Ver todos os meses
-              </button>
-            )}
-          </div>
-
-          <div className="flex items-center gap-2 mt-2">
-            <button
-              type="button"
-              onClick={handlePrevMonth}
-              className="w-9 h-9 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 flex items-center justify-center text-white transition-colors cursor-pointer shrink-0"
-              title="Mês anterior"
-            >
-              <ChevronLeft className="w-4 h-4" />
-            </button>
-
-            <Select
-              value={selectedMonth}
-              onChange={(e) => setSelectedMonth(e.target.value)}
-              className="h-9 text-xs font-bold text-center"
-            >
-              <option value="ALL">Todos os Meses</option>
-              {monthOptions.map((m) => (
-                <option key={m.key} value={m.key}>
-                  {m.label.toUpperCase()} ({m.key})
-                </option>
-              ))}
-            </Select>
-
-            <button
-              type="button"
-              onClick={handleNextMonth}
-              className="w-9 h-9 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 flex items-center justify-center text-white transition-colors cursor-pointer shrink-0"
-              title="Próximo mês"
-            >
-              <ChevronRight className="w-4 h-4" />
-            </button>
+          <div className="w-11 h-11 rounded-xl bg-red-500/12 border border-red-500/25 text-red-400 flex items-center justify-center shrink-0">
+            <RouteIcon className="w-5 h-5" />
           </div>
         </Card>
       </div>
@@ -589,7 +578,7 @@ export default function PreventivaPage() {
       <Card className="p-4">
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end">
           <div>
-            <label className="block text-[11px] font-bold text-neutral-400 uppercase tracking-wider mb-1.5 flex items-center gap-1.5">
+            <label className="flex items-center gap-1.5 text-[11px] font-bold text-neutral-400 uppercase tracking-wider mb-1.5">
               <RouteIcon className="w-3.5 h-3.5 text-red-400" /> Filtrar por Rota
             </label>
             <Select value={routeFilter} onChange={(e) => setRouteFilter(e.target.value)}>
@@ -603,7 +592,7 @@ export default function PreventivaPage() {
           </div>
 
           <div>
-            <label className="block text-[11px] font-bold text-neutral-400 uppercase tracking-wider mb-1.5 flex items-center gap-1.5">
+            <label className="flex items-center gap-1.5 text-[11px] font-bold text-neutral-400 uppercase tracking-wider mb-1.5">
               <UserCheck className="w-3.5 h-3.5 text-red-400" /> Técnico Executor
             </label>
             <Select value={techFilter} onChange={(e) => setTechFilter(e.target.value)}>
@@ -617,8 +606,8 @@ export default function PreventivaPage() {
           </div>
 
           <div>
-            <label className="block text-[11px] font-bold text-neutral-400 uppercase tracking-wider mb-1.5 flex items-center gap-1.5">
-              <Search className="w-3.5 h-3.5 text-neutral-400" /> Busca Rápida
+            <label className="block text-[11px] font-bold text-neutral-400 uppercase tracking-wider mb-1.5">
+              Busca Rápida
             </label>
             <div className="relative">
               <Search className="w-4 h-4 text-neutral-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -651,26 +640,15 @@ export default function PreventivaPage() {
         </div>
       </Card>
 
-      {error && (
-        <Card className="p-4 border border-red-500/30 bg-red-500/10 text-red-300 text-xs flex items-center gap-2">
-          <AlertTriangle className="w-4 h-4 shrink-0" />
-          <span>{error}</span>
-        </Card>
-      )}
-
-      {/* Mapa de Plotagem KMZ (Linha Vermelha, Tamanho 4) + Lista de Preventivas */}
+      {/* Mapa de Plotagem KMZ + Lista de Preventivas */}
       <div className="grid grid-cols-1 lg:grid-cols-[1fr_420px] gap-5">
-        {/* Mapa Georreferenciado KMZ */}
         <Card className="p-0 overflow-hidden flex flex-col min-h-[540px]">
           <div className="px-5 py-3.5 border-b border-white/[0.08] flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2.5">
               <span className="w-3 h-1 rounded-full bg-[#EE2C24]" />
-              <h3 className="text-sm font-extrabold text-white">
+              <h3 className="text-sm font-bold text-white">
                 Mapa de Plotagem KMZ
               </h3>
-              <span className="text-[11px] font-mono px-2 py-0.5 rounded-md bg-red-500/15 text-red-300 border border-red-500/30">
-                Vermelho · Linha 4px
-              </span>
             </div>
 
             <div className="flex items-center gap-2">
@@ -773,9 +751,9 @@ export default function PreventivaPage() {
         <Card className="p-4 flex flex-col max-h-[600px]">
           <div className="flex items-center justify-between pb-3 mb-3 border-b border-white/[0.08]">
             <div>
-              <h3 className="text-sm font-extrabold text-white">Vistorias Registradas</h3>
+              <h3 className="text-sm font-bold text-white">Vistorias Registradas</h3>
               <p className="text-xs text-neutral-400">
-                Clique em uma preventiva para focar o traçado KMZ no mapa
+                Clique em uma preventiva para focar no mapa
               </p>
             </div>
             <span className="text-xs font-mono font-bold px-2.5 py-1 rounded-lg bg-white/[0.05] border border-white/10 text-white">
@@ -804,9 +782,9 @@ export default function PreventivaPage() {
                   <div
                     key={item.id}
                     onClick={() => setFocusedItemId(isFocused ? null : item.id)}
-                    className={`p-3.5 rounded-2xl border transition-all cursor-pointer ${
+                    className={`p-3.5 rounded-xl border transition-colors cursor-pointer ${
                       isFocused
-                        ? 'bg-red-500/15 border-red-500/50 shadow-md'
+                        ? 'bg-red-500/12 border-red-500/45'
                         : 'bg-white/[0.03] border-white/10 hover:bg-white/[0.06] hover:border-white/20'
                     }`}
                   >
@@ -816,7 +794,7 @@ export default function PreventivaPage() {
                           <span className="font-bold text-sm text-white truncate">
                             {item.route_name}
                           </span>
-                          <span className="text-[11px] font-mono font-bold px-2 py-0.5 rounded-md bg-red-500/15 text-red-300 border border-red-500/30">
+                          <span className="text-[11px] font-mono font-semibold px-2 py-0.5 rounded-md bg-red-500/12 text-red-300 border border-red-500/25">
                             {formatKm(item.distance_km)} km
                           </span>
                         </div>
@@ -845,14 +823,6 @@ export default function PreventivaPage() {
                         className="flex items-center gap-1 shrink-0"
                         onClick={(e) => e.stopPropagation()}
                       >
-                        <button
-                          type="button"
-                          onClick={() => setFocusedItemId(isFocused ? null : item.id)}
-                          className="p-1.5 rounded-lg bg-white/[0.04] hover:bg-white/[0.1] text-neutral-300 hover:text-white border border-white/10 transition-colors cursor-pointer"
-                          title="Focar no mapa"
-                        >
-                          <Eye className="w-3.5 h-3.5" />
-                        </button>
                         {item.kmz_filename && (
                           <a
                             href={`/api/preventivas/${item.id}/kmz`}
@@ -894,7 +864,7 @@ export default function PreventivaPage() {
         </Card>
       </div>
 
-      {/* Modal: Nova Preventiva (Rota, Data, Carregar KMZ plotado em vermelho linha tamanho 4) */}
+      {/* Modal: Nova / Editar Preventiva */}
       <Modal
         open={modalOpen}
         onClose={() => setModalOpen(false)}
@@ -921,37 +891,31 @@ export default function PreventivaPage() {
       >
         <div className="space-y-4">
           {modalError && (
-            <div className="p-3 rounded-xl bg-red-500/15 border border-red-500/30 text-red-300 text-xs flex items-center gap-2">
-              <AlertTriangle className="w-4 h-4 shrink-0" />
-              <span>{modalError}</span>
-            </div>
+            <StatusNotice type="error" message={modalError} onDismiss={() => setModalError(null)} />
           )}
 
-          {/* 1. Campo Rota */}
           <div>
-            <div className="flex items-center justify-between mb-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
               <label className="text-[11px] font-bold text-neutral-400 uppercase tracking-[0.1em]">
                 Rota *
               </label>
               {routes.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (formRouteMode === 'select') {
-                      setFormRouteMode('custom');
+                <SegmentedControl
+                  value={formRouteMode}
+                  onChange={(mode) => {
+                    setFormRouteMode(mode);
+                    if (mode === 'custom') {
                       setFormRouteName('');
-                    } else {
-                      setFormRouteMode('select');
-                      if (routes[0]) {
-                        setFormRouteId(String(routes[0].id));
-                        setFormRouteName(routes[0].name);
-                      }
+                    } else if (routes[0]) {
+                      setFormRouteId(String(routes[0].id));
+                      setFormRouteName(routes[0].name);
                     }
                   }}
-                  className="text-[11px] font-semibold text-red-400 hover:underline cursor-pointer"
-                >
-                  {formRouteMode === 'select' ? 'Digitar outra rota manualmente' : 'Selecionar rota cadastrada'}
-                </button>
+                  options={[
+                    { id: 'select', label: 'Rota cadastrada' },
+                    { id: 'custom', label: 'Digitar manualmente' },
+                  ]}
+                />
               )}
             </div>
 
@@ -980,7 +944,6 @@ export default function PreventivaPage() {
             )}
           </div>
 
-          {/* 2. Data & Técnico Executor */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <Field label="Data *">
               <Input
@@ -1005,7 +968,6 @@ export default function PreventivaPage() {
             </Field>
           </div>
 
-          {/* 3. Carregar KMZ / KML / CSV */}
           <div>
             <label className="block text-[11px] font-bold text-neutral-400 uppercase tracking-[0.1em] mb-1.5">
               Carregar KMZ ou CSV {editingItem ? '(Opcional para substituir)' : '*'}
@@ -1020,44 +982,43 @@ export default function PreventivaPage() {
 
             <div
               onClick={() => fileInputRef.current?.click()}
-              className="p-4 rounded-2xl border-2 border-dashed border-white/15 hover:border-red-500/50 bg-white/[0.02] hover:bg-white/[0.04] transition-all cursor-pointer flex items-center justify-between gap-3"
+              className="p-4 rounded-xl border-2 border-dashed border-white/15 hover:border-red-500/50 bg-white/[0.02] hover:bg-white/[0.04] transition-colors cursor-pointer flex items-center justify-between gap-3"
             >
               <div className="flex items-center gap-3 min-w-0">
-                <div className="w-10 h-10 rounded-xl bg-red-500/15 border border-red-500/30 text-red-400 flex items-center justify-center shrink-0">
+                <div className="w-10 h-10 rounded-xl bg-red-500/12 border border-red-500/25 text-red-400 flex items-center justify-center shrink-0">
                   {parsingKmz ? <Loader2 className="w-5 h-5 animate-spin" /> : <FileUp className="w-5 h-5" />}
                 </div>
                 <div className="min-w-0">
-                  <div className="text-sm font-bold text-white truncate">
+                  <div className="text-sm font-semibold text-white truncate">
                     {previewFilename || 'Clique para selecionar o arquivo .KMZ, .KML ou .CSV'}
                   </div>
                   <div className="text-xs text-neutral-400">
-                    Plotagem automática em vermelho (linha tamanho 4) e cálculo de KM (.kmz, .kml, .csv)
+                    Plotagem do traçado no mapa e cálculo automático de extensão (.kmz, .kml, .csv)
                   </div>
                 </div>
               </div>
 
               {previewKm > 0 && (
-                <span className="px-3 py-1 rounded-xl bg-red-500/15 border border-red-500/30 text-red-300 font-mono text-xs font-bold shrink-0">
+                <span className="px-3 py-1 rounded-xl bg-red-500/12 border border-red-500/25 text-red-300 font-mono text-xs font-bold shrink-0">
                   {formatKm(previewKm)} km
                 </span>
               )}
             </div>
           </div>
 
-          {/* Pré-visualização imediata do KMZ plotado em vermelho (linha tamanho 4) */}
           {(previewPaths.length > 0 || previewPoints.length > 0) && (
             <div className="space-y-2">
               <div className="flex items-center justify-between text-xs">
-                <span className="font-bold text-white flex items-center gap-2">
-                  <span className="inline-block w-4 h-1 rounded-full bg-[#EE2C24]" />
-                  Pré-visualização do KMZ (Vermelho · Espessura 4)
+                <span className="font-semibold text-white flex items-center gap-2">
+                  <span className="inline-block w-3 h-1 rounded-full bg-[#EE2C24]" />
+                  Pré-visualização do traçado
                 </span>
                 <span className="font-mono text-neutral-400">
                   Extensão calculada: <strong className="text-white">{formatKm(previewKm)} km</strong>
                 </span>
               </div>
 
-              <div className="h-64 w-full rounded-2xl overflow-hidden border border-white/15">
+              <div className="h-64 w-full rounded-xl overflow-hidden border border-white/15">
                 <MapContainer
                   center={DEFAULT_CENTER}
                   zoom={12}

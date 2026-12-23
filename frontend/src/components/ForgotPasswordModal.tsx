@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect, type FormEvent, type MouseEvent } from 'react';
+import { useState, useRef, useEffect, type FormEvent } from 'react';
 import {
   ArrowLeft,
   Eye,
@@ -34,11 +34,6 @@ export default function ForgotPasswordModal({ isOpen, onClose, onSuccess }: Forg
   const [requiresCoordinator, setRequiresCoordinator] = useState(false);
   const [copiedPaste, setCopiedPaste] = useState(false);
   const [isFocused, setIsFocused] = useState(false);
-  const [spotlight, setSpotlight] = useState<{ x: number; y: number; opacity: number }>({
-    x: 0,
-    y: 0,
-    opacity: 0,
-  });
 
   const inputRef = useRef<HTMLInputElement>(null);
   const cardRef = useRef<HTMLDivElement>(null);
@@ -70,20 +65,6 @@ export default function ForgotPasswordModal({ isOpen, onClose, onSuccess }: Forg
   }, [step, isOpen]);
 
   if (!isOpen) return null;
-
-  function handleCardMouseMove(e: MouseEvent<HTMLDivElement>) {
-    if (!cardRef.current) return;
-    const rect = cardRef.current.getBoundingClientRect();
-    setSpotlight({
-      x: e.clientX - rect.left,
-      y: e.clientY - rect.top,
-      opacity: 1,
-    });
-  }
-
-  function handleCardMouseLeave() {
-    setSpotlight((prev) => ({ ...prev, opacity: 0 }));
-  }
 
   function triggerErrorShake() {
     if (cardRef.current) {
@@ -237,32 +218,20 @@ export default function ForgotPasswordModal({ isOpen, onClose, onSuccess }: Forg
             handleClose();
           }
         }}
-        className="fixed sm:absolute top-4 left-4 sm:top-7 sm:left-8 z-20 inline-flex items-center gap-2 px-3.5 sm:px-4 py-2 rounded-xl text-xs font-semibold bg-[#090C13]/90 hover:bg-white/[0.08] border border-white/[0.12] hover:border-white/25 text-neutral-200 hover:text-white backdrop-blur-xl transition-all shadow-lg cursor-pointer"
+        className="fixed sm:absolute top-4 left-4 sm:top-7 sm:left-8 z-20 inline-flex items-center gap-2 px-3.5 sm:px-4 py-2 rounded-xl text-xs font-semibold bg-[#090C13] hover:bg-white/[0.08] border border-white/[0.12] hover:border-white/25 text-neutral-200 hover:text-white transition-colors cursor-pointer"
       >
         <ArrowLeft className="w-3.5 h-3.5" />
         <span>{step === 'verify' ? 'Trocar usuário' : 'Voltar ao login'}</span>
       </button>
 
-      {/* Double-Bezel Studio Black Card */}
       <div
         ref={cardRef}
-        onMouseMove={handleCardMouseMove}
-        onMouseLeave={handleCardMouseLeave}
-        className="relative z-10 w-full max-w-[430px] p-[1px] bg-gradient-to-b from-white/[0.16] via-white/[0.05] to-white/[0.02] border border-white/[0.08] shadow-[0_28px_70px_rgba(0,0,0,0.9)] backdrop-blur-3xl rounded-[28px] my-auto overflow-hidden"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Redefinir senha"
+        className="relative z-10 w-full max-w-[420px] rounded-2xl bg-[#090C13] border border-white/[0.1] shadow-2xl my-auto overflow-hidden"
       >
-        {/* Specular Spotlight Tracking */}
-        <div
-          className="pointer-events-none absolute inset-0 z-0 transition-opacity duration-300"
-          style={{
-            opacity: spotlight.opacity,
-            background: `radial-gradient(380px circle at ${spotlight.x}px ${spotlight.y}px, rgba(255,255,255,0.08), transparent 70%)`,
-          }}
-        />
-
-        <div className="relative z-10 p-7 sm:p-9 rounded-[27px] bg-[#090C13]/95 border border-white/[0.05]">
-          {/* Top Card Specular Hairline Highlight */}
-          <div className="absolute top-0 left-8 right-8 h-[1px] bg-gradient-to-r from-transparent via-white/25 to-transparent pointer-events-none" />
-
+        <div className="relative z-10 p-7 sm:p-8">
           {/* Close Button */}
           <button
             type="button"
@@ -276,11 +245,11 @@ export default function ForgotPasswordModal({ isOpen, onClose, onSuccess }: Forg
           <div ref={contentRef}>
             {step === 'success' ? (
               <div className="py-4 text-center space-y-4">
-                <div className="w-16 h-16 rounded-2xl bg-emerald-500/10 text-emerald-400 border border-emerald-500/25 flex items-center justify-center mx-auto shadow-[0_0_30px_rgba(16,185,129,0.12)]">
-                  <CheckCircle2 className="w-8 h-8" />
+                <div className="w-14 h-14 rounded-2xl bg-emerald-500/10 text-emerald-400 border border-emerald-500/25 flex items-center justify-center mx-auto">
+                  <CheckCircle2 className="w-7 h-7" />
                 </div>
                 <div className="space-y-1.5">
-                  <h2 className="text-xl font-extrabold text-white tracking-tight">Senha atualizada</h2>
+                  <h2 className="text-xl font-bold text-white tracking-tight">Senha atualizada</h2>
                   <p className="text-xs text-neutral-400 leading-relaxed">
                     Sua nova senha foi salva com sucesso. Você já pode acessar o sistema normalmente.
                   </p>
@@ -288,7 +257,7 @@ export default function ForgotPasswordModal({ isOpen, onClose, onSuccess }: Forg
                 <button
                   type="button"
                   onClick={handleClose}
-                  className="w-full h-12 mt-2 rounded-xl bg-white hover:bg-neutral-100 text-black font-semibold text-xs tracking-wider uppercase transition-all active:scale-[0.98] flex items-center justify-between px-5 cursor-pointer shadow-[0_4px_20px_rgba(255,255,255,0.14)]"
+                  className="w-full h-11 mt-2 rounded-xl bg-white hover:bg-neutral-200 text-black font-semibold text-xs tracking-wider uppercase transition-colors active:scale-[0.98] flex items-center justify-between px-4 cursor-pointer"
                 >
                   <span>Entrar agora</span>
                   <div className="w-7 h-7 rounded-lg flex items-center justify-center bg-black/10 text-black">
@@ -298,16 +267,12 @@ export default function ForgotPasswordModal({ isOpen, onClose, onSuccess }: Forg
               </div>
             ) : step === 'request' ? (
               <div>
-                {/* Sculptural Header matching LoginPage */}
                 <div className="flex flex-col items-center text-center mb-6">
-                  <div className="relative mb-4 flex items-center justify-center">
-                    <div className="absolute w-16 h-16 rounded-full bg-[#EE2C24]/20 blur-xl pointer-events-none" />
-                    <img
-                      src="/claro-icon.png"
-                      alt="Claro"
-                      className="relative z-10 w-16 h-16 object-contain drop-shadow-[0_12px_24px_rgba(0,0,0,0.7)] select-none"
-                    />
-                  </div>
+                  <img
+                    src="/claro-icon.png"
+                    alt="Claro"
+                    className="w-14 h-14 object-contain mb-3.5 select-none"
+                  />
                   <h2 className="text-xl sm:text-2xl font-extrabold text-white tracking-tight">
                     Redefinir Senha
                   </h2>

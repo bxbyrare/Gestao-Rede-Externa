@@ -256,8 +256,6 @@ export default function DashboardLayout() {
 
   return (
     <div className="dashboard-theme-scope anti-print-protected min-h-dvh flex relative bg-[#030305] text-white overflow-x-clip">
-      {/* Precision Lagos Digital Architecture Blueprint Background (adapts to dark, dim & light) */}
-      {document.documentElement.getAttribute('data-theme') !== 'claro' && <GsapSecurityBackground />}
       <AntiPrintGuard />
 
       {/* Mandatory Blocking Modal if user has no email registered */}
@@ -273,22 +271,22 @@ export default function DashboardLayout() {
 
       {/* Primary Sidebar */}
       <aside
-        className={`glass fixed lg:sticky top-0 left-0 h-dvh w-[min(18rem,85vw)] shrink-0 z-50 flex flex-col transition-all duration-300 ease-out bg-[#090C13]/95 backdrop-blur-2xl border-r border-white/[0.08] ${
+        className={`fixed lg:sticky top-0 left-0 h-dvh w-[min(17.5rem,85vw)] shrink-0 z-50 flex flex-col transition-all duration-200 ease-out bg-[#090C13] border-r border-white/[0.08] ${
           mobileNavOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'
-        } ${sidebarHidden ? 'lg:w-0 lg:overflow-hidden lg:border-r-0 lg:opacity-0 lg:pointer-events-none' : 'lg:w-72'}`}
+        } ${sidebarHidden ? 'lg:w-0 lg:overflow-hidden lg:border-r-0 lg:opacity-0 lg:pointer-events-none' : 'lg:w-68'}`}
       >
-        <div className="flex items-center justify-between px-5 h-20 border-b border-white/[0.06]">
-          <div className="flex items-center gap-3 min-w-0">
+        <div className="flex items-center justify-between px-5 h-16 border-b border-white/[0.07]">
+          <div className="flex items-center gap-2.5 min-w-0">
             <img
               src="/claro-icon.png"
               alt="Claro"
-              className="w-9 h-9 object-contain shrink-0 drop-shadow-[0_2px_12px_rgba(238,44,36,0.45)]"
+              className="w-8 h-8 object-contain shrink-0"
             />
             <div className="min-w-0">
-              <div className="font-extrabold text-sm tracking-[-0.02em] truncate text-white">
-                Gestão <span className="ds-brand-gradient font-extrabold">REDE EXTERNA</span>
+              <div className="font-bold text-sm tracking-tight truncate text-white">
+                Gestão <span className="text-[#EE2C24]">Rede Externa</span>
               </div>
-              <div className="text-[10px] text-neutral-500 font-mono tracking-[0.14em] uppercase">
+              <div className="text-[10px] text-neutral-500 font-mono tracking-[0.12em] uppercase">
                 Claro Brasil
               </div>
             </div>
@@ -333,13 +331,13 @@ export default function DashboardLayout() {
                 onClick={() => setMobileNavOpen(false)}
                 className={({ isActive }) => {
                   if (isInDev) {
-                    return `relative z-10 group flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-semibold transition-all duration-200 ${
+                    return `relative z-10 group flex items-center gap-3 px-3 py-2 rounded-xl text-sm font-semibold transition-colors duration-150 ${
                       isActive
-                        ? 'bg-sky-500/20 text-sky-300 shadow-[0_0_20px_rgba(14,165,233,0.25)] border border-sky-400/40'
-                        : 'text-sky-400 bg-sky-500/[0.06] hover:bg-sky-500/[0.14] hover:text-sky-200 border border-sky-500/20'
+                        ? 'bg-white/[0.08] text-white border border-white/[0.14]'
+                        : 'text-neutral-400 hover:bg-white/[0.04] hover:text-white border border-transparent'
                     }`;
                   }
-                  return `relative z-10 group flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-semibold transition-colors duration-200 ${
+                  return `relative z-10 group flex items-center gap-3 px-3 py-2 rounded-xl text-sm font-semibold transition-colors duration-150 ${
                     isActive
                       ? 'text-white'
                       : 'text-neutral-400 hover:bg-white/[0.04] hover:text-white border border-transparent'
@@ -351,18 +349,15 @@ export default function DashboardLayout() {
                     data-active={isActive && !isInDev ? 'true' : 'false'}
                     className="flex items-center gap-3 w-full min-w-0"
                   >
-                    <GlassIcon icon={Icon} active={isActive} size={16} />
+                    <GlassIcon icon={Icon} active={isActive} size={15} />
                     <span className="truncate">{item.label}</span>
                     {isInDev && (
-                      <span className="ml-auto text-[9px] uppercase tracking-wider px-1.5 py-0.5 rounded-md font-bold bg-sky-500/25 text-sky-200 border border-sky-400/40">
-                        DEV
+                      <span className="ml-auto text-[9px] font-mono uppercase tracking-wider px-1.5 py-0.5 rounded bg-white/[0.06] text-neutral-400 border border-white/[0.1]">
+                        Em breve
                       </span>
                     )}
                     {showProfileAlertDot && (
-                      <span className="ml-auto flex h-2 w-2 relative" title="Perfil com pendências">
-                        <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-75"></span>
-                        <span className="relative inline-flex rounded-full h-2 w-2 bg-amber-500"></span>
-                      </span>
+                      <span className="ml-auto inline-flex rounded-full h-2 w-2 bg-amber-500" title="Perfil com pendências" />
                     )}
                   </div>
                 )}
@@ -482,12 +477,12 @@ export default function DashboardLayout() {
             <span>Menu</span>
           </button>
         )}
-        <header className="lg:hidden sticky top-0 z-30 glass flex items-center justify-between px-4 h-16 border-b border-white/[0.06] bg-[#090C13]/90 backdrop-blur-2xl">
+        <header className="lg:hidden sticky top-0 z-30 flex items-center justify-between px-4 h-16 border-b border-white/[0.08] bg-[#090C13]">
           <button onClick={() => setMobileNavOpen(true)} aria-label="Abrir menu" className="p-2 -ml-2 text-white">
             <Menu className="w-6 h-6" />
           </button>
-          <div className="font-extrabold text-sm text-white">
-            Gestão <span className="ds-brand-gradient font-extrabold">REDE EXTERNA</span>
+          <div className="font-bold text-sm text-white">
+            Gestão <span className="text-[#EE2C24]">Rede Externa</span>
           </div>
           {companyLogoUrl(user?.company) ? (
             companyLogoNeedsWhiteBg(user?.company) ? (

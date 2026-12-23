@@ -14,18 +14,25 @@ import {
   Camera,
   CheckCircle2,
   Layers,
-  Sparkles,
   ArrowUpDown,
-  Table as TableIcon,
   ShieldCheck,
   ExternalLink,
   X,
   Link as LinkIcon,
   Loader2,
-  AlertCircle,
 } from 'lucide-react';
 import { api, ApiError } from '../api/client';
-import { Button, Card, Field, Input, PageHeader, Select, Textarea } from '../components/ui';
+import {
+  Button,
+  Card,
+  Field,
+  Input,
+  PageHeader,
+  SegmentedControl,
+  Select,
+  StatusNotice,
+  Textarea,
+} from '../components/ui';
 import Modal from '../components/Modal';
 import AccordionGallery from '../components/AccordionGallery';
 import { hasPermission, useAuth } from '../state/AuthContext';
@@ -61,7 +68,35 @@ interface FormFormData {
 const CATEGORIES = ['Inspeção', 'Vistoria', 'Rede Externa', 'Técnico', 'Relatório', 'Outros'];
 const emptyForm: FormFormData = { title: '', category: 'Inspeção', link: '', description: '', questions: [] };
 
-// Utilitário para formatar datas amigáveis (ex: 04/09/2026 às 12:55)
+const WFC_KEYS = [
+  'Número do WFC',
+  'Numero do WFC',
+  'Controle de WFC ( Preenchimento interno )',
+  'Controle de WFC',
+  'WFC',
+];
+const HFC_KEYS = ['Rede HFC ou Fibra', 'HFC ou Fibra'];
+const NODE_KEYS = ['Nome do Node ou rota de fibra', 'Node', 'Rota de fibra'];
+const TOA_KEYS = ['Número task TOA', 'numero task TOA', 'Task TOA'];
+const HIGHLIGHTED_KEYS_LOWER = new Set(
+  [...WFC_KEYS, ...HFC_KEYS, ...NODE_KEYS, ...TOA_KEYS].map((k) => k.toLowerCase()),
+);
+
+function hasMatchingField(
+  answers: Record<string, string | string[]>,
+  questions: any[] | null | undefined,
+  candidateKeys: string[],
+): boolean {
+  const candidates = new Set(candidateKeys.map((k) => k.toLowerCase()));
+  if (Object.keys(answers).some((k) => candidates.has(k.toLowerCase()))) {
+    return true;
+  }
+  if (Array.isArray(questions)) {
+    return questions.some((q) => candidates.has(String(q?.title || '').trim().toLowerCase()));
+  }
+  return false;
+}
+
 function formatSubmissionDate(dateStr: string): string {
   if (!dateStr) return '';
   try {
@@ -79,7 +114,6 @@ function formatSubmissionDate(dateStr: string): string {
   }
 }
 
-// Utilitário para limpar e humanizar os rótulos de perguntas
 function cleanLabel(rawKey: string): string {
   let k = rawKey.trim().replace(/[:?]+$/g, '').trim();
   if (k === k.toUpperCase() && k.length > 3) {
@@ -92,7 +126,6 @@ function cleanLabel(rawKey: string): string {
   return k;
 }
 
-// Detecta se um valor é foto ou lista de fotos
 function isPhotoField(value: unknown): boolean {
   if (typeof value === 'string') {
     return (
@@ -107,14 +140,16 @@ function isPhotoField(value: unknown): boolean {
   return false;
 }
 
-// Extrai lista normalizada de URLs de fotos
 function extractPhotoUrls(value: unknown): string[] {
   if (Array.isArray(value)) {
     return value.filter((v): v is string => typeof v === 'string' && v.trim().length > 0);
   }
   if (typeof value === 'string') {
     if (value.includes('/uploads/') && (value.includes('|') || value.includes(','))) {
-      return value.split(/\s*\|\s*|\s*,\s*/).map((s) => s.trim()).filter(Boolean);
+      return value
+        .split(/\s*\|\s*|\s*,\s*/)
+        .map((s) => s.trim())
+        .filter(Boolean);
     }
     return [value.trim()];
   }
@@ -129,8 +164,8 @@ export default function FormulariosPage() {
   const [forms, setForms] = useState<FormItem[] | null>(null);
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('');
+  const [notice, setNotice] = useState<{ type: 'success' | 'error' | 'info'; message: string } | null>(null);
 
-  // Estados da Barra Rápida de Conversão Google Forms
   const [quickLink, setQuickLink] = useState('');
   const [isQuickConverting, setIsQuickConverting] = useState(false);
   const [quickAlert, setQuickAlert] = useState<{
@@ -153,12 +188,12 @@ export default function FormulariosPage() {
 
   const [responsesModal, setResponsesModal] = useState<FormItem | null>(null);
   const [responses, setResponses] = useState<FormResponse[] | null>(null);
+  const [responsesNotice, setResponsesNotice] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
   const [responseSearch, setResponseSearch] = useState('');
   const [responseSortNewest, setResponseSortNewest] = useState(true);
   const [copiedId, setCopiedId] = useState<number | null>(null);
   const [responseViewMode, setResponseViewMode] = useState<'table' | 'cards'>('table');
 
-  // Modal de edição de resposta individual (Preenchimento interno / correções)
   const [editingResponse, setEditingResponse] = useState<FormResponse | null>(null);
   const [editTechName, setEditTechName] = useState('');
   const [editTechEmail, setEditTechEmail] = useState('');
@@ -166,13 +201,19 @@ export default function FormulariosPage() {
   const [isSavingResponse, setIsSavingResponse] = useState(false);
   const [editResponseError, setEditResponseError] = useState<string | null>(null);
 
-  // Lightbox de visualização ampliada de fotos
   const [previewPhotoUrl, setPreviewPhotoUrl] = useState<string | null>(null);
 
   const [importModalOpen, setImportModalOpen] = useState(false);
   const [exportModalOpen, setExportModalOpen] = useState(false);
   const [csvText, setCsvText] = useState('');
   const [isImporting, setIsImporting] = useState(false);
+
+  function showNotice(message: string, type: 'success' | 'error' | 'info' = 'success') {
+    setNotice({ type, message });
+    setTimeout(() => {
+      setNotice((prev) => (prev?.message === message ? null : prev));
+    }, 5000);
+  }
 
   function load() {
     api
@@ -188,7 +229,7 @@ export default function FormulariosPage() {
     const q = search.trim().toLowerCase();
     if (!q) return forms;
     return forms.filter(
-      (f) => f.title.toLowerCase().includes(q) || (f.description || '').toLowerCase().includes(q)
+      (f) => f.title.toLowerCase().includes(q) || (f.description || '').toLowerCase().includes(q),
     );
   }, [forms, search]);
 
@@ -214,8 +255,8 @@ export default function FormulariosPage() {
       if (res && res.success) {
         setForm((prev) => ({
           ...prev,
-          title: prev.title.trim() ? prev.title : (res.title || prev.title),
-          description: prev.description.trim() ? prev.description : (res.description || prev.description),
+          title: prev.title.trim() ? prev.title : res.title || prev.title,
+          description: prev.description.trim() ? prev.description : res.description || prev.description,
           questions: res.questions || [],
         }));
         setConversionStatus({
@@ -250,7 +291,6 @@ export default function FormulariosPage() {
     setIsQuickConverting(true);
     setQuickAlert(null);
     try {
-      // 1. Converter perguntas e estrutura via API
       const res = await api.post<{
         success: boolean;
         title: string;
@@ -263,7 +303,6 @@ export default function FormulariosPage() {
         throw new Error('Não foi possível extrair os dados do formulário.');
       }
 
-      // 2. Salvar automaticamente no Gestão
       const saveRes = await api.post<{
         success: boolean;
         id: number;
@@ -277,17 +316,15 @@ export default function FormulariosPage() {
       });
 
       const internalUrl = `${window.location.origin}/f/${saveRes.slug}`;
-
-      // 3. Copiar para a área de transferência
       try {
         await navigator.clipboard.writeText(internalUrl);
       } catch {
-        // Fallback
+        // Fallback silently; link button is shown in quickAlert
       }
 
       setQuickAlert({
         type: 'success',
-        message: `Formulário "${res.title}" importado com sucesso (${res.count || 0} perguntas)! O link oficial foi copiado para sua área de transferência.`,
+        message: `Formulário "${res.title}" importado (${res.count || 0} perguntas) e link copiado.`,
         link: internalUrl,
       });
       setQuickLink('');
@@ -329,7 +366,7 @@ export default function FormulariosPage() {
             message: `Este formulário possui ${f.questions.length} pergunta(s) nativas cadastradas.`,
             count: f.questions.length,
           }
-        : null
+        : null,
     );
     setError(null);
     setModalOpen(true);
@@ -347,6 +384,7 @@ export default function FormulariosPage() {
         await api.put(`/api/forms/${editing.id}`, form);
         setModalOpen(false);
         load();
+        showNotice(`Formulário "${form.title}" atualizado com sucesso.`);
       } else {
         const res = await api.post<{ success: boolean; id: number; slug: string }>('/api/forms', form);
         setModalOpen(false);
@@ -355,9 +393,9 @@ export default function FormulariosPage() {
           const newUrl = `${window.location.origin}/f/${res.slug}`;
           try {
             await navigator.clipboard.writeText(newUrl);
-            alert(`✓ Formulário "${form.title}" criado com sucesso!\n\nLink oficial copiado:\n${newUrl}`);
+            showNotice(`Formulário "${form.title}" criado! Link copiado: ${newUrl}`);
           } catch {
-            prompt('Formulário criado! Copie o link abaixo:', newUrl);
+            showNotice(`Formulário "${form.title}" criado! Link oficial: ${newUrl}`, 'info');
           }
         }
       }
@@ -372,20 +410,22 @@ export default function FormulariosPage() {
     if (!confirm(`Excluir o formulário "${f.title}"?`)) return;
     await api.delete(`/api/forms/${f.id}`);
     load();
+    showNotice(`Formulário "${f.title}" excluído.`);
   }
 
   function copyLink(f: FormItem) {
     const targetSlug = (f.slug || String(f.id)).trim();
     const url = `${window.location.origin}/f/${targetSlug}`;
     navigator.clipboard.writeText(url).then(
-      () => alert(`Link público do formulário copiado (não exige login)!\n${url}`),
-      () => prompt('Copie o link público do formulário (não exige login):', url)
+      () => showNotice(`Link público copiado: ${url}`),
+      () => showNotice(`Link público: ${url}`, 'info'),
     );
   }
 
   function openResponses(f: FormItem) {
     setResponsesModal(f);
     setResponses(null);
+    setResponsesNotice(null);
     setResponseSearch('');
     api
       .get<FormResponse[]>(`/api/forms/${f.id}/responses`)
@@ -393,7 +433,6 @@ export default function FormulariosPage() {
       .catch(() => setResponses([]));
   }
 
-  // Filtra e ordena as respostas do modal
   const filteredResponses = useMemo(() => {
     if (!responses) return [];
     let list = [...responses];
@@ -406,7 +445,7 @@ export default function FormulariosPage() {
         return Object.values(r.answers).some((val) =>
           typeof val === 'string'
             ? val.toLowerCase().includes(q)
-            : Array.isArray(val) && val.some((x) => String(x).toLowerCase().includes(q))
+            : Array.isArray(val) && val.some((x) => String(x).toLowerCase().includes(q)),
         );
       });
     }
@@ -420,7 +459,6 @@ export default function FormulariosPage() {
     return list;
   }, [responses, responseSearch, responseSortNewest]);
 
-  // Estatísticas do formulário
   const stats = useMemo(() => {
     if (!responses) return { total: 0, techs: 0, photos: 0 };
     const techs = new Set(responses.map((r) => r.technician_name?.trim()).filter(Boolean)).size;
@@ -433,7 +471,6 @@ export default function FormulariosPage() {
     return { total: responses.length, techs, photos };
   }, [responses]);
 
-  // Copia o resumo da resposta para a área de transferência
   function copyResponseSummary(r: FormResponse) {
     const lines = [
       `📋 RESPOSTA DE FORMULÁRIO`,
@@ -456,7 +493,6 @@ export default function FormulariosPage() {
     });
   }
 
-  // Lista dinâmica e ordenada de colunas para o Modo Planilha
   const dynamicColumns = useMemo(() => {
     if (!responses || responses.length === 0) return [];
     const keysSet = new Set<string>();
@@ -493,7 +529,7 @@ export default function FormulariosPage() {
       'cidade / subcluster',
       'endereço / logradouro',
       'observações',
-      'observação :'
+      'observação :',
     ];
 
     const allKeys = Array.from(keysSet);
@@ -530,7 +566,6 @@ export default function FormulariosPage() {
         answers: editAnswers,
       });
 
-      // Atualiza em memória instantaneamente
       setResponses((prev) =>
         prev
           ? prev.map((item) =>
@@ -541,11 +576,12 @@ export default function FormulariosPage() {
                     technician_email: editTechEmail,
                     answers: editAnswers,
                   }
-                : item
+                : item,
             )
-          : null
+          : null,
       );
       setEditingResponse(null);
+      setResponsesNotice({ type: 'success', message: `Resposta #${editingResponse.id} atualizada.` });
     } catch (err) {
       setEditResponseError(err instanceof ApiError ? err.message : 'Erro ao salvar alterações da resposta.');
     } finally {
@@ -559,8 +595,12 @@ export default function FormulariosPage() {
     try {
       await api.delete(`/api/forms/${responsesModal.id}/responses/${r.id}`);
       setResponses((prev) => (prev ? prev.filter((item) => item.id !== r.id) : null));
+      setResponsesNotice({ type: 'success', message: `Resposta #${r.id} removida.` });
     } catch (err) {
-      alert(err instanceof ApiError ? err.message : 'Erro ao excluir resposta.');
+      setResponsesNotice({
+        type: 'error',
+        message: err instanceof ApiError ? err.message : 'Erro ao excluir resposta.',
+      });
     }
   }
 
@@ -576,10 +616,13 @@ export default function FormulariosPage() {
       const res = await api.post<{ imported: number }>(`/api/forms/${responsesModal.id}/responses/import`, {
         csv_data: csvText,
       });
-      alert(`${res.imported} resposta(s) importada(s) com sucesso!`);
       setImportModalOpen(false);
       setCsvText('');
       openResponses(responsesModal);
+      setResponsesNotice({
+        type: 'success',
+        message: `${res.imported} resposta(s) importada(s) com sucesso!`,
+      });
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Erro ao importar respostas.');
     } finally {
@@ -587,8 +630,13 @@ export default function FormulariosPage() {
     }
   }
 
+  const showWfcHighlight = hasMatchingField(editAnswers, responsesModal?.questions, WFC_KEYS);
+  const showHfcHighlight = hasMatchingField(editAnswers, responsesModal?.questions, HFC_KEYS);
+  const showNodeHighlight = hasMatchingField(editAnswers, responsesModal?.questions, NODE_KEYS);
+  const showToaHighlight = hasMatchingField(editAnswers, responsesModal?.questions, TOA_KEYS);
+
   return (
-    <div>
+    <div className="space-y-5">
       <PageHeader
         title="Formulários"
         subtitle="Formulários nativos de campo e respostas com evidências fotográficas"
@@ -597,17 +645,13 @@ export default function FormulariosPage() {
             <Button
               variant="outline"
               onClick={() => setExportModalOpen(true)}
-              className="gap-2 text-xs uppercase tracking-wider h-11 border-white/10 hover:border-emerald-500/40 text-slate-200"
               title="Exportar respostas para Excel (.csv com UTF-8 BOM)"
             >
               <Download className="w-4 h-4 text-emerald-400" />
               <span>Exportar Respostas (CSV)</span>
             </Button>
             {canCreate && (
-              <Button
-                onClick={openCreate}
-                className="gap-2 h-11 !bg-[#e20613] !border-[#e20613] !text-white hover:!bg-[#c20511] font-bold shadow-lg shadow-[#e20613]/25"
-              >
+              <Button onClick={openCreate}>
                 <Plus className="w-4 h-4" /> Novo Formulário
               </Button>
             )}
@@ -615,109 +659,88 @@ export default function FormulariosPage() {
         }
       />
 
-      {/* BARRA DE CONVERSÃO RÁPIDA (Exclusiva para quem tem permissão explícita no Gerenciamento) */}
-      {canCreate && (
-        <div className="mb-6 p-4 rounded-2xl bg-gradient-to-r from-red-950/25 via-white/[0.02] to-white/[0.01] border border-white/10 relative overflow-hidden backdrop-blur-sm">
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 mb-3">
-          <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-xl bg-[var(--color-primary-dim)] border border-[var(--color-primary)]/30 flex items-center justify-center text-[var(--color-primary)] shrink-0">
-              <Sparkles className="w-4 h-4" />
-            </div>
-            <div>
-              <h3 className="text-sm font-bold text-white flex items-center gap-2">
-                Importar Google ou Microsoft Forms
-                <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
-                  Gera Formulário Gestão
-                </span>
-              </h3>
-              <p className="text-xs text-[var(--color-text-muted)]">
-                Cole o link público (Google Forms ou Microsoft Forms) para extrair as perguntas e gerar um formulário próprio nativo do Gestão, sem links externos.
-              </p>
-            </div>
-          </div>
-        </div>
-
-        <form onSubmit={handleQuickConvert} className="flex flex-col sm:flex-row gap-2">
-          <div className="relative flex-1">
-            <LinkIcon className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-[var(--color-text-faint)]" />
-            <Input
-              value={quickLink}
-              onChange={(e) => setQuickLink(e.target.value)}
-              placeholder="Cole o link do formulário aqui (ex: forms.gle/... ou forms.office.com/...)"
-              className="pl-10 font-mono text-xs"
-              disabled={isQuickConverting}
-            />
-          </div>
-          <Button
-            type="submit"
-            disabled={isQuickConverting || !quickLink.trim()}
-            className="whitespace-nowrap px-5 font-bold text-xs flex items-center justify-center gap-2 !bg-[#e20613] hover:!bg-[#c20511] !text-white disabled:!bg-zinc-800 disabled:!text-zinc-500 disabled:!border-zinc-700 shadow-md shadow-red-950/30 transition-all"
-          >
-            {isQuickConverting ? (
-              <>
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                Convertendo e Copiando...
-              </>
-            ) : (
-              <>
-                <Sparkles className="w-3.5 h-3.5 text-amber-300" />
-                Converter & Copiar Link
-              </>
-            )}
-          </Button>
-        </form>
-
-        {quickAlert && (
-          <div
-            className={`mt-3 p-3 rounded-xl text-xs border flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
-              quickAlert.type === 'success'
-                ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
-                : 'bg-rose-500/10 border-rose-500/30 text-rose-300'
-            }`}
-          >
-            <div className="flex items-center gap-2 truncate">
-              {quickAlert.type === 'success' ? (
-                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-              ) : (
-                <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
-              )}
-              <span className="truncate">{quickAlert.message}</span>
-            </div>
-            {quickAlert.link && (
-              <div className="flex items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => {
-                    navigator.clipboard.writeText(quickAlert.link!);
-                    alert(`Link oficial copiado!\n${quickAlert.link}`);
-                  }}
-                  className="px-2.5 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200 text-[11px] font-semibold border border-emerald-500/30 flex items-center gap-1"
-                >
-                  <Copy className="w-3 h-3" /> Copiar Link
-                </button>
-                <a
-                  href={quickAlert.link}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/15 text-white text-[11px] font-semibold flex items-center gap-1"
-                >
-                  <ExternalLink className="w-3 h-3" /> Abrir Form
-                </a>
-              </div>
-            )}
-          </div>
-        )}
-      </div>
+      {notice && (
+        <StatusNotice type={notice.type} message={notice.message} onDismiss={() => setNotice(null)} />
       )}
 
-      <div className="flex flex-col sm:flex-row gap-3 mb-6">
+      {/* Barra Compacta de Importação (Google / Microsoft Forms) */}
+      {canCreate && (
+        <Card className="p-3.5">
+          <form onSubmit={handleQuickConvert} className="flex flex-col md:flex-row md:items-center gap-2.5">
+            <div className="flex items-center gap-2 text-xs font-semibold text-neutral-300 shrink-0">
+              <LinkIcon className="w-4 h-4 text-red-400" />
+              <span>Importar Forms externo:</span>
+            </div>
+            <div className="flex-1">
+              <Input
+                value={quickLink}
+                onChange={(e) => setQuickLink(e.target.value)}
+                placeholder="Cole o link público (forms.gle/... ou forms.office.com/...)"
+                className="font-mono text-xs h-9"
+                disabled={isQuickConverting}
+              />
+            </div>
+            <Button
+              type="submit"
+              disabled={isQuickConverting || !quickLink.trim()}
+              className="h-9 text-xs whitespace-nowrap"
+            >
+              {isQuickConverting ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  <span>Convertendo...</span>
+                </>
+              ) : (
+                <span>Converter & Copiar Link</span>
+              )}
+            </Button>
+          </form>
+
+          {quickAlert && (
+            <div className="mt-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="flex-1">
+                <StatusNotice
+                  type={quickAlert.type}
+                  message={quickAlert.message}
+                  onDismiss={() => setQuickAlert(null)}
+                />
+              </div>
+              {quickAlert.link && (
+                <div className="flex items-center gap-2 shrink-0">
+                  <Button
+                    variant="outline"
+                    onClick={() => {
+                      navigator.clipboard.writeText(quickAlert.link!);
+                      showNotice('Link oficial copiado para a área de transferência!');
+                    }}
+                    className="h-8 px-2.5 text-xs"
+                  >
+                    <Copy className="w-3 h-3" /> Copiar
+                  </Button>
+                  <a
+                    href={quickAlert.link}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="h-8 px-2.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/10 text-white text-xs font-semibold inline-flex items-center gap-1"
+                  >
+                    <ExternalLink className="w-3 h-3" /> Abrir
+                  </a>
+                </div>
+              )}
+            </div>
+          )}
+        </Card>
+      )}
+
+      {/* Barra de Filtro */}
+      <div className="flex flex-col sm:flex-row gap-3">
         <div className="relative flex-1 max-w-md">
-          <Search className="absolute left-4 top-1/2 -translate-y-1/2 w-4 h-4 text-[var(--color-text-faint)]" />
+          <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-neutral-400 pointer-events-none" />
           <Input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Buscar formulário por nome ou descrição..."
-            className="pl-11 rounded-full"
+            className="pl-10"
           />
         </div>
         <Select
@@ -735,9 +758,9 @@ export default function FormulariosPage() {
       </div>
 
       {forms === null ? (
-        <p className="text-sm text-[var(--color-text-muted)]">Carregando...</p>
+        <p className="text-sm text-neutral-400">Carregando...</p>
       ) : filtered.length === 0 ? (
-        <Card className="p-10 text-center text-sm text-[var(--color-text-muted)]">
+        <Card className="p-10 text-center text-sm text-neutral-400">
           Nenhum formulário cadastrado.
         </Card>
       ) : (
@@ -745,83 +768,82 @@ export default function FormulariosPage() {
           {filtered.map((f) => {
             const qCount = f.questions_count ?? (f.questions ? f.questions.length : 0);
             return (
-              <Card key={f.id} className="p-5 flex flex-col gap-3 animate-in hover:border-white/20 transition-all">
+              <Card key={f.id} className="p-5 flex flex-col gap-3">
                 <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5 flex-wrap">
-                    <span className="text-[10px] font-bold uppercase tracking-wider px-2.5 py-1 rounded-full bg-[var(--color-primary-dim)] text-[var(--color-primary)]">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="text-[10px] font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-md bg-red-500/12 border border-red-500/25 text-red-300">
                       {f.category}
                     </span>
-                    {qCount > 0 ? (
-                      <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 inline-flex items-center gap-1">
-                        <Sparkles className="w-2.5 h-2.5" />
-                        {qCount} pergunta{qCount > 1 ? 's' : ''} nativa{qCount > 1 ? 's' : ''}
-                      </span>
-                    ) : (
-                      <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-blue-500/10 border border-blue-500/20 text-blue-400">
-                        Formulário Gestão
+                    {qCount > 0 && (
+                      <span className="text-[11px] font-mono text-neutral-400">
+                        {qCount} pergunta{qCount > 1 ? 's' : ''}
                       </span>
                     )}
-                    <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-sky-500/10 border border-sky-500/25 text-sky-300">
-                      Link Público · Sem Login
-                    </span>
                   </div>
                   <div className="flex items-center gap-1 shrink-0">
                     {canEdit && (
                       <button
+                        type="button"
                         onClick={() => openEdit(f)}
                         aria-label="Editar formulário"
-                        className="w-8 h-8 rounded-full flex items-center justify-center text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-white/[0.07]"
+                        className="w-8 h-8 rounded-lg flex items-center justify-center text-neutral-400 hover:text-white hover:bg-white/[0.07] cursor-pointer"
                       >
                         <Pencil className="w-3.5 h-3.5" />
                       </button>
                     )}
                     {canDelete && (
                       <button
+                        type="button"
                         onClick={() => deleteForm(f)}
                         aria-label="Excluir formulário"
-                        className="w-8 h-8 rounded-full flex items-center justify-center text-[var(--color-text-muted)] hover:text-[var(--color-danger)] hover:bg-[var(--color-danger-dim)]"
+                        className="w-8 h-8 rounded-lg flex items-center justify-center text-neutral-400 hover:text-red-400 hover:bg-red-500/12 cursor-pointer"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
                     )}
                   </div>
                 </div>
-                <h4 className="font-bold text-base leading-snug">{f.title}</h4>
-                <p className="text-xs text-[var(--color-text-muted)] line-clamp-2">
+
+                <h4 className="font-bold text-base leading-snug text-white">{f.title}</h4>
+                <p className="text-xs text-neutral-400 line-clamp-2">
                   {f.description || 'Sem instruções adicionais.'}
                 </p>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mt-auto pt-3 border-t border-white/5">
+
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mt-auto pt-3 border-t border-white/[0.06]">
                   <a
                     href={`/f/${(f.slug || String(f.id)).trim()}`}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="h-9 rounded-full bg-white/[0.04] border border-white/10 flex items-center justify-center gap-1 text-xs font-semibold text-[var(--color-text-muted)] hover:text-white hover:bg-white/[0.08] transition-colors"
-                    title="Abrir link público de resposta do formulário (sem login)"
+                    className="h-9 rounded-xl bg-white/[0.04] border border-white/10 flex items-center justify-center gap-1 text-xs font-semibold text-neutral-300 hover:text-white hover:bg-white/[0.08] transition-colors"
+                    title="Abrir link público de resposta do formulário"
                   >
-                    <ExternalLink className="w-3.5 h-3.5 text-blue-400" /> Abrir
+                    <ExternalLink className="w-3.5 h-3.5 text-sky-400" /> Abrir
                   </a>
                   <button
+                    type="button"
                     onClick={() => copyLink(f)}
-                    className="h-9 rounded-full bg-white/[0.04] border border-white/10 flex items-center justify-center gap-1 text-xs font-semibold text-[var(--color-text-muted)] hover:text-white hover:bg-white/[0.08] transition-colors"
-                    title="Copiar link oficial do formulário para técnicos"
+                    className="h-9 rounded-xl bg-white/[0.04] border border-white/10 flex items-center justify-center gap-1 text-xs font-semibold text-neutral-300 hover:text-white hover:bg-white/[0.08] transition-colors cursor-pointer"
+                    title="Copiar link oficial do formulário"
                   >
                     <Copy className="w-3.5 h-3.5" /> Copiar
                   </button>
                   <button
+                    type="button"
                     onClick={() => openResponses(f)}
-                    className="h-9 rounded-full bg-[var(--color-primary-dim)] border border-[var(--color-primary)]/20 flex items-center justify-center gap-1 text-xs font-semibold text-[var(--color-primary)] hover:bg-[var(--color-primary)]/25 transition-colors"
+                    className="h-9 rounded-xl bg-red-500/12 border border-red-500/25 flex items-center justify-center gap-1 text-xs font-semibold text-red-300 hover:bg-red-500/20 transition-colors cursor-pointer"
                     title="Visualizar respostas e evidências"
                   >
                     <FileText className="w-3.5 h-3.5" /> Respostas
                   </button>
                   <button
+                    type="button"
                     onClick={() => {
                       window.location.href = `/api/forms/${f.id}/responses/export`;
                     }}
-                    className="h-9 rounded-full bg-emerald-500/10 border border-emerald-500/25 flex items-center justify-center gap-1 text-xs font-semibold text-emerald-400 hover:bg-emerald-500/20 hover:text-emerald-300 transition-colors"
+                    className="h-9 rounded-xl bg-emerald-500/10 border border-emerald-500/25 flex items-center justify-center gap-1 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/20 transition-colors cursor-pointer"
                     title="Exportar respostas para CSV (Excel)"
                   >
-                    <Download className="w-3.5 h-3.5 text-emerald-400" /> Exportar
+                    <Download className="w-3.5 h-3.5" /> Exportar
                   </button>
                 </div>
               </Card>
@@ -847,17 +869,18 @@ export default function FormulariosPage() {
         }
       >
         {error && (
-          <div className="mb-4 rounded-xl border border-[var(--color-danger)]/30 bg-[var(--color-danger-dim)] px-4 py-3 text-sm text-[var(--color-danger)]">
-            {error}
+          <div className="mb-4">
+            <StatusNotice type="error" message={error} onDismiss={() => setError(null)} />
           </div>
         )}
-        <div className="mb-4 p-3.5 rounded-xl bg-gradient-to-br from-red-950/20 via-white/[0.02] to-transparent border border-white/10">
+
+        <div className="mb-4 p-3.5 rounded-xl bg-white/[0.02] border border-white/10">
           <label className="text-xs font-bold text-white flex items-center gap-1.5 mb-1">
-            <Sparkles className="w-3.5 h-3.5 text-amber-400" />
-            Importar Google Forms ou Microsoft Forms (Gera Formulário Nativo)
+            <LinkIcon className="w-3.5 h-3.5 text-red-400" />
+            Importar Google ou Microsoft Forms
           </label>
-          <p className="text-[11px] text-[var(--color-text-muted)] mb-2.5">
-            Cole a URL pública do Google Forms ou Microsoft Forms para extrair as perguntas. O formulário gerado será 100% nativo do Gestão, sem links externos.
+          <p className="text-[11px] text-neutral-400 mb-2.5">
+            Cole a URL pública para extrair as perguntas e gerar um formulário nativo do Gestão.
           </p>
           <div className="flex flex-col sm:flex-row gap-2">
             <Input
@@ -868,19 +891,12 @@ export default function FormulariosPage() {
             />
             <Button
               type="button"
-              variant="ghost"
+              variant="outline"
               disabled={isConverting || !form.link.trim()}
               onClick={handleConvertGoogleForm}
-              className="whitespace-nowrap px-4 shrink-0 text-xs font-semibold border border-white/10 hover:border-white/20 bg-white/[0.04]"
+              className="whitespace-nowrap px-4 shrink-0 text-xs"
             >
-              {isConverting ? (
-                <>Convertendo...</>
-              ) : (
-                <>
-                  <Sparkles className="w-3.5 h-3.5 text-amber-400" />
-                  Importar Perguntas
-                </>
-              )}
+              {isConverting ? 'Convertendo...' : 'Importar Perguntas'}
             </Button>
           </div>
         </div>
@@ -909,15 +925,15 @@ export default function FormulariosPage() {
           <div
             className={`rounded-xl p-3 text-xs border mb-3 ${
               conversionStatus.success
-                ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
-                : 'bg-rose-500/10 border-rose-500/30 text-rose-300'
+                ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-300'
+                : 'bg-red-500/10 border-red-500/25 text-red-300'
             }`}
           >
             <div className="font-semibold flex items-center gap-1.5">
               {conversionStatus.success ? (
                 <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
               ) : (
-                <X className="w-4 h-4 text-rose-400 shrink-0" />
+                <X className="w-4 h-4 text-red-400 shrink-0" />
               )}
               {conversionStatus.message}
             </div>
@@ -955,7 +971,7 @@ export default function FormulariosPage() {
         </Field>
       </Modal>
 
-      {/* MODAL DE RESPOSTAS — VISUALIZAÇÃO EM PLANILHA E CARTÕES DIDÁTICOS */}
+      {/* MODAL DE RESPOSTAS */}
       <Modal
         open={!!responsesModal}
         onClose={() => setResponsesModal(null)}
@@ -963,11 +979,9 @@ export default function FormulariosPage() {
         maxWidth="max-w-[96vw] sm:max-w-7xl"
         footer={
           <div className="w-full flex flex-col sm:flex-row items-center justify-between gap-3">
-            <div className="text-xs text-[var(--color-text-faint)] flex items-center gap-2">
-              <Sparkles className="w-3.5 h-3.5 text-[var(--color-primary)]" />
-              <span>
-                Mostrando <b>{filteredResponses.length}</b> de <b>{responses?.length || 0}</b> resposta(s)
-              </span>
+            <div className="text-xs text-neutral-400">
+              Mostrando <strong className="text-white">{filteredResponses.length}</strong> de{' '}
+              <strong className="text-white">{responses?.length || 0}</strong> resposta(s)
             </div>
             <div className="flex items-center gap-2 w-full sm:w-auto justify-end">
               <Button
@@ -986,148 +1000,117 @@ export default function FormulariosPage() {
                   if (responsesModal) window.location.href = `/api/forms/${responsesModal.id}/responses/export`;
                 }}
               >
-                <Download className="w-4 h-4" /> Exportar CSV
+                <Download className="w-4 h-4 text-emerald-400" /> Exportar CSV
               </Button>
             </div>
           </div>
         }
       >
+        {responsesNotice && (
+          <div className="mb-3">
+            <StatusNotice
+              type={responsesNotice.type}
+              message={responsesNotice.message}
+              onDismiss={() => setResponsesNotice(null)}
+            />
+          </div>
+        )}
+
         {responses === null ? (
-          <div className="py-12 text-center text-sm text-[var(--color-text-muted)] flex flex-col items-center gap-2">
-            <div className="w-6 h-6 border-2 border-[var(--color-primary)] border-t-transparent rounded-full animate-spin" />
+          <div className="py-12 text-center text-sm text-neutral-400 flex flex-col items-center gap-2">
+            <div className="w-6 h-6 border-2 border-red-500 border-t-transparent rounded-full animate-spin" />
             <span>Carregando respostas enviadas...</span>
           </div>
         ) : responses.length === 0 ? (
           <div className="py-16 text-center">
-            <div className="w-12 h-12 rounded-2xl bg-white/[0.04] border border-white/10 flex items-center justify-center mx-auto mb-3 text-[var(--color-text-faint)]">
+            <div className="w-12 h-12 rounded-xl bg-white/[0.04] border border-white/10 flex items-center justify-center mx-auto mb-3 text-neutral-500">
               <FileText className="w-6 h-6" />
             </div>
             <h4 className="font-bold text-sm text-white">Nenhuma resposta registrada</h4>
-            <p className="text-xs text-[var(--color-text-muted)] max-w-sm mx-auto mt-1">
+            <p className="text-xs text-neutral-400 max-w-sm mx-auto mt-1">
               Compartilhe o link do formulário com a equipe para receber vistorias e evidências.
             </p>
           </div>
         ) : (
           <div className="space-y-4">
-            {/* BARRA DE ESTATÍSTICAS DIDÁTICAS */}
-            <div className="grid grid-cols-3 gap-2.5 p-3 rounded-2xl bg-white/[0.02] border border-white/5">
-              <div className="flex items-center gap-3 p-2 rounded-xl bg-black/20">
-                <div className="w-8 h-8 rounded-lg bg-[var(--color-primary-dim)] text-[var(--color-primary)] flex items-center justify-center font-bold text-xs">
-                  <Layers className="w-4 h-4" />
-                </div>
+            {/* Resumo compacto */}
+            <div className="grid grid-cols-3 rounded-xl bg-white/[0.02] border border-white/[0.08] divide-x divide-white/[0.08]">
+              <div className="px-4 py-3 flex items-center gap-3">
+                <Layers className="w-4 h-4 text-red-400 shrink-0" />
                 <div>
-                  <p className="text-[10px] uppercase font-bold tracking-wider text-[var(--color-text-faint)]">
+                  <p className="text-[10px] uppercase font-bold tracking-wider text-neutral-400">
                     Total Envios
                   </p>
-                  <p className="text-sm font-extrabold text-white">{stats.total}</p>
+                  <p className="text-base font-bold font-mono text-white">{stats.total}</p>
                 </div>
               </div>
 
-              <div className="flex items-center gap-3 p-2 rounded-xl bg-black/20">
-                <div className="w-8 h-8 rounded-lg bg-emerald-500/10 text-emerald-400 flex items-center justify-center font-bold text-xs">
-                  <User className="w-4 h-4" />
-                </div>
+              <div className="px-4 py-3 flex items-center gap-3">
+                <User className="w-4 h-4 text-emerald-400 shrink-0" />
                 <div>
-                  <p className="text-[10px] uppercase font-bold tracking-wider text-[var(--color-text-faint)]">
+                  <p className="text-[10px] uppercase font-bold tracking-wider text-neutral-400">
                     Técnicos
                   </p>
-                  <p className="text-sm font-extrabold text-white">{stats.techs}</p>
+                  <p className="text-base font-bold font-mono text-white">{stats.techs}</p>
                 </div>
               </div>
 
-              <div className="flex items-center gap-3 p-2 rounded-xl bg-black/20">
-                <div className="w-8 h-8 rounded-lg bg-cyan-500/10 text-cyan-400 flex items-center justify-center font-bold text-xs">
-                  <Camera className="w-4 h-4" />
-                </div>
+              <div className="px-4 py-3 flex items-center gap-3">
+                <Camera className="w-4 h-4 text-sky-400 shrink-0" />
                 <div>
-                  <p className="text-[10px] uppercase font-bold tracking-wider text-[var(--color-text-faint)]">
+                  <p className="text-[10px] uppercase font-bold tracking-wider text-neutral-400">
                     Fotos Anexadas
                   </p>
-                  <p className="text-sm font-extrabold text-white">{stats.photos}</p>
+                  <p className="text-base font-bold font-mono text-white">{stats.photos}</p>
                 </div>
               </div>
             </div>
 
-            {/* BARRA DE FILTRO, PESQUISA E ALTERNÂNCIA DE VISUALIZAÇÃO */}
+            {/* Barra de pesquisa e alternância */}
             <div className="flex flex-wrap items-center justify-between gap-2.5">
               <div className="relative flex-1 min-w-[240px]">
-                <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-[var(--color-text-faint)]" />
+                <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-neutral-400 pointer-events-none" />
                 <Input
                   value={responseSearch}
                   onChange={(e) => setResponseSearch(e.target.value)}
                   placeholder="Pesquisar por técnico, WFC, node, task TOA, cidade ou termo..."
-                  className="pl-9 h-9 text-xs rounded-xl"
+                  className="pl-9 h-9 text-xs"
                 />
               </div>
 
               <div className="flex items-center gap-2 shrink-0">
-                {/* Seletor de visualização (Planilha vs Cartões) */}
-                <div className="flex items-center rounded-xl bg-white/[0.04] p-0.5 border border-white/10">
-                  <button
-                    type="button"
-                    onClick={() => setResponseViewMode('table')}
-                    className={`h-8 px-3 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all ${
-                      responseViewMode === 'table'
-                        ? 'bg-[var(--color-primary)] text-white shadow-sm'
-                        : 'text-[var(--color-text-muted)] hover:text-white'
-                    }`}
-                    title="Visualização tipo planilha"
-                  >
-                    <TableIcon className="w-3.5 h-3.5" />
-                    <span>Planilha</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setResponseViewMode('cards')}
-                    className={`h-8 px-3 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all ${
-                      responseViewMode === 'cards'
-                        ? 'bg-[var(--color-primary)] text-white shadow-sm'
-                        : 'text-[var(--color-text-muted)] hover:text-white'
-                    }`}
-                    title="Visualização em cartões"
-                  >
-                    <Layers className="w-3.5 h-3.5" />
-                    <span>Cartões</span>
-                  </button>
-                </div>
+                <SegmentedControl
+                  value={responseViewMode}
+                  onChange={setResponseViewMode}
+                  options={[
+                    { id: 'table', label: 'Planilha' },
+                    { id: 'cards', label: 'Cartões' },
+                  ]}
+                />
 
-                <button
-                  type="button"
+                <Button
+                  variant="outline"
                   onClick={() => setResponseSortNewest(!responseSortNewest)}
-                  className="h-8 px-3 rounded-xl bg-white/[0.03] border border-white/10 text-xs font-semibold text-[var(--color-text-muted)] hover:text-white flex items-center gap-1.5 transition-colors shrink-0"
+                  className="h-9 px-3 text-xs"
                   title="Alternar ordenação por data"
                 >
                   <ArrowUpDown className="w-3.5 h-3.5" />
                   <span>{responseSortNewest ? 'Mais recentes' : 'Mais antigos'}</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (responsesModal) window.location.href = `/api/forms/${responsesModal.id}/responses/export`;
-                  }}
-                  className="h-8 px-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-xs font-semibold text-emerald-400 hover:bg-emerald-500/20 flex items-center gap-1.5 transition-colors shrink-0"
-                  title="Exportar respostas para CSV (Excel)"
-                >
-                  <Download className="w-3.5 h-3.5 text-emerald-400" />
-                  <span>Exportar CSV</span>
-                </button>
+                </Button>
               </div>
             </div>
 
-            {/* CONTEÚDO PRINCIPAL: MODO PLANILHA OU MODO CARTÕES */}
             {filteredResponses.length === 0 ? (
-              <div className="p-8 text-center text-xs text-[var(--color-text-muted)] rounded-2xl bg-white/[0.02] border border-white/5">
-                Nenhum registro encontrado para a busca "{responseSearch}".
+              <div className="p-8 text-center text-xs text-neutral-400 rounded-xl bg-white/[0.02] border border-white/[0.08]">
+                Nenhum registro encontrado para a busca &ldquo;{responseSearch}&rdquo;.
               </div>
             ) : responseViewMode === 'table' ? (
-              /* MODO PLANILHA (TABELA INTERATIVA COM BOTÃO EDITAR) */
-              <div className="rounded-2xl border border-white/10 bg-black/40 overflow-hidden shadow-xl">
+              <div className="rounded-xl border border-white/[0.08] bg-white/[0.02] overflow-hidden">
                 <div className="overflow-x-auto max-h-[58vh]">
                   <table className="w-full text-left border-collapse text-xs">
-                    <thead className="sticky top-0 z-20 bg-[#0d121d] border-b border-white/10 text-[var(--color-text-faint)] uppercase text-[10px] font-bold tracking-wider">
+                    <thead className="sticky top-0 z-20 bg-[#090C13] border-b border-white/10 text-neutral-400 uppercase text-[10px] font-bold tracking-wider">
                       <tr>
-                        <th className="py-3 px-3 w-28 text-center sticky left-0 z-30 bg-[#0d121d] border-r border-white/10 shadow-[2px_0_6px_rgba(0,0,0,0.4)]">
+                        <th className="py-3 px-3 w-28 text-center sticky left-0 z-30 bg-[#090C13] border-r border-white/10">
                           Ações
                         </th>
                         <th className="py-3 px-3 whitespace-nowrap">ID</th>
@@ -1141,7 +1124,7 @@ export default function FormulariosPage() {
                               key={colKey}
                               className={`py-3 px-3 whitespace-nowrap ${
                                 isWfc
-                                  ? 'bg-amber-500/10 text-amber-300 font-extrabold border-x border-amber-500/20'
+                                  ? 'bg-amber-500/10 text-amber-300 font-bold border-x border-amber-500/20'
                                   : ''
                               }`}
                             >
@@ -1154,166 +1137,157 @@ export default function FormulariosPage() {
                         })}
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-white/5">
-                      {filteredResponses.map((r) => {
-                        return (
-                          <tr key={r.id} className="hover:bg-white/[0.04] transition-colors group">
-                            {/* Ações sticky com botão Editar */}
-                            <td className="py-2.5 px-3 sticky left-0 z-10 bg-[#0a0e17] group-hover:bg-[#121824] border-r border-white/10 shadow-[2px_0_6px_rgba(0,0,0,0.4)] text-center">
-                              <div className="flex items-center justify-center gap-1.5">
-                                <button
-                                  type="button"
-                                  onClick={() => openEditResponse(r)}
-                                  className="h-7 px-2.5 rounded-lg bg-[var(--color-primary-dim)] hover:bg-[var(--color-primary)] text-[var(--color-primary)] hover:text-white text-xs font-semibold flex items-center gap-1 border border-[var(--color-primary)]/30 transition-all shadow-sm"
-                                  title="Editar informações / Controle de WFC"
-                                >
-                                  <Pencil className="w-3 h-3" />
-                                  <span>Editar</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => handleDeleteResponse(r)}
-                                  className="w-7 h-7 rounded-lg text-[var(--color-text-faint)] hover:text-red-400 hover:bg-red-500/10 flex items-center justify-center transition-colors"
-                                  title="Excluir resposta"
-                                >
-                                  <Trash2 className="w-3 h-3" />
-                                </button>
-                              </div>
-                            </td>
+                    <tbody className="divide-y divide-white/[0.06]">
+                      {filteredResponses.map((r) => (
+                        <tr key={r.id} className="hover:bg-white/[0.03] transition-colors group">
+                          <td className="py-2.5 px-3 sticky left-0 z-10 bg-[#090C13] border-r border-white/10 text-center">
+                            <div className="flex items-center justify-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => openEditResponse(r)}
+                                className="h-7 px-2.5 rounded-lg bg-red-500/12 hover:bg-[#e20613] text-red-300 hover:text-white text-xs font-semibold flex items-center gap-1 border border-red-500/25 transition-colors cursor-pointer"
+                                title="Editar informações / Controle de WFC"
+                              >
+                                <Pencil className="w-3 h-3" />
+                                <span>Editar</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteResponse(r)}
+                                className="w-7 h-7 rounded-lg text-neutral-500 hover:text-red-400 hover:bg-red-500/12 flex items-center justify-center transition-colors cursor-pointer"
+                                title="Excluir resposta"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                              </button>
+                            </div>
+                          </td>
 
-                            <td className="py-2.5 px-3 font-mono text-[11px] text-[var(--color-text-faint)]">
-                              #{r.id}
-                            </td>
+                          <td className="py-2.5 px-3 font-mono text-[11px] text-neutral-400">
+                            #{r.id}
+                          </td>
 
-                            <td className="py-2.5 px-3 whitespace-nowrap text-[var(--color-text-muted)]">
-                              {formatSubmissionDate(r.submitted_at)}
-                            </td>
+                          <td className="py-2.5 px-3 whitespace-nowrap text-neutral-300">
+                            {formatSubmissionDate(r.submitted_at)}
+                          </td>
 
-                            <td className="py-2.5 px-3 whitespace-nowrap font-bold text-white">
-                              <div className="flex items-center gap-2">
-                                <div className="w-6 h-6 rounded-md bg-[var(--color-primary-dim)] text-[var(--color-primary)] flex items-center justify-center text-[10px] font-extrabold">
-                                  {(r.technician_name || 'T')[0].toUpperCase()}
-                                </div>
-                                <span>{r.technician_name || 'Anônimo'}</span>
-                              </div>
-                            </td>
+                          <td className="py-2.5 px-3 whitespace-nowrap font-semibold text-white">
+                            {r.technician_name || 'Anônimo'}
+                          </td>
 
-                            <td className="py-2.5 px-3 whitespace-nowrap text-[var(--color-text-faint)] text-[11px]">
-                              {r.technician_email || '-'}
-                            </td>
+                          <td className="py-2.5 px-3 whitespace-nowrap text-neutral-400 text-[11px]">
+                            {r.technician_email || '-'}
+                          </td>
 
-                            {dynamicColumns.map((colKey) => {
-                              const rawVal = r.answers[colKey];
-                              const isWfc = colKey.toLowerCase().includes('wfc');
-                              const isHfc = colKey.toLowerCase().includes('hfc');
-                              const isPhoto = isPhotoField(rawVal);
+                          {dynamicColumns.map((colKey) => {
+                            const rawVal = r.answers[colKey];
+                            const isWfc = colKey.toLowerCase().includes('wfc');
+                            const isHfc = colKey.toLowerCase().includes('hfc');
+                            const isPhoto = isPhotoField(rawVal);
 
-                              if (isWfc) {
-                                const strVal = String(rawVal || '').trim();
-                                return (
-                                  <td
-                                    key={colKey}
-                                    className="py-2.5 px-3 whitespace-nowrap bg-amber-500/[0.03] border-x border-amber-500/15"
-                                  >
-                                    {strVal ? (
-                                      <div className="flex items-center gap-1.5">
-                                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-amber-500/15 text-amber-300 font-bold border border-amber-500/30 text-xs shadow-sm">
-                                          <ShieldCheck className="w-3 h-3 text-amber-400 shrink-0" />
-                                          <span>{strVal}</span>
-                                        </span>
-                                        <button
-                                          type="button"
-                                          onClick={() => openEditResponse(r)}
-                                          className="text-[var(--color-text-faint)] hover:text-amber-300 p-1 rounded"
-                                          title="Editar WFC"
-                                        >
-                                          <Pencil className="w-2.5 h-2.5" />
-                                        </button>
-                                      </div>
-                                    ) : (
-                                      <button
-                                        type="button"
-                                        onClick={() => openEditResponse(r)}
-                                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] text-amber-400/80 hover:text-amber-200 bg-amber-500/5 hover:bg-amber-500/15 border border-dashed border-amber-500/30 transition-colors"
-                                        title="Clique para preencher WFC interno"
-                                      >
-                                        <Plus className="w-3 h-3" />
-                                        <span>Preencher WFC</span>
-                                      </button>
-                                    )}
-                                  </td>
-                                );
-                              }
-
-                              if (isHfc) {
-                                const strVal = String(rawVal || '').trim();
-                                return (
-                                  <td key={colKey} className="py-2.5 px-3 whitespace-nowrap">
-                                    {strVal.toUpperCase() === 'HFC' ? (
-                                      <span className="px-2.5 py-0.5 rounded-full bg-blue-500/15 text-blue-400 font-bold border border-blue-500/30 text-[11px]">
-                                        HFC
-                                      </span>
-                                    ) : strVal.toUpperCase() === 'FIBRA' ? (
-                                      <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 font-bold border border-emerald-500/30 text-[11px]">
-                                        Fibra
-                                      </span>
-                                    ) : (
-                                      <span className="text-white/80">{strVal || '-'}</span>
-                                    )}
-                                  </td>
-                                );
-                              }
-
-                              if (isPhoto) {
-                                const urls = extractPhotoUrls(rawVal);
-                                return (
-                                  <td key={colKey} className="py-2.5 px-3 whitespace-nowrap">
-                                    {urls.length === 0 ? (
-                                      <span className="text-[var(--color-text-faint)]">-</span>
-                                    ) : (
-                                      <div className="flex items-center gap-1.5">
-                                        {urls.slice(0, 3).map((u, i) => (
-                                          <img
-                                            key={i}
-                                            src={u}
-                                            alt="Evidência"
-                                            onClick={() => setPreviewPhotoUrl(u)}
-                                            className="w-7 h-7 rounded object-cover border border-white/20 hover:scale-110 transition-transform cursor-pointer shadow-sm"
-                                            title="Clique para ampliar foto"
-                                          />
-                                        ))}
-                                        {urls.length > 3 && (
-                                          <span className="text-[10px] font-bold text-[var(--color-text-faint)]">
-                                            +{urls.length - 3}
-                                          </span>
-                                        )}
-                                      </div>
-                                    )}
-                                  </td>
-                                );
-                              }
-
-                              const strVal = Array.isArray(rawVal) ? rawVal.join(', ') : String(rawVal || '');
+                            if (isWfc) {
+                              const strVal = String(rawVal || '').trim();
                               return (
                                 <td
                                   key={colKey}
-                                  className="py-2.5 px-3 whitespace-nowrap max-w-[240px] truncate text-white/90"
-                                  title={strVal}
+                                  className="py-2.5 px-3 whitespace-nowrap bg-amber-500/[0.03] border-x border-amber-500/15"
                                 >
-                                  {strVal.trim() || '-'}
+                                  {strVal ? (
+                                    <div className="flex items-center gap-1.5">
+                                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/12 text-amber-300 font-semibold border border-amber-500/25 text-xs">
+                                        <ShieldCheck className="w-3 h-3 text-amber-400 shrink-0" />
+                                        <span>{strVal}</span>
+                                      </span>
+                                      <button
+                                        type="button"
+                                        onClick={() => openEditResponse(r)}
+                                        className="text-neutral-400 hover:text-amber-300 p-1 rounded cursor-pointer"
+                                        title="Editar WFC"
+                                      >
+                                        <Pencil className="w-2.5 h-2.5" />
+                                      </button>
+                                    </div>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      onClick={() => openEditResponse(r)}
+                                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] text-amber-400/80 hover:text-amber-200 bg-amber-500/5 hover:bg-amber-500/15 border border-dashed border-amber-500/30 transition-colors cursor-pointer"
+                                      title="Clique para preencher WFC interno"
+                                    >
+                                      <Plus className="w-3 h-3" />
+                                      <span>Preencher WFC</span>
+                                    </button>
+                                  )}
                                 </td>
                               );
-                            })}
-                          </tr>
-                        );
-                      })}
+                            }
+
+                            if (isHfc) {
+                              const strVal = String(rawVal || '').trim();
+                              return (
+                                <td key={colKey} className="py-2.5 px-3 whitespace-nowrap">
+                                  {strVal.toUpperCase() === 'HFC' ? (
+                                    <span className="px-2 py-0.5 rounded-md bg-sky-500/12 text-sky-300 font-semibold border border-sky-500/25 text-[11px]">
+                                      HFC
+                                    </span>
+                                  ) : strVal.toUpperCase() === 'FIBRA' ? (
+                                    <span className="px-2 py-0.5 rounded-md bg-emerald-500/12 text-emerald-300 font-semibold border border-emerald-500/25 text-[11px]">
+                                      Fibra
+                                    </span>
+                                  ) : (
+                                    <span className="text-neutral-200">{strVal || '-'}</span>
+                                  )}
+                                </td>
+                              );
+                            }
+
+                            if (isPhoto) {
+                              const urls = extractPhotoUrls(rawVal);
+                              return (
+                                <td key={colKey} className="py-2.5 px-3 whitespace-nowrap">
+                                  {urls.length === 0 ? (
+                                    <span className="text-neutral-500">-</span>
+                                  ) : (
+                                    <div className="flex items-center gap-1.5">
+                                      {urls.slice(0, 3).map((u, i) => (
+                                        <img
+                                          key={i}
+                                          src={u}
+                                          alt="Evidência"
+                                          onClick={() => setPreviewPhotoUrl(u)}
+                                          className="w-7 h-7 rounded object-cover border border-white/20 hover:scale-110 transition-transform cursor-pointer"
+                                          title="Clique para ampliar foto"
+                                        />
+                                      ))}
+                                      {urls.length > 3 && (
+                                        <span className="text-[10px] font-bold text-neutral-400">
+                                          +{urls.length - 3}
+                                        </span>
+                                      )}
+                                    </div>
+                                  )}
+                                </td>
+                              );
+                            }
+
+                            const strVal = Array.isArray(rawVal) ? rawVal.join(', ') : String(rawVal || '');
+                            return (
+                              <td
+                                key={colKey}
+                                className="py-2.5 px-3 whitespace-nowrap max-w-[240px] truncate text-neutral-200"
+                                title={strVal}
+                              >
+                                {strVal.trim() || '-'}
+                              </td>
+                            );
+                          })}
+                        </tr>
+                      ))}
                     </tbody>
                   </table>
                 </div>
               </div>
             ) : (
-              /* MODO CARTÕES DIDÁTICOS */
-              <div className="space-y-4 max-h-[58vh] overflow-y-auto pr-1">
+              <div className="space-y-3 max-h-[58vh] overflow-y-auto pr-1">
                 {filteredResponses.map((r) => {
                   const photoSections: { key: string; label: string; urls: string[] }[] = [];
                   const textSections: { key: string; label: string; value: string }[] = [];
@@ -1342,39 +1316,33 @@ export default function FormulariosPage() {
                   });
 
                   return (
-                    <Card
-                      key={r.id}
-                      className="p-5 flex flex-col gap-4 border border-white/10 hover:border-white/20 transition-all rounded-2xl bg-black/40 shadow-lg"
-                    >
-                      {/* HEADER DO CARD COM BOTÃO EDITAR */}
-                      <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-white/5">
-                        <div className="flex items-center gap-3">
-                          <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-[var(--color-primary-dim)] to-white/5 border border-white/10 flex items-center justify-center text-sm font-bold text-white shadow-inner">
+                    <Card key={r.id} className="p-4 flex flex-col gap-3">
+                      <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-white/[0.06]">
+                        <div className="flex items-center gap-2.5">
+                          <div className="w-8 h-8 rounded-lg bg-white/[0.06] border border-white/10 flex items-center justify-center text-xs font-bold text-white">
                             {(r.technician_name || 'T')[0].toUpperCase()}
                           </div>
                           <div>
                             <div className="flex items-center gap-2">
                               <h4 className="font-bold text-sm text-white">{r.technician_name || 'Técnico Anônimo'}</h4>
-                              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-white/[0.06] text-[var(--color-text-faint)] border border-white/10">
-                                #{r.id}
-                              </span>
+                              <span className="text-[10px] font-mono text-neutral-400">#{r.id}</span>
                             </div>
                             {r.technician_email && (
-                              <p className="text-[11px] text-[var(--color-text-faint)]">{r.technician_email}</p>
+                              <p className="text-[11px] text-neutral-400">{r.technician_email}</p>
                             )}
                           </div>
                         </div>
 
                         <div className="flex items-center gap-2">
-                          <div className="flex items-center gap-1 text-[11px] text-[var(--color-text-faint)] bg-white/[0.02] border border-white/5 px-2.5 py-1 rounded-full">
-                            <Calendar className="w-3 h-3 text-[var(--color-primary)]" />
+                          <div className="flex items-center gap-1 text-[11px] text-neutral-400 px-2 py-1 rounded-lg bg-white/[0.03] border border-white/[0.06]">
+                            <Calendar className="w-3 h-3 text-red-400" />
                             <span>{formatSubmissionDate(r.submitted_at)}</span>
                           </div>
 
                           <button
                             type="button"
                             onClick={() => openEditResponse(r)}
-                            className="h-7 px-2.5 rounded-full bg-[var(--color-primary-dim)] hover:bg-[var(--color-primary)] text-[var(--color-primary)] hover:text-white border border-[var(--color-primary)]/30 text-[11px] font-semibold flex items-center gap-1 transition-all"
+                            className="h-7 px-2.5 rounded-lg bg-red-500/12 hover:bg-[#e20613] text-red-300 hover:text-white border border-red-500/25 text-[11px] font-semibold flex items-center gap-1 transition-colors cursor-pointer"
                             title="Editar resposta"
                           >
                             <Pencil className="w-3 h-3" />
@@ -1384,7 +1352,7 @@ export default function FormulariosPage() {
                           <button
                             type="button"
                             onClick={() => copyResponseSummary(r)}
-                            className="h-7 px-2.5 rounded-full bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-[11px] font-medium text-[var(--color-text-muted)] hover:text-white flex items-center gap-1 transition-colors"
+                            className="h-7 px-2.5 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-[11px] font-medium text-neutral-300 hover:text-white flex items-center gap-1 transition-colors cursor-pointer"
                             title="Copiar dados desta resposta"
                           >
                             {copiedId === r.id ? (
@@ -1402,9 +1370,8 @@ export default function FormulariosPage() {
                         </div>
                       </div>
 
-                      {/* GRADE DE CAMPOS */}
                       {textSections.length > 0 && (
-                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
                           {textSections.map(({ key, label, value }) => {
                             const isAddress = label.toLowerCase().includes('endereço') || label.toLowerCase().includes('rua');
                             const isWfc = label.toLowerCase().includes('wfc');
@@ -1413,28 +1380,28 @@ export default function FormulariosPage() {
                             return (
                               <div
                                 key={key}
-                                className={`p-3 rounded-xl border flex flex-col justify-between ${
+                                className={`p-2.5 rounded-xl border flex flex-col justify-between ${
                                   isWfc
-                                    ? 'bg-amber-500/10 border-amber-500/30'
-                                    : 'bg-white/[0.02] border-white/5'
+                                    ? 'bg-amber-500/10 border-amber-500/25'
+                                    : 'bg-white/[0.02] border-white/[0.06]'
                                 } ${isAddress ? 'sm:col-span-2 lg:col-span-2' : ''}`}
                               >
                                 <span
                                   className={`text-[10px] font-bold uppercase tracking-wider mb-1 flex items-center gap-1 ${
-                                    isWfc ? 'text-amber-300' : 'text-[var(--color-text-faint)]'
+                                    isWfc ? 'text-amber-300' : 'text-neutral-400'
                                   }`}
                                 >
                                   {isWfc ? <ShieldCheck className="w-3 h-3 text-amber-400" /> : null}
-                                  {isAddress ? <MapPin className="w-3 h-3 text-cyan-400" /> : null}
+                                  {isAddress ? <MapPin className="w-3 h-3 text-sky-400" /> : null}
                                   {label}
                                 </span>
-                                <span className="text-xs font-semibold text-white/90 break-words">
+                                <span className="text-xs font-semibold text-white break-words">
                                   {isHfc && value.toUpperCase() === 'HFC' ? (
-                                    <span className="px-2 py-0.5 rounded-full bg-blue-500/20 text-blue-400 border border-blue-500/30 text-[11px]">
+                                    <span className="px-2 py-0.5 rounded-md bg-sky-500/15 text-sky-300 border border-sky-500/25 text-[11px]">
                                       HFC
                                     </span>
                                   ) : isHfc && value.toUpperCase() === 'FIBRA' ? (
-                                    <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 text-[11px]">
+                                    <span className="px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-300 border border-emerald-500/25 text-[11px]">
                                       Fibra
                                     </span>
                                   ) : (
@@ -1447,16 +1414,15 @@ export default function FormulariosPage() {
                         </div>
                       )}
 
-                      {/* SEÇÃO DE FOTOS COM ACCORDION */}
                       {photoSections.map((sec) => (
-                        <div key={sec.key} className="pt-2">
+                        <div key={sec.key} className="pt-1">
                           <div className="flex items-center justify-between mb-2">
                             <span className="text-xs font-bold text-white flex items-center gap-1.5">
-                              <Camera className="w-3.5 h-3.5 text-[var(--color-primary)]" />
+                              <Camera className="w-3.5 h-3.5 text-red-400" />
                               <span>{sec.label}</span>
                             </span>
-                            <span className="text-[11px] text-[var(--color-text-faint)] font-medium">
-                              {sec.urls.length} foto{sec.urls.length > 1 ? 's' : ''} anexada{sec.urls.length > 1 ? 's' : ''}
+                            <span className="text-[11px] text-neutral-400 font-medium">
+                              {sec.urls.length} foto{sec.urls.length > 1 ? 's' : ''}
                             </span>
                           </div>
 
@@ -1480,7 +1446,7 @@ export default function FormulariosPage() {
         )}
       </Modal>
 
-      {/* MODAL DE EDIÇÃO DE RESPOSTA — COM CONTROLE DE WFC E DEMAIS INFORMAÇÕES */}
+      {/* MODAL DE EDIÇÃO DE RESPOSTA */}
       <Modal
         open={!!editingResponse}
         onClose={() => setEditingResponse(null)}
@@ -1498,46 +1464,44 @@ export default function FormulariosPage() {
         }
       >
         {editResponseError && (
-          <div className="mb-4 rounded-xl border border-[var(--color-danger)]/30 bg-[var(--color-danger-dim)] px-4 py-3 text-sm text-[var(--color-danger)]">
-            {editResponseError}
+          <div className="mb-4">
+            <StatusNotice type="error" message={editResponseError} onDismiss={() => setEditResponseError(null)} />
           </div>
         )}
 
         <div className="space-y-4 max-h-[65vh] overflow-y-auto pr-1">
-          {/* Card Especial de Destaque: Controle de WFC (Preenchimento interno) */}
-          <div className="p-4 rounded-xl border border-amber-500/30 bg-amber-500/5 flex flex-col gap-2 shadow-sm">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-bold text-amber-300 flex items-center gap-1.5 uppercase tracking-wide">
-                <ShieldCheck className="w-4 h-4 text-amber-400" />
-                Controle de WFC ( Preenchimento interno )
-              </span>
-              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/30">
-                Uso Interno
-              </span>
+          {showWfcHighlight && (
+            <div className="p-4 rounded-xl border border-amber-500/25 bg-amber-500/[0.06] flex flex-col gap-2">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold text-amber-300 flex items-center gap-1.5 uppercase tracking-wide">
+                  <ShieldCheck className="w-4 h-4 text-amber-400" />
+                  Controle de WFC (Preenchimento interno)
+                </span>
+                <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-300 border border-amber-500/25">
+                  Uso Interno
+                </span>
+              </div>
+              <Input
+                value={String(
+                  editAnswers['Número do WFC'] ||
+                    editAnswers['Numero do WFC'] ||
+                    editAnswers['Controle de WFC ( Preenchimento interno )'] ||
+                    editAnswers['Controle de WFC'] ||
+                    editAnswers['WFC'] ||
+                    '',
+                )}
+                onChange={(e) =>
+                  setEditAnswers((prev) => ({
+                    ...prev,
+                    'Número do WFC': e.target.value,
+                    'Controle de WFC ( Preenchimento interno )': e.target.value,
+                  }))
+                }
+                placeholder="Ex: WFC-2026-9842 / Aprovado / Em Análise"
+                className="border-amber-500/35 focus:border-amber-400"
+              />
             </div>
-            <p className="text-[11px] text-[var(--color-text-muted)]">
-              Insira ou atualize o código / status de controle de WFC para esta vistoria.
-            </p>
-            <Input
-              value={String(
-                editAnswers['Número do WFC'] ||
-                  editAnswers['Numero do WFC'] ||
-                  editAnswers['Controle de WFC ( Preenchimento interno )'] ||
-                  editAnswers['Controle de WFC'] ||
-                  editAnswers['WFC'] ||
-                  ''
-              )}
-              onChange={(e) =>
-                setEditAnswers((prev) => ({
-                  ...prev,
-                  'Número do WFC': e.target.value,
-                  'Controle de WFC ( Preenchimento interno )': e.target.value,
-                }))
-              }
-              placeholder="Ex: WFC-2026-9842 / Aprovado / Em Análise"
-              className="border-amber-500/40 focus:border-amber-400 bg-amber-950/20"
-            />
-          </div>
+          )}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <Field label="Nome do Técnico">
@@ -1557,99 +1521,75 @@ export default function FormulariosPage() {
             </Field>
           </div>
 
-          {/* Mudança 1: Rede HFC ou Fibra */}
-          <Field label="Rede HFC ou Fibra">
-            <div className="flex items-center gap-3">
-              <label className="flex items-center gap-2 cursor-pointer p-2.5 rounded-xl border border-white/10 hover:border-white/20 bg-white/[0.02]">
-                <input
-                  type="radio"
-                  name="edit_hfc_fibra"
-                  value="HFC"
-                  checked={String(editAnswers['Rede HFC ou Fibra'] || editAnswers['HFC ou Fibra'] || '').toUpperCase() === 'HFC'}
-                  onChange={() =>
-                    setEditAnswers((prev) => ({
-                      ...prev,
-                      'Rede HFC ou Fibra': 'HFC',
-                    }))
-                  }
-                  className="w-4 h-4 accent-blue-500"
-                />
-                <span className="text-xs font-bold text-blue-400">HFC</span>
-              </label>
+          {showHfcHighlight && (
+            <Field label="Rede HFC ou Fibra">
+              <SegmentedControl
+                value={
+                  String(editAnswers['Rede HFC ou Fibra'] || editAnswers['HFC ou Fibra'] || '').toUpperCase() === 'HFC'
+                    ? 'HFC'
+                    : String(editAnswers['Rede HFC ou Fibra'] || editAnswers['HFC ou Fibra'] || '').toUpperCase() === 'FIBRA'
+                      ? 'Fibra'
+                      : ''
+                }
+                onChange={(val) =>
+                  setEditAnswers((prev) => ({
+                    ...prev,
+                    'Rede HFC ou Fibra': val,
+                  }))
+                }
+                options={[
+                  { id: 'HFC', label: 'HFC' },
+                  { id: 'Fibra', label: 'Fibra' },
+                ]}
+              />
+            </Field>
+          )}
 
-              <label className="flex items-center gap-2 cursor-pointer p-2.5 rounded-xl border border-white/10 hover:border-white/20 bg-white/[0.02]">
-                <input
-                  type="radio"
-                  name="edit_hfc_fibra"
-                  value="Fibra"
-                  checked={String(editAnswers['Rede HFC ou Fibra'] || editAnswers['HFC ou Fibra'] || '').toUpperCase() === 'FIBRA'}
-                  onChange={() =>
-                    setEditAnswers((prev) => ({
-                      ...prev,
-                      'Rede HFC ou Fibra': 'Fibra',
-                    }))
-                  }
-                  className="w-4 h-4 accent-emerald-500"
-                />
-                <span className="text-xs font-bold text-emerald-400">Fibra</span>
-              </label>
-            </div>
-          </Field>
+          {showNodeHighlight && (
+            <Field label="Nome do Node ou rota de fibra">
+              <Input
+                value={String(
+                  editAnswers['Nome do Node ou rota de fibra'] ||
+                    editAnswers['Node'] ||
+                    editAnswers['Rota de fibra'] ||
+                    '',
+                )}
+                onChange={(e) =>
+                  setEditAnswers((prev) => ({
+                    ...prev,
+                    'Nome do Node ou rota de fibra': e.target.value,
+                  }))
+                }
+                placeholder="Ex: NODE-CG04 / ROTA-FIBRA-NORTE"
+              />
+            </Field>
+          )}
 
-          {/* Mudança 2: Nome do Node ou rota de fibra */}
-          <Field label="Nome do Node ou rota de fibra">
-            <Input
-              value={String(
-                editAnswers['Nome do Node ou rota de fibra'] ||
-                  editAnswers['Node'] ||
-                  editAnswers['Rota de fibra'] ||
-                  ''
-              )}
-              onChange={(e) =>
-                setEditAnswers((prev) => ({
-                  ...prev,
-                  'Nome do Node ou rota de fibra': e.target.value,
-                }))
-              }
-              placeholder="Ex: NODE-CG04 / ROTA-FIBRA-NORTE"
-            />
-          </Field>
+          {showToaHighlight && (
+            <Field label="Número task TOA">
+              <Input
+                value={String(
+                  editAnswers['Número task TOA'] ||
+                    editAnswers['numero task TOA'] ||
+                    editAnswers['Task TOA'] ||
+                    '',
+                )}
+                onChange={(e) =>
+                  setEditAnswers((prev) => ({
+                    ...prev,
+                    'Número task TOA': e.target.value,
+                  }))
+                }
+                placeholder="Ex: 84920412"
+              />
+            </Field>
+          )}
 
-          {/* Número task TOA */}
-          <Field label="Número task TOA">
-            <Input
-              value={String(
-                editAnswers['Número task TOA'] ||
-                  editAnswers['numero task TOA'] ||
-                  editAnswers['Task TOA'] ||
-                  ''
-              )}
-              onChange={(e) =>
-                setEditAnswers((prev) => ({
-                  ...prev,
-                  'Número task TOA': e.target.value,
-                }))
-              }
-              placeholder="Ex: 84920412"
-            />
-          </Field>
-
-          {/* Demais respostas dinâmicas cadastradas */}
           {Object.entries(editAnswers).map(([k, v]) => {
             if (
               k.endsWith('_other') ||
               k === 'form_slug' ||
-              k === 'Controle de WFC ( Preenchimento interno )' ||
-              k === 'Controle de WFC' ||
-              k === 'WFC' ||
-              k === 'Rede HFC ou Fibra' ||
-              k === 'HFC ou Fibra' ||
-              k === 'Nome do Node ou rota de fibra' ||
-              k === 'Node' ||
-              k === 'Rota de fibra' ||
-              k === 'Número task TOA' ||
-              k === 'numero task TOA' ||
-              k === 'Task TOA'
+              HIGHLIGHTED_KEYS_LOWER.has(k.toLowerCase())
             ) {
               return null;
             }
@@ -1657,8 +1597,8 @@ export default function FormulariosPage() {
             if (isPhotoField(v)) {
               const urls = extractPhotoUrls(v);
               return (
-                <div key={k} className="p-3 rounded-xl bg-white/[0.02] border border-white/5">
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-[var(--color-text-faint)] block mb-2">
+                <div key={k} className="p-3 rounded-xl bg-white/[0.02] border border-white/[0.06]">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-neutral-400 block mb-2">
                     {cleanLabel(k)} ({urls.length} fotos anexadas)
                   </span>
                   <div className="flex items-center gap-2 flex-wrap">
@@ -1697,7 +1637,7 @@ export default function FormulariosPage() {
       {/* MODAL LIGHTBOX DE FOTO EM TELA CHEIA */}
       {previewPhotoUrl && (
         <div
-          className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-4 animate-in"
+          className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-4"
           onClick={() => setPreviewPhotoUrl(null)}
         >
           <div
@@ -1707,7 +1647,7 @@ export default function FormulariosPage() {
             <button
               type="button"
               onClick={() => setPreviewPhotoUrl(null)}
-              className="absolute top-3 right-3 w-8 h-8 rounded-full bg-black/70 hover:bg-black text-white flex items-center justify-center border border-white/20 transition-all z-10"
+              className="absolute top-3 right-3 w-8 h-8 rounded-full bg-black/70 hover:bg-black text-white flex items-center justify-center border border-white/20 transition-colors z-10 cursor-pointer"
               title="Fechar"
             >
               <X className="w-4 h-4" />
@@ -1722,7 +1662,7 @@ export default function FormulariosPage() {
                 href={previewPhotoUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="text-xs text-[var(--color-primary)] hover:underline inline-flex items-center gap-1 font-semibold"
+                className="text-xs text-red-400 hover:underline inline-flex items-center gap-1 font-semibold"
               >
                 Abrir imagem em alta resolução <ExternalLink className="w-3 h-3" />
               </a>
@@ -1748,11 +1688,11 @@ export default function FormulariosPage() {
         }
       >
         {error && (
-          <div className="mb-4 rounded-xl border border-[var(--color-danger)]/30 bg-[var(--color-danger-dim)] px-4 py-3 text-sm text-[var(--color-danger)]">
-            {error}
+          <div className="mb-4">
+            <StatusNotice type="error" message={error} onDismiss={() => setError(null)} />
           </div>
         )}
-        <p className="text-xs text-[var(--color-text-muted)] mb-3">
+        <p className="text-xs text-neutral-400 mb-3">
           Cole abaixo os dados em formato CSV (com cabeçalho na primeira linha) exportados do Google Forms ou planilha de campo.
         </p>
         <Field label="Conteúdo CSV">
@@ -1779,19 +1719,19 @@ export default function FormulariosPage() {
         }
       >
         <div className="space-y-4">
-          <p className="text-xs text-[var(--color-text-muted)]">
-            Selecione o formulário que deseja exportar. O arquivo será baixado em formato CSV estruturado com codificação UTF-8 BOM, pronto para abertura imediata no Microsoft Excel.
+          <p className="text-xs text-neutral-400">
+            Selecione o formulário que deseja exportar. O arquivo será baixado em formato CSV estruturado com codificação UTF-8 BOM, pronto para abertura no Microsoft Excel.
           </p>
-          <div className="divide-y divide-white/10 rounded-2xl border border-white/10 bg-white/[0.02] overflow-hidden">
+          <div className="divide-y divide-white/[0.08] rounded-xl border border-white/[0.08] bg-white/[0.02] overflow-hidden">
             {forms && forms.length > 0 ? (
               forms.map((f) => (
                 <div
                   key={f.id}
-                  className="p-4 flex items-center justify-between gap-4 hover:bg-white/[0.04] transition-colors"
+                  className="p-4 flex items-center justify-between gap-4 hover:bg-white/[0.03] transition-colors"
                 >
                   <div className="min-w-0 flex-1">
                     <h4 className="text-sm font-bold text-white truncate">{f.title}</h4>
-                    <p className="text-xs text-[var(--color-text-faint)] truncate">
+                    <p className="text-xs text-neutral-400 truncate">
                       {f.category} • /f/{f.slug}
                     </p>
                   </div>
@@ -1800,15 +1740,15 @@ export default function FormulariosPage() {
                     onClick={() => {
                       window.location.href = `/api/forms/${f.id}/responses/export`;
                     }}
-                    className="shrink-0 gap-2 text-xs border-emerald-500/30 text-emerald-400 hover:bg-emerald-500/20"
+                    className="shrink-0 text-xs"
                   >
-                    <Download className="w-3.5 h-3.5" />
+                    <Download className="w-3.5 h-3.5 text-emerald-400" />
                     <span>Baixar CSV</span>
                   </Button>
                 </div>
               ))
             ) : (
-              <div className="p-8 text-center text-xs text-[var(--color-text-muted)]">
+              <div className="p-8 text-center text-xs text-neutral-400">
                 Nenhum formulário cadastrado no momento.
               </div>
             )}

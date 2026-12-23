@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Check, Copy, Download, MessageCircle, Pencil, Search, Upload, X } from 'lucide-react';
 import { api, ApiError } from '../api/client';
-import { Button, Card, Field, Input, PageHeader } from '../components/ui';
+import { Button, Card, Field, Input, PageHeader, StatusNotice } from '../components/ui';
 import Modal from '../components/Modal';
 import { hasPermission, useAuth } from '../state/AuthContext';
 
@@ -84,20 +84,26 @@ function RouteFilterCombobox({ routes, value, onChange }: { routes: string[]; va
         onFocus={() => setOpen(true)}
         onBlur={() => setTimeout(() => setOpen(false), 150)}
         placeholder="Filtrar por rota..."
-        className="rounded-full pr-9"
+        className="pr-9"
       />
       {value && (
-        <button onMouseDown={(e) => { e.preventDefault(); clear(); }} aria-label="Limpar filtro de rota" className="absolute right-3 top-1/2 -translate-y-1/2 text-[var(--color-text-faint)] hover:text-[var(--color-text)]">
+        <button
+          type="button"
+          onMouseDown={(e) => { e.preventDefault(); clear(); }}
+          aria-label="Limpar filtro de rota"
+          className="absolute right-3 top-1/2 -translate-y-1/2 text-[var(--color-text-faint)] hover:text-[var(--color-text)] cursor-pointer"
+        >
           <X className="w-4 h-4" />
         </button>
       )}
       {open && suggestions.length > 0 && (
-        <div className="absolute z-20 mt-1 w-full max-h-64 overflow-y-auto rounded-xl glass border border-white/10 shadow-2xl">
+        <div className="absolute z-20 mt-1 w-full max-h-64 overflow-y-auto rounded-xl bg-[#0d111a] border border-white/10 shadow-2xl">
           {suggestions.map((r) => (
             <button
               key={r}
+              type="button"
               onMouseDown={(e) => { e.preventDefault(); pick(r); }}
-              className="w-full text-left px-4 py-2 text-sm hover:bg-white/[0.07] truncate"
+              className="w-full text-left px-4 py-2 text-sm hover:bg-white/[0.07] truncate cursor-pointer"
             >
               {r}
             </button>
@@ -288,12 +294,13 @@ export default function BuscadorPage() {
         }
       />
 
-      <div className="flex gap-2 mb-4">
+      <div className="flex flex-wrap gap-2 mb-4">
         {TOPICS.map((t) => (
           <button
             key={t}
+            type="button"
             onClick={() => handleSelectTopic(t)}
-            className={`h-10 px-5 rounded-full text-sm font-bold transition-colors ${topic === t ? 'bg-[var(--color-primary-dim)] text-[var(--color-primary)] border border-[var(--color-primary)]/30' : 'bg-white/[0.03] border border-white/10 text-[var(--color-text-muted)]'}`}
+            className={`h-10 px-5 rounded-xl text-sm font-bold transition-colors cursor-pointer ${topic === t ? 'bg-[var(--color-primary-dim)] text-[var(--color-primary)] border border-[var(--color-primary)]/30' : 'bg-white/[0.03] border border-white/10 text-[var(--color-text-muted)] hover:text-[var(--color-text)]'}`}
           >
             {t}
           </button>
@@ -309,8 +316,8 @@ export default function BuscadorPage() {
 
       <div className="flex flex-col sm:flex-row gap-3 mb-6">
         <div className="relative flex-1 max-w-lg">
-          <Search className="absolute left-4 top-1/2 -translate-y-1/2 w-4 h-4 text-[var(--color-text-faint)]" />
-          <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Buscar em todas as colunas..." className="pl-11 rounded-full" />
+          <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-[var(--color-text-faint)] pointer-events-none" />
+          <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Buscar em todas as colunas..." className="pl-10" />
         </div>
         <RouteFilterCombobox routes={data?.routes || []} value={route} onChange={setRoute} />
       </div>
@@ -320,9 +327,9 @@ export default function BuscadorPage() {
       ) : rows.length === 0 ? (
         <Card className="p-10 text-center text-sm text-[var(--color-text-muted)]">Nenhum registro encontrado para esta base.</Card>
       ) : (
-        <Card className="overflow-x-auto select-text" data-allow-copy="true">
+        <Card className="!p-0 overflow-auto max-h-[72vh] select-text" data-allow-copy="true">
           <table className="w-full text-sm whitespace-nowrap select-text" data-allow-copy="true">
-            <thead>
+            <thead className="sticky top-0 z-10 bg-[#090C13]">
               <tr className="text-left text-[10px] uppercase tracking-wider text-[var(--color-text-faint)] border-b border-white/10">
                 {columns.map((c) => <th key={c} className="px-4 py-3">{c}</th>)}
                 <th className="px-4 py-3"></th>
@@ -345,7 +352,7 @@ export default function BuscadorPage() {
                 const extractedNum = extractTicketNumberOnly(c2 || '');
                 return (
                   <tr key={id} className={`border-b border-white/5 last:border-0 hover:bg-white/[0.02] ${isEdited ? 'bg-[var(--color-accent)]/5' : ''}`}>
-                    <td className="px-4 py-2.5 select-text" data-allow-copy="true">{c1 || '-'}</td>
+                    <td className={`px-4 py-2.5 select-text ${isEdited ? 'border-l-[3px] border-l-[var(--color-accent)]' : ''}`} data-allow-copy="true">{c1 || '-'}</td>
                     <td className="px-4 py-2.5 mono select-text" data-allow-copy="true">
                       {c2 && c2 !== '-' ? (
                         <button
@@ -361,10 +368,7 @@ export default function BuscadorPage() {
                         >
                           <span>{c2}</span>
                           {copiedKey === copyId ? (
-                            <span className="inline-flex items-center gap-0.5 text-[11px] font-bold text-emerald-400">
-                              <Check className="w-3.5 h-3.5 shrink-0" />
-                              <span>{extractedNum}</span>
-                            </span>
+                            <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                           ) : (
                             <Copy className="w-3.5 h-3.5 opacity-60 group-hover/bnum:opacity-100 group-hover/bnum:text-sky-400 shrink-0 transition" />
                           )}
@@ -382,7 +386,7 @@ export default function BuscadorPage() {
                     <td className="px-4 py-2.5 select-text" data-allow-copy="true">{c8 || '-'}</td>
                     <td className="px-4 py-2.5">
                       {canEdit && (
-                        <button onClick={() => openEdit(id, dist, ref)} aria-label="Editar distância e ref" className="w-8 h-8 rounded-full flex items-center justify-center text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-white/[0.07] cursor-pointer">
+                        <button type="button" onClick={() => openEdit(id, dist, ref)} aria-label="Editar distância e ref" title="Editar distância e ref" className="w-8 h-8 rounded-xl flex items-center justify-center text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-white/[0.07] cursor-pointer">
                           <Pencil className="w-3.5 h-3.5" />
                         </button>
                       )}
@@ -401,7 +405,7 @@ export default function BuscadorPage() {
         title="Editar Distância & REF"
         footer={<><Button variant="ghost" onClick={() => setEditModalOpen(false)}>Cancelar</Button><Button onClick={submitEdit}>Salvar</Button></>}
       >
-        {error && <div className="mb-4 rounded-xl border border-[var(--color-danger)]/30 bg-[var(--color-danger-dim)] px-4 py-3 text-sm text-[var(--color-danger)]">{error}</div>}
+        {error && <div className="mb-4"><StatusNotice type="error" message={error} onDismiss={() => setError(null)} /></div>}
         <Field label="Distância">
           <Input value={editDistance} onChange={(e) => setEditDistance(e.target.value)} placeholder="ex: 10km, 500m" />
         </Field>
@@ -416,13 +420,13 @@ export default function BuscadorPage() {
         title={`Carregar Nova Base (${topic})`}
         footer={<><Button variant="ghost" onClick={() => setUploadModalOpen(false)}>Cancelar</Button><Button onClick={submitUpload} disabled={isUploading}>{isUploading ? 'Substituindo base...' : 'Substituir Base'}</Button></>}
       >
-        {error && <div className="mb-4 rounded-xl border border-[var(--color-danger)]/30 bg-[var(--color-danger-dim)] px-4 py-3 text-sm text-[var(--color-danger)]">{error}</div>}
+        {error && <div className="mb-4"><StatusNotice type="error" message={error} onDismiss={() => setError(null)} /></div>}
         <Field label="Planilha (.xlsx, .xlsm, .xls, .csv)" hint="Substitui toda a base atual deste tópico.">
           <input
             type="file"
             accept=".xlsx,.xlsm,.xls,.csv"
             onChange={(e) => setUploadFile(e.target.files?.[0] || null)}
-            className="w-full text-sm text-[var(--color-text-muted)] file:mr-3 file:h-9 file:px-4 file:rounded-full file:border-0 file:bg-white/[0.06] file:text-[var(--color-text)] file:text-sm"
+            className="w-full text-sm text-[var(--color-text-muted)] file:mr-3 file:h-9 file:px-4 file:rounded-xl file:border-0 file:bg-white/[0.06] file:text-[var(--color-text)] file:text-sm"
           />
         </Field>
       </Modal>

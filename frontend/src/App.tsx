@@ -148,7 +148,7 @@ export default function App() {
             </Route>
           </Routes>
         </Suspense>
-        {!isPublicFormPathname(location.pathname) && <PrivacyCookieBanner />}
+        {!isPublicFormPathname(location.pathname) && location.pathname !== '/login' && <PrivacyCookieBanner />}
       </NotificationProvider>
     </AuthProvider>
   );

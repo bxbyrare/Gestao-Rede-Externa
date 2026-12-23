@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, Check, CheckCircle2, Clock, Eye, KeyRound, Loader2, Lock, Mail, MapPin, Monitor, Plus, Search, Send, Shield, Smartphone, Trash2, User as UserIcon } from 'lucide-react';
 import { api, ApiError } from '../api/client';
 import type { ManagedUser, Technician } from '../api/types';
-import { Button, Card, Field, Input, PageHeader, Select } from '../components/ui';
+import { Button, Card, Field, Input, PageHeader, Select, StatusNotice } from '../components/ui';
 import Modal from '../components/Modal';
 import {
   ALL_PERMISSION_KEYS,
@@ -163,6 +163,7 @@ export default function UsersPage() {
     permissions: [],
   });
   const [error, setError] = useState<string | null>(null);
+  const [pageNotice, setPageNotice] = useState<{ type: 'success' | 'error' | 'info'; message: string } | null>(null);
   const [isSaving, setIsSaving] = useState(false);
 
   const [emailModalOpen, setEmailModalOpen] = useState(false);
@@ -188,12 +189,13 @@ export default function UsersPage() {
     setSelectedProfile(null);
     setActivityFilter('all');
     setActivityPage(1);
+    setPageNotice(null);
     try {
       const detail = await api.get<UserProfileDetail>(`/api/users/${u.id}/profile-detail`);
       setSelectedProfile(detail);
     } catch {
       setProfileModalOpen(false);
-      alert('Não foi possível carregar o perfil detalhado do usuário.');
+      setPageNotice({ type: 'error', message: 'Não foi possível carregar o perfil detalhado do usuário.' });
     } finally {
       setLoadingProfile(false);
     }
@@ -456,11 +458,12 @@ export default function UsersPage() {
   async function handleDelete(u: ManagedUser) {
     if (!canDeleteRow(u)) return;
     if (!confirm(`Excluir a conta do usuário "${u.username}"?`)) return;
+    setPageNotice(null);
     try {
       await api.delete(`/api/users/${u.id}`);
       load();
     } catch (err) {
-      alert(err instanceof ApiError ? err.message : 'Erro ao excluir usuário.');
+      setPageNotice({ type: 'error', message: err instanceof ApiError ? err.message : 'Erro ao excluir usuário.' });
     }
   }
 
@@ -469,12 +472,13 @@ export default function UsersPage() {
     if (!confirm(`Redefinir o aplicativo autenticador do usuário "${u.username}"?\n\nEle será obrigado a escanear um novo QR Code para conseguir acessar o portal.`)) {
       return;
     }
+    setPageNotice(null);
     try {
       const res = await api.post<{ success: boolean; message: string }>(`/api/users/${u.id}/reset-totp`);
-      alert(res.message || 'Autenticador redefinido com sucesso!');
+      setPageNotice({ type: 'success', message: res.message || 'Autenticador redefinido com sucesso.' });
       load();
     } catch (err) {
-      alert(err instanceof ApiError ? err.message : 'Erro ao redefinir autenticador.');
+      setPageNotice({ type: 'error', message: err instanceof ApiError ? err.message : 'Erro ao redefinir autenticador.' });
     }
   }
 
@@ -552,6 +556,12 @@ export default function UsersPage() {
         }
       />
 
+      {pageNotice && (
+        <div className="mb-4">
+          <StatusNotice type={pageNotice.type} message={pageNotice.message} onDismiss={() => setPageNotice(null)} />
+        </div>
+      )}
+
       <div className="mb-4 max-w-md relative">
         <Search className="w-4 h-4 text-[var(--color-text-faint)] absolute left-3.5 top-1/2 -translate-y-1/2" />
         <Input
@@ -569,149 +579,155 @@ export default function UsersPage() {
           Nenhum usuário encontrado.
         </Card>
       ) : (
-        <Card className="overflow-x-auto">
-          <table className="w-full text-sm min-w-[1060px]">
-            <thead>
-              <tr className="text-left text-[11px] uppercase tracking-wider text-[var(--color-text-faint)] border-b border-white/10">
-                <th className="px-4 py-3">Usuário / Pessoa</th>
-                <th className="px-4 py-3">Cargo</th>
-                <th className="px-4 py-3">Último Login (Data Exata, Dispositivo & Local)</th>
-                <th className="px-4 py-3">Permissões Liberadas</th>
-                <th className="px-4 py-3">2FA</th>
-                <th className="px-4 py-3 text-right">Ações</th>
-              </tr>
-            </thead>
-            <tbody>
-              {filteredUsers.map((u) => {
-                const editable = canEditRow(u);
-                const deletable = canDeleteRow(u);
-                const isMobileDevice = (u.last_login_device || '').toLowerCase().includes('celular');
+        <Card className="p-0 overflow-hidden">
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm min-w-[1060px]">
+              <thead>
+                <tr className="text-left text-[11px] uppercase tracking-wider text-[var(--color-text-faint)] border-b border-white/10">
+                  <th className="px-4 py-3">Usuário / Pessoa</th>
+                  <th className="px-4 py-3">Cargo</th>
+                  <th className="px-4 py-3">Último Login</th>
+                  <th className="px-4 py-3">Permissões Liberadas</th>
+                  <th className="px-4 py-3">2FA</th>
+                  <th className="px-4 py-3 text-right">Ações</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredUsers.map((u) => {
+                  const editable = canEditRow(u);
+                  const deletable = canDeleteRow(u);
+                  const isMobileDevice = (u.last_login_device || '').toLowerCase().includes('celular');
 
-                return (
-                  <tr
-                    key={u.id}
-                    className="border-b border-white/5 last:border-0 hover:bg-white/[0.02] transition-colors"
-                  >
-                    <td className="px-4 py-3">
-                      <button
-                        type="button"
-                        onClick={() => openUserProfile(u)}
-                        className="text-left group cursor-pointer"
-                        title="Clique para abrir o Perfil Completo do Usuário"
-                      >
-                        <div className="mono font-bold text-white group-hover:text-[var(--color-primary)] transition-colors">
-                          {u.username}
-                        </div>
-                        <div className="text-xs text-[var(--color-text-muted)]">
-                          {u.tech_name || '—'}
-                        </div>
-                      </button>
-                    </td>
-                    <td className="px-4 py-3">
-                      <span className="text-[11px] font-bold uppercase tracking-wider px-2.5 py-1 rounded-full bg-white/5 border border-white/10 text-neutral-200">
-                        {u.role}
-                      </span>
-                    </td>
-                    <td className="px-4 py-3">
-                      {u.last_login_at_fmt ? (
-                        <div className="space-y-1 text-xs">
-                          <div className="flex items-center gap-1.5 font-semibold text-emerald-300">
-                            <Clock className="w-3.5 h-3.5 shrink-0 text-emerald-400" />
-                            <span>{u.last_login_at_fmt}</span>
-                          </div>
-                          <div className="flex items-center gap-1.5 text-[11px] text-slate-300">
-                            {isMobileDevice ? (
-                              <Smartphone className="w-3.5 h-3.5 shrink-0 text-sky-400" />
-                            ) : (
-                              <Monitor className="w-3.5 h-3.5 shrink-0 text-sky-400" />
-                            )}
-                            <span className="truncate max-w-[260px]" title={u.last_login_device || ''}>
-                              {u.last_login_device || 'Dispositivo não identificado'}
-                            </span>
-                          </div>
-                          <div className="flex items-center gap-1.5 text-[11px] text-amber-300/90">
-                            <MapPin className="w-3.5 h-3.5 shrink-0 text-amber-400" />
-                            <span className="truncate max-w-[260px]" title={u.last_login_location || ''}>
-                              {u.last_login_location || 'Local não identificado'}
-                            </span>
-                          </div>
-                        </div>
-                      ) : (
-                        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/[0.03] border border-white/10 text-[11px] text-[var(--color-text-muted)]">
-                          <Clock className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-                          <span>Nunca fez login desde que esta opção foi implementada</span>
-                        </span>
-                      )}
-                    </td>
-                    <td className="px-4 py-3">{renderPermissionSummary(u)}</td>
-                    <td className="px-4 py-3">
-                      {u.totp_enabled ? (
-                        <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/25">
-                          <Check className="w-3 h-3" /> Ativo
-                        </span>
-                      ) : (
-                        <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-amber-500/15 text-amber-400 border border-amber-500/25">
-                          Pendente
-                        </span>
-                      )}
-                    </td>
-                    <td className="px-4 py-3">
-                      <div className="flex items-center justify-end gap-1.5">
+                  return (
+                    <tr
+                      key={u.id}
+                      className="border-b border-white/5 last:border-0 hover:bg-white/[0.02] transition-colors"
+                    >
+                      <td className="px-4 py-3">
                         <button
                           type="button"
                           onClick={() => openUserProfile(u)}
-                          title="Abrir Perfil do Usuário (Último login, dispositivo, local e ficha completa)"
-                          className="h-8 px-3 rounded-lg flex items-center gap-1.5 text-xs font-semibold text-sky-300 bg-sky-500/12 hover:bg-sky-500/22 border border-sky-500/30 transition-colors cursor-pointer"
+                          className="text-left group cursor-pointer"
+                          title="Abrir perfil completo do usuário"
                         >
-                          <Eye className="w-3.5 h-3.5" />
-                          Perfil
+                          <div className="mono font-bold text-white group-hover:text-[var(--color-primary)] transition-colors">
+                            {u.username}
+                          </div>
+                          <div className="text-xs text-[var(--color-text-muted)]">
+                            {u.tech_name || '—'}
+                          </div>
                         </button>
-                        {isMaster && (
-                          <button
-                            onClick={() => handleResetTotp(u)}
-                            aria-label="Resetar Autenticador 2FA"
-                            title="Resetar Autenticador 2FA (força novo QR Code)"
-                            className="h-8 px-2.5 rounded-lg flex items-center gap-1 text-xs font-medium text-amber-300 bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/20 transition-colors cursor-pointer"
-                          >
-                            <Smartphone className="w-3.5 h-3.5" />
-                            Reset 2FA
-                          </button>
-                        )}
-                        {editable ? (
-                          <button
-                            onClick={() => openEdit(u)}
-                            aria-label="Editar permissões e usuário"
-                            title="Editar cargo e permissões"
-                            className="h-8 px-3 rounded-lg flex items-center gap-1.5 text-xs font-medium text-neutral-200 bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 transition-colors cursor-pointer"
-                          >
-                            <KeyRound className="w-3.5 h-3.5" />
-                            Permissões
-                          </button>
+                      </td>
+                      <td className="px-4 py-3">
+                        <span className="text-[11px] font-semibold uppercase tracking-wider px-2.5 py-1 rounded-md bg-white/5 border border-white/10 text-neutral-200">
+                          {u.role}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3">
+                        {u.last_login_at_fmt ? (
+                          <div className="space-y-0.5 text-xs">
+                            <div className="flex items-center gap-1.5 font-medium text-white">
+                              <Clock className="w-3.5 h-3.5 shrink-0 text-neutral-400" />
+                              <span className="mono">{u.last_login_at_fmt}</span>
+                            </div>
+                            <div className="flex items-center gap-1.5 text-[11px] text-[var(--color-text-muted)]">
+                              {isMobileDevice ? (
+                                <Smartphone className="w-3.5 h-3.5 shrink-0 text-neutral-500" />
+                              ) : (
+                                <Monitor className="w-3.5 h-3.5 shrink-0 text-neutral-500" />
+                              )}
+                              <span className="truncate max-w-[260px]" title={u.last_login_device || ''}>
+                                {u.last_login_device || 'Dispositivo não identificado'}
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-1.5 text-[11px] text-[var(--color-text-faint)]">
+                              <MapPin className="w-3.5 h-3.5 shrink-0 text-neutral-500" />
+                              <span className="truncate max-w-[260px]" title={u.last_login_location || ''}>
+                                {u.last_login_location || 'Local não identificado'}
+                              </span>
+                            </div>
+                          </div>
                         ) : (
-                          <span
-                            title="Acesso protegido por hierarquia"
-                            className="h-8 px-2.5 rounded-lg inline-flex items-center gap-1 text-[11px] text-[var(--color-text-faint)] bg-white/[0.02] border border-white/5 select-none"
-                          >
-                            <Lock className="w-3 h-3" /> Protegido
+                          <span className="inline-flex items-center gap-1.5 text-xs text-[var(--color-text-faint)]">
+                            <Clock className="w-3.5 h-3.5 shrink-0" />
+                            <span>Sem registro recente</span>
                           </span>
                         )}
-                        {deletable && (
-                          <button
-                            onClick={() => handleDelete(u)}
-                            aria-label="Excluir usuário"
-                            title="Excluir usuário"
-                            className="w-8 h-8 rounded-lg flex items-center justify-center text-[var(--color-text-muted)] hover:text-[var(--color-danger)] hover:bg-[var(--color-danger-dim)] transition-colors cursor-pointer"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
+                      </td>
+                      <td className="px-4 py-3">{renderPermissionSummary(u)}</td>
+                      <td className="px-4 py-3">
+                        {u.totp_enabled ? (
+                          <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/25">
+                            <Check className="w-3 h-3" /> Ativo
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/25">
+                            Pendente
+                          </span>
                         )}
-                      </div>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+                      </td>
+                      <td className="px-4 py-3">
+                        <div className="flex items-center justify-end gap-1">
+                          <button
+                            type="button"
+                            onClick={() => openUserProfile(u)}
+                            title="Abrir perfil do usuário"
+                            aria-label="Abrir perfil do usuário"
+                            className="h-8 px-2.5 rounded-lg flex items-center gap-1.5 text-xs font-medium text-neutral-200 bg-white/[0.04] hover:bg-white/[0.09] border border-white/10 transition-colors cursor-pointer"
+                          >
+                            <Eye className="w-3.5 h-3.5 text-neutral-400" />
+                            Perfil
+                          </button>
+                          {isMaster && (
+                            <button
+                              type="button"
+                              onClick={() => handleResetTotp(u)}
+                              aria-label="Resetar Autenticador 2FA"
+                              title="Resetar Autenticador 2FA (força novo QR Code)"
+                              className="h-8 px-2.5 rounded-lg flex items-center gap-1 text-xs font-medium text-neutral-300 hover:text-amber-300 bg-white/[0.03] hover:bg-white/[0.08] border border-white/10 transition-colors cursor-pointer"
+                            >
+                              <Smartphone className="w-3.5 h-3.5" />
+                              Reset 2FA
+                            </button>
+                          )}
+                          {editable ? (
+                            <button
+                              type="button"
+                              onClick={() => openEdit(u)}
+                              aria-label="Editar permissões e usuário"
+                              title="Editar cargo e permissões"
+                              className="h-8 px-2.5 rounded-lg flex items-center gap-1.5 text-xs font-medium text-neutral-200 bg-white/[0.04] hover:bg-white/[0.09] border border-white/10 transition-colors cursor-pointer"
+                            >
+                              <KeyRound className="w-3.5 h-3.5 text-neutral-400" />
+                              Permissões
+                            </button>
+                          ) : (
+                            <span
+                              title="Acesso protegido por hierarquia"
+                              className="h-8 px-2.5 inline-flex items-center gap-1 text-[11px] text-[var(--color-text-faint)] select-none"
+                            >
+                              <Lock className="w-3 h-3" /> Protegido
+                            </span>
+                          )}
+                          {deletable && (
+                            <button
+                              type="button"
+                              onClick={() => handleDelete(u)}
+                              aria-label="Excluir usuário"
+                              title="Excluir usuário"
+                              className="w-8 h-8 rounded-lg flex items-center justify-center text-[var(--color-text-muted)] hover:text-[var(--color-danger)] hover:bg-[var(--color-danger-dim)] transition-colors cursor-pointer"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         </Card>
       )}
 
@@ -957,9 +973,9 @@ export default function UsersPage() {
             </div>
 
             {/* BLOCO PRINCIPAL: DATA/HORA EXATA DO ÚLTIMO LOGIN, DISPOSITIVO E LOCAL */}
-            <div className="p-5 rounded-2xl bg-gradient-to-b from-white/[0.04] to-white/[0.015] border border-white/15 space-y-4">
+            <div className="p-4 rounded-xl bg-white/[0.02] border border-white/10 space-y-3">
               <div className="flex items-center justify-between border-b border-white/10 pb-2.5">
-                <h4 className="text-xs font-extrabold uppercase tracking-wider text-white flex items-center gap-2">
+                <h4 className="text-xs font-bold uppercase tracking-wider text-neutral-200 flex items-center gap-2">
                   <Shield className="w-4 h-4 text-[var(--color-primary)]" />
                   Telemetria do Último Login
                 </h4>
@@ -971,28 +987,28 @@ export default function UsersPage() {
               </div>
 
               {selectedProfile.last_login_at_fmt ? (
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
-                  <div className="p-3.5 rounded-xl bg-black/30 border border-white/10 space-y-1">
-                    <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-emerald-400">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-1">
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-neutral-400">
                       <Clock className="w-3.5 h-3.5" />
-                      <span>Data e Hora Exata</span>
+                      <span>Data e Hora</span>
                     </div>
-                    <div className="text-sm font-extrabold text-white font-mono">
+                    <div className="text-sm font-bold text-white font-mono">
                       {selectedProfile.last_login_at_fmt}
                     </div>
-                    <div className="text-[10px] text-slate-400">Horário Oficial de Brasília</div>
+                    <div className="text-[11px] text-slate-500">Horário de Brasília</div>
                   </div>
 
-                  <div className="p-3.5 rounded-xl bg-black/30 border border-white/10 space-y-1">
-                    <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-sky-400">
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-neutral-400">
                       {(selectedProfile.last_login_device || '').toLowerCase().includes('celular') ? (
                         <Smartphone className="w-3.5 h-3.5" />
                       ) : (
                         <Monitor className="w-3.5 h-3.5" />
                       )}
-                      <span>Dispositivo Usado</span>
+                      <span>Dispositivo</span>
                     </div>
-                    <div className="text-xs font-bold text-white leading-snug">
+                    <div className="text-xs font-semibold text-white leading-snug">
                       {selectedProfile.last_login_device || 'Dispositivo não identificado'}
                     </div>
                     {selectedProfile.last_login_ua && (
@@ -1002,32 +1018,20 @@ export default function UsersPage() {
                     )}
                   </div>
 
-                  <div className="p-3.5 rounded-xl bg-black/30 border border-white/10 space-y-1">
-                    <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-amber-400">
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-neutral-400">
                       <MapPin className="w-3.5 h-3.5" />
-                      <span>Local do Último Login</span>
+                      <span>Localização</span>
                     </div>
-                    <div className="text-xs font-bold text-white leading-snug">
+                    <div className="text-xs font-semibold text-white leading-snug">
                       {selectedProfile.last_login_location || 'Local não identificado'}
                     </div>
-                    {selectedProfile.last_login_ip && (
-                      <div className="text-[10px] font-mono text-slate-400">
-                        Endereço IP: {selectedProfile.last_login_ip}
-                      </div>
-                    )}
                   </div>
                 </div>
               ) : (
-                <div className="p-4 rounded-xl bg-amber-500/10 border border-amber-500/30 flex items-center gap-3 text-amber-200 text-xs">
-                  <Clock className="w-5 h-5 text-amber-400 shrink-0" />
-                  <div>
-                    <div className="font-bold text-sm text-white">
-                      Nunca realizou login desde que esta opção foi implementada
-                    </div>
-                    <div className="text-[11px] text-amber-200/80 mt-0.5">
-                      Assim que o usuário entrar no sistema, a data/hora exata, o dispositivo utilizado e a localização aparecerão automaticamente aqui.
-                    </div>
-                  </div>
+                <div className="flex items-center gap-2.5 text-slate-400 text-xs py-1">
+                  <Clock className="w-4 h-4 text-slate-500 shrink-0" />
+                  <span>Sem registro recente de acesso para este usuário.</span>
                 </div>
               )}
             </div>
@@ -1228,20 +1232,43 @@ export default function UsersPage() {
                             &larr; Anterior
                           </button>
 
-                          {Array.from({ length: totalPages }, (_, i) => i + 1).map((pageNum) => (
-                            <button
-                              key={pageNum}
-                              type="button"
-                              onClick={() => setActivityPage(pageNum)}
-                              className={`min-w-[32px] h-8 px-2 rounded-lg text-xs font-bold font-mono transition cursor-pointer ${
-                                pageNum === safePage
-                                  ? 'bg-[var(--color-primary)] text-white shadow-md shadow-[var(--color-primary)]/25'
-                                  : 'bg-white/[0.04] hover:bg-white/10 border border-white/10 text-slate-300'
-                              }`}
-                            >
-                              {pageNum}
-                            </button>
-                          ))}
+                          {(() => {
+                            const visiblePages: Array<number | 'ellipsis-left' | 'ellipsis-right'> = [];
+                            if (totalPages <= 7) {
+                              for (let i = 1; i <= totalPages; i++) visiblePages.push(i);
+                            } else {
+                              visiblePages.push(1);
+                              const winStart = Math.max(2, safePage - 2);
+                              const winEnd = Math.min(totalPages - 1, safePage + 2);
+                              if (winStart > 2) visiblePages.push('ellipsis-left');
+                              for (let i = winStart; i <= winEnd; i++) visiblePages.push(i);
+                              if (winEnd < totalPages - 1) visiblePages.push('ellipsis-right');
+                              visiblePages.push(totalPages);
+                            }
+                            return visiblePages.map((item) =>
+                              typeof item === 'string' ? (
+                                <span
+                                  key={item}
+                                  className="min-w-[24px] h-8 px-1 inline-flex items-center justify-center text-xs text-slate-500 select-none"
+                                >
+                                  ...
+                                </span>
+                              ) : (
+                                <button
+                                  key={item}
+                                  type="button"
+                                  onClick={() => setActivityPage(item)}
+                                  className={`min-w-[32px] h-8 px-2 rounded-lg text-xs font-bold font-mono transition cursor-pointer ${
+                                    item === safePage
+                                      ? 'bg-[var(--color-primary)] text-white'
+                                      : 'bg-white/[0.04] hover:bg-white/10 border border-white/10 text-slate-300'
+                                  }`}
+                                >
+                                  {item}
+                                </button>
+                              )
+                            );
+                          })()}
 
                           <button
                             type="button"

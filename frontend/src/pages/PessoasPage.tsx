@@ -17,7 +17,7 @@ import {
 } from 'lucide-react';
 import { api, ApiError } from '../api/client';
 import type { Technician } from '../api/types';
-import { Button, Card, Field, Input, PageHeader, Select } from '../components/ui';
+import { Button, Card, Field, Input, PageHeader, Select, StatusNotice } from '../components/ui';
 import Modal from '../components/Modal';
 import { useAuth, isCoordenadorClaro, hasPermission } from '../state/AuthContext';
 import { formatPersonName } from '../utils/formatName';
@@ -209,8 +209,9 @@ function ComplianceDocCard({
             <button
               type="button"
               onClick={() => onFileChange(undefined)}
-              className="p-1 text-[var(--color-text-muted)] hover:text-red-400 transition-colors"
+              className="p-1 text-[var(--color-text-muted)] hover:text-red-400 transition-colors cursor-pointer"
               title="Remover anexo selecionado"
+              aria-label="Remover anexo selecionado"
             >
               <X className="w-4 h-4" />
             </button>
@@ -286,6 +287,7 @@ export default function PessoasPage() {
   const [form, setForm] = useState<FormState>(emptyForm);
   const [files, setFiles] = useState<{ nr6_file?: File; nr10_file?: File; nr35_file?: File; aso_file?: File }>({});
   const [error, setError] = useState<string | null>(null);
+  const [pageNotice, setPageNotice] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
   const [isSaving, setIsSaving] = useState(false);
 
   function load(q = '') {
@@ -391,17 +393,24 @@ export default function PessoasPage() {
 
   async function handleDelete(tech: Technician) {
     if (!confirm(`Excluir permanentemente o cadastro de "${tech.name}"?`)) return;
+    setPageNotice(null);
     try {
       await api.delete(`/api/technicians/${tech.id}`);
       load(search);
     } catch (err) {
-      alert(err instanceof ApiError ? err.message : 'Erro ao excluir cadastro.');
+      setPageNotice({
+        type: 'error',
+        message: err instanceof ApiError ? err.message : 'Erro ao excluir cadastro.',
+      });
     }
   }
 
   function set(key: string, value: string) {
     setForm((f) => ({ ...f, [key]: value }));
   }
+
+  const [copiedFullId, setCopiedFullId] = useState<number | null>(null);
+  const [copiedPartialId, setCopiedPartialId] = useState<number | null>(null);
 
   function copyWhatsapp(p: Technician) {
     const lines = [
@@ -430,11 +439,25 @@ export default function PessoasPage() {
     );
 
     const fullText = lines.join('\n');
-    navigator.clipboard.writeText(fullText);
-    alert('Ficha do colaborador copiada para o WhatsApp!');
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(fullText).catch(() => {});
+    } else {
+      const ta = document.createElement('textarea');
+      ta.value = fullText;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        document.execCommand('copy');
+      } finally {
+        document.body.removeChild(ta);
+      }
+    }
+    setCopiedFullId(p.id);
+    setPageNotice({ type: 'success', message: `Ficha completa de ${p.name} copiada para a área de transferência.` });
+    setTimeout(() => setCopiedFullId((curr) => (curr === p.id ? null : curr)), 2000);
   }
-
-  const [copiedPartialId, setCopiedPartialId] = useState<number | null>(null);
 
   function formatPartialWhatsapp(p: Technician) {
     return `*CADASTRO DE COLABORADOR - CLARO REDE EXTERNA*\n\n` +
@@ -486,22 +509,26 @@ export default function PessoasPage() {
               <Button
                 variant="outline"
                 onClick={() => { window.location.href = '/api/technicians/export'; }}
-                className="rounded-xl"
               >
-                <Download className="w-4 h-4 mr-1.5" /> Exportar Cadastro (CSV)
+                <Download className="w-4 h-4" /> Exportar Cadastro (CSV)
               </Button>
             )}
             {canCreate && (
-              <Button
-                onClick={openCreate}
-                className="bg-[var(--color-primary)] hover:bg-[var(--color-primary-hover)] text-white border-0 rounded-xl"
-              >
-                <Plus className="w-4 h-4 mr-1.5" /> Cadastrar Colaborador
+              <Button onClick={openCreate}>
+                <Plus className="w-4 h-4" /> Cadastrar Colaborador
               </Button>
             )}
           </div>
         }
       />
+
+      {pageNotice && (
+        <StatusNotice
+          type={pageNotice.type}
+          message={pageNotice.message}
+          onDismiss={() => setPageNotice(null)}
+        />
+      )}
 
       <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
         <div className="relative flex-1 max-w-md">
@@ -541,7 +568,7 @@ export default function PessoasPage() {
         )}
       </div>
 
-      <Card className="overflow-hidden">
+      <Card className="p-0 overflow-hidden">
         {filteredPeople === null ? (
           <div className="p-12 text-center text-sm text-[var(--color-text-muted)] flex items-center justify-center gap-2">
             <div className="w-4 h-4 border-2 border-[var(--color-primary)] border-t-transparent rounded-full animate-spin" />
@@ -592,7 +619,7 @@ export default function PessoasPage() {
                       </td>
                       <td className="px-5 py-3">
                         <div className="flex items-center gap-1.5">
-                          <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold border ${s6.color}`}>
+                          <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold border whitespace-nowrap ${s6.color}`}>
                             {s6.text}
                           </span>
                           {p.nr6_file && (
@@ -610,7 +637,7 @@ export default function PessoasPage() {
                       </td>
                       <td className="px-5 py-3">
                         <div className="flex items-center gap-1.5">
-                          <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold border ${s10.color}`}>
+                          <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold border whitespace-nowrap ${s10.color}`}>
                             {s10.text}
                           </span>
                           {p.nr10_file && (
@@ -628,7 +655,7 @@ export default function PessoasPage() {
                       </td>
                       <td className="px-5 py-3">
                         <div className="flex items-center gap-1.5">
-                          <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold border ${s35.color}`}>
+                          <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold border whitespace-nowrap ${s35.color}`}>
                             {s35.text}
                           </span>
                           {p.nr35_file && (
@@ -646,7 +673,7 @@ export default function PessoasPage() {
                       </td>
                       <td className="px-5 py-3">
                         <div className="flex items-center gap-1.5">
-                          <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold border ${sAso.color}`}>
+                          <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold border whitespace-nowrap ${sAso.color}`}>
                             {sAso.text}
                           </span>
                           {p.aso_file && (
@@ -666,26 +693,30 @@ export default function PessoasPage() {
                         <div className="flex justify-end gap-1.5">
                           <button
                             onClick={() => sendWhatsapp(p)}
-                            aria-label="WhatsApp direto"
-                            title="Conversar no WhatsApp"
-                            className="w-8 h-8 rounded-lg bg-white/[0.04] border border-white/10 flex items-center justify-center text-[var(--color-text-muted)] hover:text-emerald-400 hover:bg-white/[0.08] transition-colors"
+                            aria-label="Abrir resumo no WhatsApp"
+                            title="Abrir resumo no WhatsApp"
+                            className="w-8 h-8 rounded-lg bg-white/[0.04] border border-white/10 flex items-center justify-center text-[var(--color-text-muted)] hover:text-emerald-400 hover:bg-white/[0.08] transition-colors cursor-pointer"
                           >
                             <MessageCircle className="w-3.5 h-3.5" />
                           </button>
                           <button
                             onClick={() => copyWhatsapp(p)}
-                            aria-label="Copiar dados"
-                            title="Copiar dados técnicos completos"
-                            className="w-8 h-8 rounded-lg bg-white/[0.04] border border-white/10 flex items-center justify-center text-[var(--color-text-muted)] hover:text-white hover:bg-white/[0.08] transition-colors"
+                            aria-label="Copiar ficha completa"
+                            title="Copiar ficha completa (dados, documentos e EPIs)"
+                            className="w-8 h-8 rounded-lg bg-white/[0.04] border border-white/10 flex items-center justify-center text-[var(--color-text-muted)] hover:text-white hover:bg-white/[0.08] transition-colors cursor-pointer"
                           >
-                            <ClipboardList className="w-3.5 h-3.5" />
+                            {copiedFullId === p.id ? (
+                              <Check className="w-3.5 h-3.5 text-emerald-400" />
+                            ) : (
+                              <ClipboardList className="w-3.5 h-3.5" />
+                            )}
                           </button>
                           {canEdit && (
                             <button
                               onClick={() => openEdit(p)}
                               aria-label="Editar cadastro"
                               title="Editar cadastro e documentos"
-                              className="w-8 h-8 rounded-lg bg-white/[0.04] border border-white/10 flex items-center justify-center text-[var(--color-text-muted)] hover:text-white hover:bg-white/[0.08] transition-colors"
+                              className="w-8 h-8 rounded-lg bg-white/[0.04] border border-white/10 flex items-center justify-center text-[var(--color-text-muted)] hover:text-white hover:bg-white/[0.08] transition-colors cursor-pointer"
                             >
                               <Pencil className="w-3.5 h-3.5" />
                             </button>
@@ -693,17 +724,17 @@ export default function PessoasPage() {
                           {canDelete && (
                             <button
                               onClick={() => handleDelete(p)}
-                              aria-label="Excluir"
+                              aria-label="Excluir colaborador"
                               title="Excluir cadastro"
-                              className="w-8 h-8 rounded-lg bg-white/[0.04] border border-white/10 flex items-center justify-center text-[var(--color-text-muted)] hover:text-red-400 hover:bg-red-500/10 transition-colors"
+                              className="w-8 h-8 rounded-lg bg-white/[0.04] border border-white/10 flex items-center justify-center text-[var(--color-text-muted)] hover:text-red-400 hover:bg-red-500/10 transition-colors cursor-pointer"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
                           )}
                           <button
                             onClick={() => copyPartial(p)}
-                            aria-label="Copiar parcial"
-                            title="Copiar dados parciais (mesmo resumo do WhatsApp)"
+                            aria-label="Copiar resumo básico"
+                            title="Copiar resumo básico (nome, CPF, empresa, telefone e cargo)"
                             className="w-8 h-8 rounded-lg bg-white/[0.04] border border-white/10 flex items-center justify-center text-[var(--color-text-muted)] hover:text-emerald-400 hover:bg-emerald-500/10 transition-colors cursor-pointer"
                           >
                             {copiedPartialId === p.id ? (
@@ -736,7 +767,6 @@ export default function PessoasPage() {
             <Button
               onClick={handleSubmit}
               disabled={isSaving}
-              className="bg-[var(--color-primary)] hover:bg-[var(--color-primary-hover)] text-white border-0 rounded-xl"
             >
               {isSaving ? 'Salvando...' : 'Salvar Colaborador'}
             </Button>
@@ -744,8 +774,8 @@ export default function PessoasPage() {
         }
       >
         {error && (
-          <div className="mb-4 rounded-xl border border-red-500/25 bg-red-500/10 px-4 py-3 text-sm text-red-300">
-            {error}
+          <div className="mb-4">
+            <StatusNotice type="error" message={error} onDismiss={() => setError(null)} />
           </div>
         )}
         <div className="space-y-6">

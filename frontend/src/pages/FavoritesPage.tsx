@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Check, Copy, Download, ExternalLink, Pencil, Plus, Search, Trash2, Eye } from 'lucide-react';
 import { api, ApiError } from '../api/client';
 import type { Favorite } from '../api/types';
-import { Button, Card, Field, Input, PageHeader, Select } from '../components/ui';
+import { Button, Card, Field, Input, PageHeader, Select, StatusNotice } from '../components/ui';
 import Modal from '../components/Modal';
 import { hasPermission, useAuth } from '../state/AuthContext';
 
@@ -167,12 +167,12 @@ export default function FavoritesPage() {
       />
 
       <div className="relative mb-6 max-w-md">
-        <Search className="absolute left-4 top-1/2 -translate-y-1/2 w-4 h-4 text-neutral-400" />
+        <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-neutral-400 pointer-events-none" />
         <Input
           value={search}
           onChange={(e) => setSearch(e.target.value)}
           placeholder="Buscar por nome ou link..."
-          className="pl-11 rounded-xl bg-white/[0.03] border-white/10 text-white placeholder:text-neutral-500"
+          className="pl-10"
         />
       </div>
 
@@ -187,42 +187,45 @@ export default function FavoritesPage() {
             return (
               <div
                 key={fav.id}
-                className="group relative flex flex-col justify-between rounded-2xl p-5 bg-[#090C13]/85 border border-white/[0.08] hover:border-white/20 hover:bg-[#0E131F]/90 transition-all duration-300 shadow-[0_8px_30px_rgba(0,0,0,0.5)] hover:shadow-[0_12px_40px_rgba(0,0,0,0.8)] backdrop-blur-xl"
+                className="group relative flex flex-col justify-between rounded-xl p-4 bg-[#090C13] border border-white/10 hover:border-white/20 transition-colors"
               >
-                <div>
-                  {/* Top Bar with Status Tag & Counter */}
-                  <div className="flex items-center justify-between mb-3">
-                    <span
-                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-semibold tracking-wide border ${meta.chipClass}`}
-                    >
-                      <span className="w-1.5 h-1.5 rounded-full" style={{ background: meta.dot }} />
-                      {fav.color}
-                    </span>
-                    <span className="flex items-center gap-1 text-[11px] font-medium text-neutral-400 font-mono">
+                <div className="min-w-0 mb-4">
+                  <div className="flex items-center justify-between gap-2 mb-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span
+                        className="w-2.5 h-2.5 rounded-full shrink-0"
+                        style={{ backgroundColor: meta.dot }}
+                        title={fav.color}
+                      />
+                      <h3 className="font-bold text-sm leading-snug text-white truncate" title={fav.title}>
+                        {fav.title}
+                      </h3>
+                    </div>
+                    <span className="flex items-center gap-1 text-[11px] font-medium text-neutral-400 font-mono shrink-0">
                       <Eye className="w-3 h-3 text-neutral-400" /> {fav.access_count}x
                     </span>
                   </div>
 
-                  {/* Title */}
-                  <h3 className="font-bold text-[15px] leading-snug text-white group-hover:text-white transition-colors mb-4 line-clamp-2">
-                    {fav.title}
-                  </h3>
+                  <p className="text-xs text-neutral-400 font-mono truncate pl-4.5" title={fav.link}>
+                    {fav.link}
+                  </p>
                 </div>
 
                 {/* Actions Footer */}
                 <div className="flex items-center gap-2 pt-3 border-t border-white/[0.06]">
                   <button
+                    type="button"
                     onClick={() => handleAccess(fav)}
-                    className="flex-1 h-9 px-3 rounded-xl bg-white/[0.05] hover:bg-[#e20613] text-neutral-200 hover:text-white border border-white/10 hover:border-[#e20613] text-xs font-semibold flex items-center justify-center gap-2 transition-all active:scale-[0.98] cursor-pointer"
+                    className="group/btn flex-1 h-9 px-3 rounded-xl bg-white/[0.05] hover:bg-[#e20613] text-neutral-200 hover:text-white border border-white/10 hover:border-[#e20613] text-xs font-semibold flex items-center justify-center gap-2 transition-colors active:scale-[0.98] cursor-pointer"
                   >
-                    <ExternalLink className="w-3.5 h-3.5 text-neutral-400 group-hover:text-current transition-colors" /> Acessar Link
+                    <ExternalLink className="w-3.5 h-3.5 opacity-75 group-hover/btn:opacity-100 transition-opacity" /> Acessar Link
                   </button>
                   <button
                     type="button"
                     onClick={() => handleCopyLink(fav)}
                     aria-label="Copiar link do favorito"
                     title="Copiar link"
-                    className="w-9 h-9 shrink-0 rounded-xl bg-white/[0.03] border border-white/5 flex items-center justify-center text-neutral-400 hover:text-emerald-300 hover:bg-emerald-500/10 hover:border-emerald-500/20 transition-all cursor-pointer"
+                    className="w-9 h-9 shrink-0 rounded-xl bg-white/[0.03] border border-white/5 flex items-center justify-center text-neutral-400 hover:text-emerald-300 hover:bg-emerald-500/10 hover:border-emerald-500/20 transition-colors cursor-pointer"
                   >
                     {copiedId === fav.id ? (
                       <Check className="w-3.5 h-3.5 text-emerald-400" />
@@ -232,18 +235,22 @@ export default function FavoritesPage() {
                   </button>
                   {canEdit && (
                     <button
+                      type="button"
                       onClick={() => openEdit(fav)}
                       aria-label="Editar favorito"
-                      className="w-9 h-9 shrink-0 rounded-xl bg-white/[0.03] border border-white/5 flex items-center justify-center text-neutral-400 hover:text-white hover:bg-white/[0.08] hover:border-white/15 transition-all cursor-pointer"
+                      title="Editar favorito"
+                      className="w-9 h-9 shrink-0 rounded-xl bg-white/[0.03] border border-white/5 flex items-center justify-center text-neutral-400 hover:text-white hover:bg-white/[0.08] hover:border-white/15 transition-colors cursor-pointer"
                     >
                       <Pencil className="w-3.5 h-3.5" />
                     </button>
                   )}
                   {canDelete && (
                     <button
+                      type="button"
                       onClick={() => handleDelete(fav)}
                       aria-label="Excluir favorito"
-                      className="w-9 h-9 shrink-0 rounded-xl bg-white/[0.03] border border-white/5 flex items-center justify-center text-neutral-400 hover:text-red-400 hover:bg-red-500/10 hover:border-red-500/20 transition-all cursor-pointer"
+                      title="Excluir favorito"
+                      className="w-9 h-9 shrink-0 rounded-xl bg-white/[0.03] border border-white/5 flex items-center justify-center text-neutral-400 hover:text-red-400 hover:bg-red-500/10 hover:border-red-500/20 transition-colors cursor-pointer"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
@@ -266,7 +273,7 @@ export default function FavoritesPage() {
           </>
         }
       >
-        {error && <div className="mb-4 rounded-xl border border-red-500/30 bg-red-950/40 px-4 py-3 text-sm text-red-300">{error}</div>}
+        {error && <div className="mb-4"><StatusNotice type="error" message={error} onDismiss={() => setError(null)} /></div>}
         <Field label="Nome">
           <Input value={form.title} onChange={(e) => setForm((f) => ({ ...f, title: e.target.value }))} placeholder="Ex: Sistema Claro / Documentação" />
         </Field>

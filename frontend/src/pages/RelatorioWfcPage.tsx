@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState } from 'react';
-import { BarChart3, Download, FileSpreadsheet, Printer, Table2, Upload } from 'lucide-react';
-import { Button, Card, PageHeader } from '../components/ui';
+import { Download, FileSpreadsheet, Printer, Upload } from 'lucide-react';
+import { Button, Card, PageHeader, SegmentedControl, Select, StatusNotice } from '../components/ui';
 
 interface WfcRow {
   id: number;
@@ -64,21 +64,21 @@ function SvgLineChart({ title, points, color }: { title: string; points: { label
   const pathD = coords.map((c, i) => `${i === 0 ? 'M' : 'L'} ${c.x.toFixed(1)} ${c.y.toFixed(1)}`).join(' ');
 
   return (
-    <Card className="p-4 bg-[#0d111a] border-white/10">
+    <Card className="p-4">
       <div className="flex items-center justify-between mb-3">
-        <div className="text-sm font-bold text-white">{title}</div>
-        <span className="text-[11px] text-slate-400">Últimos 15 dias</span>
+        <div className="text-sm font-bold text-[var(--ink)]">{title}</div>
+        <span className="text-[11px] text-[var(--ink-muted)]">Últimos 15 dias</span>
       </div>
       <svg viewBox={`0 0 ${w} ${h}`} className="w-full h-44 overflow-visible">
-        <line x1={padX} y1={h - padY} x2={w - padX} y2={h - padY} stroke="rgba(255,255,255,0.12)" strokeWidth="1" />
+        <line x1={padX} y1={h - padY} x2={w - padX} y2={h - padY} stroke="var(--hairline)" strokeWidth="1" />
         {pathD && <path d={pathD} fill="none" stroke={color} strokeWidth="2.5" strokeLinejoin="round" />}
         {coords.map((c, idx) => (
           <g key={idx}>
             <circle cx={c.x} cy={c.y} r="3.5" fill={color} />
-            <text x={c.x} y={c.y - 8} textAnchor="middle" fill="#e2e8f0" fontSize="9" fontWeight="bold">
+            <text x={c.x} y={c.y - 8} textAnchor="middle" fill="var(--ink)" fontSize="9" fontWeight="bold">
               {c.value}
             </text>
-            <text x={c.x} y={h - 6} textAnchor="middle" fill="#94a3b8" fontSize="8">
+            <text x={c.x} y={h - 6} textAnchor="middle" fill="var(--ink-muted)" fontSize="8">
               {c.label}
             </text>
           </g>
@@ -98,16 +98,20 @@ export default function RelatorioWfcPage() {
   const [filterConstrutora, setFilterConstrutora] = useState<string>('ALL');
   const [filterCidade, setFilterCidade] = useState<string>('ALL');
   const [filterArea, setFilterArea] = useState<string>('ALL');
+  const [page, setPage] = useState(1);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const PAGE_SIZE = 200;
 
   function handleCsvUpload(file: File | undefined) {
     if (!file) return;
+    setUploadError(null);
     setFileName(file.name);
     const reader = new FileReader();
     reader.onload = () => {
       const text = String(reader.result || '');
       const lines = text.split(/\r?\n/).filter((l) => l.trim() !== '');
       if (lines.length < 2) {
-        alert('Arquivo CSV vazio ou inválido.');
+        setUploadError('Arquivo CSV vazio ou inválido.');
         return;
       }
       const delim = lines[0].split(';').length >= lines[0].split(',').length ? ';' : ',';
@@ -138,6 +142,7 @@ export default function RelatorioWfcPage() {
         });
       }
       setRows(parsed);
+      setPage(1);
     };
     reader.readAsText(file, 'utf-8');
   }
@@ -245,6 +250,13 @@ export default function RelatorioWfcPage() {
     URL.revokeObjectURL(url);
   }
 
+  const totalPages = Math.max(1, Math.ceil(filteredRows.length / PAGE_SIZE));
+  const safePage = Math.min(page, totalPages);
+  const pagedRows = useMemo(
+    () => filteredRows.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE),
+    [filteredRows, safePage]
+  );
+
   return (
     <div className="space-y-5">
       <PageHeader
@@ -259,116 +271,111 @@ export default function RelatorioWfcPage() {
               className="hidden"
               onChange={(e) => handleCsvUpload(e.target.files?.[0])}
             />
-            <Button onClick={() => fileInputRef.current?.click()} className="bg-[#e20613] hover:bg-[#c80510] text-white font-semibold">
-              <Upload className="w-4 h-4 mr-1.5" />
+            <Button onClick={() => fileInputRef.current?.click()}>
+              <Upload className="w-4 h-4" />
               {rows.length > 0 ? 'Atualizar Base (.csv)' : 'Subir Base (.csv)'}
             </Button>
-            <Button variant="outline" onClick={handleDownloadCsv} disabled={rows.length === 0} className="border-white/10 text-slate-200">
-              <Download className="w-4 h-4 mr-1.5" /> Baixar Base (.csv)
+            <Button variant="outline" onClick={handleDownloadCsv} disabled={rows.length === 0}>
+              <Download className="w-4 h-4" /> Baixar Base (.csv)
             </Button>
-            <Button variant="outline" onClick={() => window.print()} disabled={rows.length === 0} className="border-white/10 text-slate-200">
-              <Printer className="w-4 h-4 mr-1.5" /> Exportar PDF
+            <Button variant="outline" onClick={() => window.print()} disabled={rows.length === 0}>
+              <Printer className="w-4 h-4" /> Exportar PDF
             </Button>
           </div>
         }
       />
 
+      {uploadError && (
+        <StatusNotice type="error" message={uploadError} onDismiss={() => setUploadError(null)} />
+      )}
+
       {/* Sub-abas Gráficos / Base + Filtros */}
       <div className="flex flex-wrap items-center justify-between gap-3 print:hidden">
-        <div className="flex gap-2">
-          <button
-            type="button"
-            onClick={() => setSubTab('graficos')}
-            className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
-              subTab === 'graficos' ? 'bg-[#e20613] text-white' : 'bg-white/[0.04] text-slate-300 hover:bg-white/[0.08]'
-            }`}
-          >
-            <BarChart3 className="w-4 h-4" /> Gráficos
-          </button>
-          <button
-            type="button"
-            onClick={() => setSubTab('base')}
-            className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
-              subTab === 'base' ? 'bg-[#e20613] text-white' : 'bg-white/[0.04] text-slate-300 hover:bg-white/[0.08]'
-            }`}
-          >
-            <Table2 className="w-4 h-4" /> Base ({filteredRows.length})
-          </button>
-        </div>
+        <SegmentedControl
+          value={subTab}
+          onChange={setSubTab}
+          options={[
+            { id: 'graficos', label: 'Gráficos' },
+            { id: 'base', label: 'Base', count: filteredRows.length },
+          ]}
+        />
 
         <div className="flex flex-wrap items-center gap-2">
-          <select
+          <Select
             value={filterConstrutora}
-            onChange={(e) => setFilterConstrutora(e.target.value)}
-            className="bg-[#0d111a] border border-white/10 rounded-xl px-3 py-1.5 text-xs text-slate-200"
+            onChange={(e) => { setFilterConstrutora(e.target.value); setPage(1); }}
+            className="!h-9 !w-auto text-xs"
+            aria-label="Filtrar por construtora"
           >
             <option value="ALL">Construtora: Todas (padrão FFA)</option>
             {construtoras.map((c) => (
               <option key={c} value={c}>{c}</option>
             ))}
-          </select>
-          <select
+          </Select>
+          <Select
             value={filterCidade}
-            onChange={(e) => setFilterCidade(e.target.value)}
-            className="bg-[#0d111a] border border-white/10 rounded-xl px-3 py-1.5 text-xs text-slate-200"
+            onChange={(e) => { setFilterCidade(e.target.value); setPage(1); }}
+            className="!h-9 !w-auto text-xs"
+            aria-label="Filtrar por cidade"
           >
             <option value="ALL">Cidade: Todas</option>
             {cidades.map((c) => (
               <option key={c} value={c}>{c}</option>
             ))}
-          </select>
-          <select
+          </Select>
+          <Select
             value={filterArea}
-            onChange={(e) => setFilterArea(e.target.value)}
-            className="bg-[#0d111a] border border-white/10 rounded-xl px-3 py-1.5 text-xs text-slate-200"
+            onChange={(e) => { setFilterArea(e.target.value); setPage(1); }}
+            className="!h-9 !w-auto text-xs"
+            aria-label="Filtrar por área"
           >
             <option value="ALL">Área: Todas</option>
             {areas.map((a) => (
               <option key={a} value={a}>{a}</option>
             ))}
-          </select>
+          </Select>
         </div>
       </div>
 
       {rows.length === 0 ? (
-        <Card className="p-10 text-center bg-[#0d111a] border-white/10">
-          <FileSpreadsheet className="w-10 h-10 text-slate-400 mx-auto mb-3" />
-          <div className="text-sm font-bold text-white">Nenhuma base WFC carregada</div>
-          <div className="text-xs text-slate-400 mt-1">Clique em &quot;Subir Base (.csv)&quot; acima para gerar os gráficos e a tabela editável.</div>
+        <Card className="p-10 text-center">
+          <FileSpreadsheet className="w-10 h-10 text-[var(--ink-muted)] mx-auto mb-3" />
+          <div className="text-sm font-bold text-[var(--ink)]">Nenhuma base WFC carregada</div>
+          <div className="text-xs text-[var(--ink-muted)] mt-1">Clique em &quot;Subir Base (.csv)&quot; acima para gerar os gráficos e a tabela editável.</div>
         </Card>
       ) : subTab === 'graficos' ? (
         <div className="space-y-5">
           {/* Resumo de Prioridade */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <Card className="p-4 bg-[#0d111a] border-white/10">
-              <div className="text-[11px] uppercase text-slate-400 font-bold">Total Filtrado</div>
-              <div className="text-2xl font-extrabold text-white mt-1">{filteredRows.length}</div>
+            <Card className="p-4">
+              <div className="text-[11px] uppercase text-[var(--ink-muted)] font-bold">Total Filtrado</div>
+              <div className="text-2xl font-extrabold text-[var(--ink)] mt-1 mono">{filteredRows.length}</div>
             </Card>
             <Card className="p-4 bg-emerald-500/10 border-emerald-500/30">
               <div className="text-[11px] uppercase text-emerald-300 font-bold">Prioridade: Sim</div>
-              <div className="text-2xl font-extrabold text-emerald-200 mt-1">{prioridadeSummary.sim}</div>
+              <div className="text-2xl font-extrabold text-emerald-200 mt-1 mono">{prioridadeSummary.sim}</div>
             </Card>
-            <Card className="p-4 bg-slate-500/10 border-white/10">
-              <div className="text-[11px] uppercase text-slate-300 font-bold">Prioridade: Não</div>
-              <div className="text-2xl font-extrabold text-slate-200 mt-1">{prioridadeSummary.nao}</div>
+            <Card className="p-4">
+              <div className="text-[11px] uppercase text-[var(--ink-muted)] font-bold">Prioridade: Não</div>
+              <div className="text-2xl font-extrabold text-[var(--ink)] mt-1 mono">{prioridadeSummary.nao}</div>
             </Card>
           </div>
 
           {/* Gráfico 1: Total de WFC */}
-          <Card className="p-5 bg-[#0d111a] border-white/10">
+          <Card className="p-5">
             <div className="flex items-center justify-between mb-4">
               <div>
-                <div className="text-sm font-bold text-white">Gráfico 1 — Total de WFC</div>
-                <div className="text-[11px] text-slate-400">
-                  Status: Pendente / Técnico (Col Y) · Construtora (Col G) · Classe: FO / Coaxial (Col N) · Área (Col K)
+                <div className="text-sm font-bold text-[var(--ink)]">Total de WFC por Área</div>
+                <div className="text-[11px] text-[var(--ink-muted)]">
+                  Status: Pendente / Técnico · Classe: FO / Coaxial
                 </div>
               </div>
-              <div className="text-xs font-bold text-slate-300">
+              <div className="text-xs font-bold text-[var(--ink)]">
                 Total: {chart1Data.reduce((acc, x) => acc + x.total, 0)}
               </div>
             </div>
             {chart1Data.length === 0 ? (
-              <div className="text-xs text-slate-400 italic">Nenhum registro encontrado para os filtros aplicados.</div>
+              <div className="text-xs text-[var(--ink-muted)] italic">Nenhum registro encontrado para os filtros aplicados.</div>
             ) : (
               <div className="space-y-2.5">
                 {chart1Data.map((item) => {
@@ -378,8 +385,8 @@ export default function RelatorioWfcPage() {
                   return (
                     <div key={item.area} className="space-y-1">
                       <div className="flex justify-between text-xs">
-                        <span className="font-semibold text-slate-200">{item.area}</span>
-                        <span className="font-mono text-slate-300">
+                        <span className="font-semibold text-[var(--ink)]">{item.area}</span>
+                        <span className="font-mono text-[var(--ink-muted)]">
                           FO: {item.fo} · Coaxial: {item.coaxial} · Total: {item.total}
                         </span>
                       </div>
@@ -396,52 +403,86 @@ export default function RelatorioWfcPage() {
 
           {/* Gráfico 2: Visão dos últimos 15 dias (RJ e ES) */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            <SvgLineChart title="Gráfico 2 — WFC Pendentes (RJ)" points={rj15} color="#ef4444" />
-            <SvgLineChart title="Gráfico 2 — WFC Pendentes (ES)" points={es15} color="#38bdf8" />
+            <SvgLineChart title="WFC Pendentes (RJ)" points={rj15} color="#ef4444" />
+            <SvgLineChart title="WFC Pendentes (ES)" points={es15} color="#38bdf8" />
           </div>
         </div>
       ) : (
-        <Card className="p-4 bg-[#0d111a] border-white/10 overflow-x-auto">
-          <table className="w-full text-left border-collapse text-xs">
-            <thead>
-              <tr className="border-b border-white/10 text-slate-300">
-                <th className="py-2 px-2">Prioridade</th>
-                <th className="py-2 px-2">Construtora (G)</th>
-                <th className="py-2 px-2">Área (K)</th>
-                <th className="py-2 px-2">Classe (N)</th>
-                <th className="py-2 px-2">Status (Y)</th>
-                <th className="py-2 px-2">Cidade</th>
-                <th className="py-2 px-2">Data</th>
-              </tr>
-            </thead>
-            <tbody>
-              {filteredRows.slice(0, 200).map((r) => (
-                <tr key={r.id} className="border-b border-white/5 hover:bg-white/[0.03]">
-                  <td className="py-1.5 px-2">
-                    <select
-                      value={r.prioridade}
-                      onChange={(e) => togglePrioridade(r.id, e.target.value as 'Sim' | 'Não')}
-                      className={`rounded-lg px-2 py-1 text-xs font-bold border ${
-                        r.prioridade === 'Sim'
-                          ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-300'
-                          : 'bg-white/[0.04] border-white/10 text-slate-300'
-                      }`}
-                    >
-                      <option value="Não">Não</option>
-                      <option value="Sim">Sim</option>
-                    </select>
-                  </td>
-                  <td className="py-1.5 px-2 text-slate-200">{r.construtora}</td>
-                  <td className="py-1.5 px-2 text-slate-200">{r.area}</td>
-                  <td className="py-1.5 px-2 text-slate-200">{r.classe}</td>
-                  <td className="py-1.5 px-2 text-slate-200">{r.status}</td>
-                  <td className="py-1.5 px-2 text-slate-200">{r.cidade}</td>
-                  <td className="py-1.5 px-2 text-slate-400 font-mono">{r.dataStr}</td>
+        <div className="space-y-3">
+          {filteredRows.length > PAGE_SIZE && (
+            <StatusNotice
+              type="info"
+              message={`Base grande (${filteredRows.length} registros): exibindo ${(safePage - 1) * PAGE_SIZE + 1}–${Math.min(safePage * PAGE_SIZE, filteredRows.length)} por página.`}
+            />
+          )}
+          <Card className="!p-0 overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="border-b border-white/10 text-[var(--ink-muted)] bg-white/[0.03]">
+                  <th className="py-2.5 px-3">Prioridade</th>
+                  <th className="py-2.5 px-3">Construtora</th>
+                  <th className="py-2.5 px-3">Área</th>
+                  <th className="py-2.5 px-3">Classe</th>
+                  <th className="py-2.5 px-3">Status</th>
+                  <th className="py-2.5 px-3">Cidade</th>
+                  <th className="py-2.5 px-3">Data</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </Card>
+              </thead>
+              <tbody>
+                {pagedRows.map((r) => (
+                  <tr key={r.id} className="border-b border-white/5 last:border-0 hover:bg-white/[0.03]">
+                    <td className="py-1.5 px-3">
+                      <Select
+                        value={r.prioridade}
+                        onChange={(e) => togglePrioridade(r.id, e.target.value as 'Sim' | 'Não')}
+                        className={`!h-7 !w-auto !px-2 !py-0.5 text-xs font-bold ${
+                          r.prioridade === 'Sim' ? '!border-emerald-500/40 !text-emerald-300' : ''
+                        }`}
+                        aria-label={`Prioridade linha ${r.id}`}
+                      >
+                        <option value="Não">Não</option>
+                        <option value="Sim">Sim</option>
+                      </Select>
+                    </td>
+                    <td className="py-1.5 px-3 text-[var(--ink)]">{r.construtora}</td>
+                    <td className="py-1.5 px-3 text-[var(--ink)]">{r.area}</td>
+                    <td className="py-1.5 px-3 text-[var(--ink)]">{r.classe}</td>
+                    <td className="py-1.5 px-3 text-[var(--ink)]">{r.status}</td>
+                    <td className="py-1.5 px-3 text-[var(--ink)]">{r.cidade}</td>
+                    <td className="py-1.5 px-3 text-[var(--ink-muted)] font-mono">{r.dataStr}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </Card>
+
+          {totalPages > 1 && (
+            <div className="flex items-center justify-between text-xs text-[var(--ink-muted)] px-1">
+              <span>
+                Página <strong className="text-[var(--ink)]">{safePage}</strong> de{' '}
+                <strong className="text-[var(--ink)]">{totalPages}</strong> ({filteredRows.length} registros)
+              </span>
+              <div className="flex items-center gap-2">
+                <Button
+                  variant="outline"
+                  disabled={safePage <= 1}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                  className="h-8 px-3 text-xs"
+                >
+                  Anterior
+                </Button>
+                <Button
+                  variant="outline"
+                  disabled={safePage >= totalPages}
+                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                  className="h-8 px-3 text-xs"
+                >
+                  Próxima
+                </Button>
+              </div>
+            </div>
+          )}
+        </div>
       )}
     </div>
   );

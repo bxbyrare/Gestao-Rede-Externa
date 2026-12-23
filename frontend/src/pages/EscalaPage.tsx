@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Save, Search, Clock, ShieldCheck, CheckCircle2, AlertCircle, Download, Copy, Check, Calendar, Users } from 'lucide-react';
+import { Save, Search, Clock, ShieldCheck, Download, Copy, Check, Calendar, Users } from 'lucide-react';
 import { api } from '../api/client';
-import { Button, Card, Input, PageHeader, Select } from '../components/ui';
+import { Button, Card, Input, PageHeader, Select, StatusNotice } from '../components/ui';
 import Modal from '../components/Modal';
 import { hasPermission, useAuth } from '../state/AuthContext';
 
@@ -16,6 +16,17 @@ const STATUS_STYLE: Record<string, string> = {
   Atestado: 'bg-purple-500/20 text-purple-300 border border-purple-500/30',
   Treinamento: 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/30',
   Plantão: 'bg-orange-500/20 text-orange-300 border border-orange-500/30',
+};
+
+const STATUS_SHORT: Record<string, string> = {
+  Trabalho: 'TRAB',
+  Folga: 'FOLG',
+  'Férias': 'FÉR',
+  BH: 'BH',
+  Feriado: 'FER',
+  Atestado: 'ATES',
+  Treinamento: 'TREI',
+  'Plantão': 'PLAN',
 };
 
 const WORK_HOURS_OPTIONS = [
@@ -221,12 +232,12 @@ export default function EscalaPage() {
     setStatusMsg({ type: 'info', text: 'Salvando modificações na escala...' });
     try {
       const res = await api.post<{ updated: number }>('/api/schedules/batch', { updates });
-      setStatusMsg({ type: 'success', text: `✅ ${res.updated || updates.length} dia(s) salvo(s) com sucesso na escala!` });
+      setStatusMsg({ type: 'success', text: `${res.updated || updates.length} dia(s) salvo(s) com sucesso na escala.` });
       setPending({});
       load();
       setTimeout(() => setStatusMsg(null), 5000);
     } catch (err: any) {
-      setStatusMsg({ type: 'error', text: `❌ Erro ao salvar escala: ${err.message || 'Falha no servidor'}` });
+      setStatusMsg({ type: 'error', text: `Erro ao salvar escala: ${err.message || 'Falha no servidor'}` });
     }
   }
 
@@ -477,7 +488,7 @@ export default function EscalaPage() {
               <Download className="w-4 h-4" /> Exportar Escala (.CSV)
             </Button>
             {pendingCount > 0 && (
-              <Button onClick={saveAll} className="bg-emerald-600 hover:bg-emerald-500 text-white font-bold shadow-lg shadow-emerald-600/20">
+              <Button onClick={saveAll} className="bg-emerald-600 hover:bg-emerald-500 text-white font-bold">
                 <Save className="w-4 h-4" /> Salvar {pendingCount} alteraç{pendingCount === 1 ? 'ão' : 'ões'}
               </Button>
             )}
@@ -490,32 +501,32 @@ export default function EscalaPage() {
           type="month"
           value={month}
           onChange={(e) => setMonth(e.target.value)}
-          className="h-11 px-4 rounded-full bg-white/[0.03] border border-white/10 text-sm font-medium focus:border-[var(--color-primary)] focus:outline-none"
+          className="h-10 px-3.5 rounded-xl bg-white/[0.03] border border-white/10 text-sm font-medium focus:border-white/35 focus:outline-none"
         />
-        <Select value={area} onChange={(e) => setArea(e.target.value)} className="max-w-[220px]">
+        <Select value={area} onChange={(e) => setArea(e.target.value)} className="!w-auto max-w-[220px]">
           <option value="">{viewMode === 'gestao' ? 'Todas as áreas' : 'Selecione uma área...'}</option>
           {(data?.areas_list || []).map((a) => <option key={a} value={a}>{a}</option>)}
         </Select>
-        <Select value={company} onChange={(e) => setCompany(e.target.value)} className="max-w-[180px]">
+        <Select value={company} onChange={(e) => setCompany(e.target.value)} className="!w-auto max-w-[180px]">
           <option value="">Todas as empresas</option>
           <option value="Claro">Claro</option>
           <option value="FFA">FFA</option>
           <option value="Procisa">Procisa</option>
           <option value="Servilog">Servilog</option>
         </Select>
-        <Select value={teamType} onChange={(e) => setTeamType(e.target.value)} className="max-w-[210px]">
+        <Select value={teamType} onChange={(e) => setTeamType(e.target.value)} className="!w-auto max-w-[210px]">
           <option value="">Todos os tipos de equipe</option>
           {teamTypesList.map((tt) => (
             <option key={tt} value={tt}>{tt}</option>
           ))}
         </Select>
         <div className="relative flex-1 min-w-[200px]">
-          <Search className="absolute left-4 top-1/2 -translate-y-1/2 w-4 h-4 text-[var(--color-text-faint)]" />
+          <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-[var(--color-text-faint)] pointer-events-none" />
           <Input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder={viewMode === 'gestao' ? 'Buscar pessoa por nome, cargo, área, telefone...' : 'Buscar por nome, cargo, telefone...'}
-            className="pl-11 rounded-full"
+            className="pl-10"
           />
         </div>
       </div>
@@ -578,18 +589,12 @@ export default function EscalaPage() {
       )}
 
       {statusMsg && (
-        <div
-          className={`mb-4 p-3 rounded-xl border text-xs font-semibold flex items-center gap-2 ${
-            statusMsg.type === 'success'
-              ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
-              : statusMsg.type === 'error'
-              ? 'bg-red-500/10 border-red-500/30 text-red-300'
-              : 'bg-blue-500/10 border-blue-500/30 text-blue-300'
-          }`}
-        >
-          {statusMsg.type === 'success' && <CheckCircle2 className="w-4 h-4" />}
-          {statusMsg.type === 'error' && <AlertCircle className="w-4 h-4" />}
-          {statusMsg.text}
+        <div className="mb-4">
+          <StatusNotice
+            type={statusMsg.type}
+            message={statusMsg.text}
+            onDismiss={() => setStatusMsg(null)}
+          />
         </div>
       )}
 
@@ -599,67 +604,76 @@ export default function EscalaPage() {
         </Card>
       ) : (
         <>
-          {/* Controls: Paint Status & Work Hours Selector */}
-          <Card className="p-4 mb-4 space-y-3">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="text-xs font-bold text-[var(--color-text-faint)] uppercase tracking-wider mr-1">
-                Status do Dia:
-              </span>
-              {STATUSES.map((s) => (
-                <button
-                  key={s}
-                  onClick={() => setActiveStatus(s)}
-                  className={`h-8 px-3.5 rounded-full text-xs font-bold transition-all cursor-pointer ${
-                    STATUS_STYLE[s] || 'bg-white/10'
-                  } ${activeStatus === s ? 'ring-2 ring-[var(--color-primary)] scale-105 shadow-md' : 'opacity-70'}`}
-                >
-                  {s}
-                </button>
-              ))}
-            </div>
-
-            {/* Horários de Turno (Work Hours) to include */}
-            <div className="flex flex-wrap items-center gap-3 pt-2 border-t border-white/5">
-              <div className="flex items-center gap-2">
-                <Clock className="w-4 h-4 text-[var(--color-primary)] shrink-0" />
-                <span className="text-xs font-semibold text-slate-300">Horário a Incluir:</span>
+          {canEdit ? (
+            <Card className="p-4 mb-4 space-y-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-bold text-[var(--color-text-faint)] uppercase tracking-wider mr-1">
+                  Status do Dia:
+                </span>
+                {STATUSES.map((s) => (
+                  <button
+                    key={s}
+                    type="button"
+                    onClick={() => setActiveStatus(s)}
+                    className={`h-8 px-3.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                      STATUS_STYLE[s] || 'bg-white/10'
+                    } ${activeStatus === s ? 'ring-2 ring-[var(--color-primary)] shadow-sm' : 'opacity-75 hover:opacity-100'}`}
+                  >
+                    {s}
+                  </button>
+                ))}
               </div>
 
-              <select
-                value={selectedHoursPreset}
-                onChange={(e) => setSelectedHoursPreset(e.target.value)}
-                disabled={activeStatus !== 'Trabalho' && activeStatus !== 'Plantão'}
-                className="h-9 px-3 rounded-xl bg-slate-900 border border-white/10 text-xs text-white focus:border-[var(--color-primary)] focus:outline-none disabled:opacity-40"
-              >
-                {WORK_HOURS_OPTIONS.map((opt) => (
-                  <option key={opt.value} value={opt.value}>
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
+              {/* Horários de Turno (Work Hours) to include */}
+              <div className="flex flex-wrap items-center gap-3 pt-2 border-t border-white/5">
+                <div className="flex items-center gap-2">
+                  <Clock className="w-4 h-4 text-[var(--color-primary)] shrink-0" />
+                  <span className="text-xs font-semibold text-slate-300">Horário a Incluir:</span>
+                </div>
 
-              {selectedHoursPreset === 'custom' && (activeStatus === 'Trabalho' || activeStatus === 'Plantão') && (
-                <input
-                  type="text"
-                  value={customHoursInput}
-                  onChange={(e) => setCustomHoursInput(e.target.value)}
-                  placeholder="Ex: 06:00 às 15:00 / 12x36"
-                  className="h-9 px-3 rounded-xl bg-slate-900 border border-[var(--color-primary)] text-xs text-white focus:outline-none w-48 font-mono"
-                />
-              )}
+                <Select
+                  value={selectedHoursPreset}
+                  onChange={(e) => setSelectedHoursPreset(e.target.value)}
+                  disabled={activeStatus !== 'Trabalho' && activeStatus !== 'Plantão'}
+                  className="!h-9 !w-auto text-xs disabled:opacity-40"
+                >
+                  {WORK_HOURS_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </Select>
 
-              <label className="flex items-center gap-2 ml-auto text-xs text-slate-300 cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={onCallActive}
-                  onChange={(e) => setOnCallActive(e.target.checked)}
-                  className="rounded bg-slate-900 border-white/20 text-orange-500 focus:ring-0"
-                />
-                <ShieldCheck className="w-3.5 h-3.5 text-orange-400" />
-                <span>Sobreaviso / Plantão Ativo</span>
-              </label>
+                {selectedHoursPreset === 'custom' && (activeStatus === 'Trabalho' || activeStatus === 'Plantão') && (
+                  <Input
+                    type="text"
+                    value={customHoursInput}
+                    onChange={(e) => setCustomHoursInput(e.target.value)}
+                    placeholder="Ex: 06:00 às 15:00 / 12x36"
+                    className="!h-9 !w-48 text-xs font-mono"
+                  />
+                )}
+
+                <label className="flex items-center gap-2 ml-auto text-xs text-slate-300 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={onCallActive}
+                    onChange={(e) => setOnCallActive(e.target.checked)}
+                    className="rounded border-white/20 text-orange-500 focus:ring-0"
+                  />
+                  <ShieldCheck className="w-3.5 h-3.5 text-orange-400" />
+                  <span>Sobreaviso / Plantão Ativo</span>
+                </label>
+              </div>
+            </Card>
+          ) : (
+            <div className="mb-4">
+              <StatusNotice
+                type="info"
+                message="Modo visualização: você possui acesso somente para consulta desta escala."
+              />
             </div>
-          </Card>
+          )}
 
           {loading ? (
             <p className="text-sm text-[var(--color-text-muted)] py-8 text-center">Carregando dados da escala...</p>
@@ -668,11 +682,11 @@ export default function EscalaPage() {
               Nenhum colaborador encontrado para esta área.
             </Card>
           ) : (
-            <Card className="overflow-x-auto shadow-2xl">
+            <Card className="!p-0 overflow-x-auto">
               <table className="text-sm border-collapse w-full">
                 <thead>
                   <tr>
-                    <th className="sticky left-0 z-20 bg-[#121622] px-4 py-3 text-left text-[10px] uppercase tracking-wider text-[var(--color-text-faint)] min-w-[210px] border-b border-white/10">
+                    <th className="sticky left-0 z-20 bg-[var(--surface-raised)] px-4 py-3 text-left text-[10px] uppercase tracking-wider text-[var(--color-text-faint)] min-w-[210px] border-b border-white/10">
                       Colaborador
                     </th>
                     {displayedDays.map((d) => {
@@ -700,7 +714,7 @@ export default function EscalaPage() {
                 <tbody>
                   {technicians.map((t) => (
                     <tr key={t.id} className="border-t border-white/5 hover:bg-white/[0.01]">
-                      <td className="sticky left-0 z-10 bg-[#0E121C] px-4 py-2 whitespace-nowrap border-r border-white/5 shadow-md">
+                      <td className="sticky left-0 z-10 bg-[var(--surface)] px-4 py-2 whitespace-nowrap border-r border-white/5">
                         <div className="font-bold text-xs text-white truncate max-w-[190px]">{t.name}</div>
                         <div className="text-[10px] text-slate-400 truncate max-w-[220px]">
                           {t.role} · <strong className="text-slate-300">{t.company}</strong>
@@ -716,19 +730,24 @@ export default function EscalaPage() {
                         return (
                           <td key={d.date} className="p-0.5 relative">
                             <button
+                              type="button"
+                              disabled={!canEdit}
                               onClick={() => paintCell(t, d.date)}
                               onContextMenu={(e) => {
+                                if (!canEdit) return;
                                 e.preventDefault();
                                 openCellDetail(t, d.date, d.day_label);
                               }}
                               title={`${t.name} (${d.day_label})\nStatus: ${cell.status}\nHorário: ${cell.work_hours}${
                                 isOnCall ? '\n[Sobreaviso / Plantão]' : ''
-                              }\n(Clique com botão direito para detalhes)`}
-                              className={`w-full h-9 rounded-lg text-[9px] font-bold flex flex-col items-center justify-center transition-all cursor-pointer select-none ${
+                              }${canEdit ? '\n(Clique com botão direito para detalhes)' : ''}`}
+                              className={`w-full h-9 rounded-lg text-[9px] font-bold flex flex-col items-center justify-center transition-all select-none ${
+                                canEdit ? 'cursor-pointer' : 'cursor-default'
+                              } ${
                                 STATUS_STYLE[cell.status] || STATUS_STYLE.Trabalho
                               } ${isDirty ? 'ring-2 ring-[var(--color-primary)] scale-95' : ''}`}
                             >
-                              <span>{cell.status === 'Trabalho' ? 'TRAB' : cell.status.slice(0, 4).toUpperCase()}</span>
+                              <span>{STATUS_SHORT[cell.status] || cell.status.slice(0, 4).toUpperCase()}</span>
                               {isOnCall && (
                                 <span className="w-1.5 h-1.5 rounded-full bg-orange-400 absolute top-1 right-1" />
                               )}
@@ -743,6 +762,20 @@ export default function EscalaPage() {
             </Card>
           )}
         </>
+      )}
+
+      {pendingCount > 0 && canEdit && (
+        <div className="fixed bottom-5 right-5 z-40 flex items-center gap-3 px-4 py-3 rounded-2xl bg-[var(--surface-raised)] border border-white/15 shadow-2xl">
+          <span className="text-xs font-semibold text-white">
+            {pendingCount} alteraç{pendingCount === 1 ? 'ão' : 'ões'} pendente{pendingCount === 1 ? '' : 's'}
+          </span>
+          <Button variant="ghost" onClick={() => setPending({})} className="h-8 px-3 text-xs">
+            Descartar
+          </Button>
+          <Button onClick={saveAll} className="h-8 px-4 text-xs bg-emerald-600 hover:bg-emerald-500 text-white">
+            <Save className="w-3.5 h-3.5" /> Salvar {pendingCount} alteraç{pendingCount === 1 ? 'ão' : 'ões'}
+          </Button>
+        </div>
       )}
 
       {/* Modal: Edit single day detail */}
@@ -986,7 +1019,7 @@ export default function EscalaPage() {
               {PLANTAO_INTERIOR_SLOTS.map((slot) => (
                 <div key={slot.key} className="space-y-1">
                   <label className="block text-[11px] font-semibold">
-                    📌 {slot.label} <span className="font-normal opacity-75">({slot.scope})</span>
+                    {slot.label} <span className="font-normal opacity-75">({slot.scope})</span>
                   </label>
                   <Select
                     value={slotManagers[slot.key] || ''}

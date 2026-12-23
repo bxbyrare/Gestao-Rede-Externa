@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Download, Plus, Search, Star, Trash2 } from 'lucide-react';
 import { api, ApiError } from '../api/client';
 import type { Evaluation, Technician } from '../api/types';
-import { Button, Card, Field, Input, PageHeader, Select, Textarea } from '../components/ui';
+import { Button, Card, Field, Input, PageHeader, Select, StatusNotice, Textarea } from '../components/ui';
 import Modal from '../components/Modal';
 import { hasPermission, useAuth } from '../state/AuthContext';
 
@@ -32,6 +32,7 @@ export default function EvaluationsPage() {
   const [modalOpen, setModalOpen] = useState(false);
   const [form, setForm] = useState(emptyForm);
   const [error, setError] = useState<string | null>(null);
+  const [pageError, setPageError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
 
   function load() {
@@ -102,11 +103,12 @@ export default function EvaluationsPage() {
 
   async function handleDelete(e: Evaluation) {
     if (!confirm(`Excluir a avaliação de "${e.technician_name}"?`)) return;
+    setPageError(null);
     try {
       await api.delete(`/api/evaluations/${e.id}`);
       load();
     } catch (err) {
-      alert(err instanceof ApiError ? err.message : 'Erro ao excluir.');
+      setPageError(err instanceof ApiError ? err.message : 'Erro ao excluir avaliação.');
     }
   }
 
@@ -129,13 +131,19 @@ export default function EvaluationsPage() {
         }
       />
 
+      {pageError && (
+        <div className="mb-4">
+          <StatusNotice type="error" message={pageError} onDismiss={() => setPageError(null)} />
+        </div>
+      )}
+
       {evaluations !== null && evaluations.length > 0 && (
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4 mb-6">
           <Card className="p-4">
             <div className="text-[11px] uppercase tracking-wider text-[var(--color-text-faint)]">Total Avaliações</div>
             <div className="text-2xl font-extrabold mt-1">{stats.total}</div>
           </Card>
-          <Card className="p-4 border-[var(--color-warning)]/20">
+          <Card className="p-4">
             <div className="text-[11px] uppercase tracking-wider text-[var(--color-text-faint)]">Média Geral (0-10)</div>
             <div className={`text-2xl font-extrabold mt-1 ${scoreColor(stats.overallAvg)}`}>{stats.overallAvg.toFixed(1)}</div>
           </Card>
@@ -150,8 +158,8 @@ export default function EvaluationsPage() {
 
       <div className="flex flex-col sm:flex-row gap-3 mb-6">
         <div className="relative flex-1 max-w-md">
-          <Search className="absolute left-4 top-1/2 -translate-y-1/2 w-4 h-4 text-[var(--color-text-faint)]" />
-          <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Buscar por colaborador ou empresa..." className="pl-11 rounded-full" />
+          <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-[var(--color-text-faint)]" />
+          <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Buscar por colaborador ou empresa..." className="pl-10" />
         </div>
         <Select value={sortOrder} onChange={(e) => setSortOrder(e.target.value as 'best' | 'worst')} className="sm:max-w-[220px]">
           <option value="best">Mais bem avaliados</option>
@@ -166,7 +174,7 @@ export default function EvaluationsPage() {
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
           {filtered.map((e) => (
-            <Card key={e.id} className="p-5 flex flex-col gap-3 animate-in">
+            <Card key={e.id} className="p-5 flex flex-col gap-3">
               <div className="flex items-start justify-between gap-3">
                 <div>
                   <h3 className="font-bold text-base">{e.technician_name}</h3>
@@ -176,11 +184,11 @@ export default function EvaluationsPage() {
                   <Star className="w-4 h-4 fill-current" /> {e.overall_score.toFixed(1)}
                 </div>
               </div>
-              <div className="grid grid-cols-4 gap-2 text-center">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
                 {SCORE_FIELDS.map(({ key, label }) => (
-                  <div key={key} className="rounded-lg bg-white/[0.03] border border-white/10 py-2">
+                  <div key={key} className="rounded-lg bg-white/[0.03] border border-white/10 py-2 px-1">
                     <div className={`font-bold text-sm ${scoreColor(e[key])}`}>{e[key]}</div>
-                    <div className="text-[9px] text-[var(--color-text-faint)] uppercase mt-0.5">{label}</div>
+                    <div className="text-[11px] text-[var(--color-text-faint)] uppercase mt-0.5">{label}</div>
                   </div>
                 ))}
               </div>
@@ -188,7 +196,7 @@ export default function EvaluationsPage() {
               <div className="mt-auto flex items-center justify-between text-[11px] text-[var(--color-text-faint)] pt-1">
                 <span>Por {e.evaluator_username} em {e.created_at}</span>
                 {canDelete && (
-                  <button onClick={() => handleDelete(e)} aria-label="Excluir avaliação" className="w-8 h-8 rounded-full flex items-center justify-center hover:text-[var(--color-danger)] hover:bg-[var(--color-danger-dim)] transition-colors">
+                  <button onClick={() => handleDelete(e)} aria-label="Excluir avaliação" title="Excluir avaliação" className="w-8 h-8 rounded-lg flex items-center justify-center hover:text-[var(--color-danger)] hover:bg-[var(--color-danger-dim)] transition-colors cursor-pointer">
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
                 )}
@@ -209,7 +217,11 @@ export default function EvaluationsPage() {
           </>
         }
       >
-        {error && <div className="mb-4 rounded-xl border border-[var(--color-danger)]/30 bg-[var(--color-danger-dim)] px-4 py-3 text-sm text-[var(--color-danger)]">{error}</div>}
+        {error && (
+          <div className="mb-4">
+            <StatusNotice type="error" message={error} onDismiss={() => setError(null)} />
+          </div>
+        )}
         <Field label="Colaborador">
           <Select value={form.technician_id} onChange={(e) => setForm((f) => ({ ...f, technician_id: e.target.value }))}>
             <option value="">Selecione...</option>

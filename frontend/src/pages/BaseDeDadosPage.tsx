@@ -1,8 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertCircle,
-  CheckCircle2,
-  Database,
   Download,
   FileSpreadsheet,
   Loader2,
@@ -11,7 +8,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { api, ApiError } from '../api/client';
-import { Button, Card, PageHeader } from '../components/ui';
+import { Button, Card, PageHeader, StatusNotice } from '../components/ui';
 import { hasPermission, useAuth } from '../state/AuthContext';
 
 interface BaseFileMeta {
@@ -119,7 +116,10 @@ export default function BaseDeDadosPage() {
   const [loading, setLoading] = useState(true);
   const [uploadingSlot, setUploadingSlot] = useState<string | null>(null);
   const [deletingSlot, setDeletingSlot] = useState<string | null>(null);
-  const [selectedYear, setSelectedYear] = useState<'all' | number>('all');
+  const [selectedYear, setSelectedYear] = useState<'all' | number>(() => {
+    const currentYear = new Date().getFullYear();
+    return (SLA_YEARS as readonly number[]).includes(currentYear) ? currentYear : SLA_YEARS[0];
+  });
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -265,11 +265,7 @@ export default function BaseDeDadosPage() {
     return (
       <div
         key={slot.slotKey}
-        className={`rounded-2xl border p-4 flex flex-col justify-between gap-4 transition-colors ${
-          meta
-            ? 'bg-emerald-500/[0.04] border-emerald-500/25'
-            : 'bg-white/[0.02] border-white/10'
-        }`}
+        className="rounded-xl border border-white/10 bg-white/[0.02] p-4 flex flex-col justify-between gap-4 transition-colors"
       >
         <div className="space-y-2">
           <div className="flex items-center justify-between gap-2">
@@ -334,10 +330,10 @@ export default function BaseDeDadosPage() {
             className={`${canUpload ? 'flex-1' : 'w-full'} text-xs px-3 py-2 border border-white/15 bg-white/[0.04] hover:bg-white/[0.1]`}
             onClick={() => handleDownload(slot.slotKey)}
             disabled={!meta || isUploading || isDeleting}
-            title={meta ? `Descarregar ${meta.filename}` : 'Nenhum arquivo disponível'}
+            title={meta ? `Baixar ${meta.filename}` : 'Nenhum arquivo disponível'}
           >
             <Download className="w-4 h-4" />
-            Descarregar
+            Baixar
           </Button>
 
           {meta && canDelete && (
@@ -372,7 +368,7 @@ export default function BaseDeDadosPage() {
 
       <PageHeader
         title="Base de Dados"
-        subtitle="Carregue e descarregue as bases únicas de relatórios (HFC, RAL e REC) e os indicadores mensais de SLA (2025, 2026 e 2027)."
+        subtitle="Carregue e baixe as bases únicas de relatórios (HFC, RAL e REC) e os indicadores mensais de SLA (2025, 2026 e 2027)."
         actions={
           <Button
             variant="ghost"
@@ -387,44 +383,23 @@ export default function BaseDeDadosPage() {
       />
 
       {feedback && (
-        <div
-          className={`flex items-center gap-3 px-4 py-3 rounded-xl border text-sm ${
-            feedback.type === 'success'
-              ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
-              : 'bg-red-500/10 border-red-500/30 text-red-300'
-          }`}
-        >
-          {feedback.type === 'success' ? (
-            <CheckCircle2 className="w-4 h-4 shrink-0" />
-          ) : (
-            <AlertCircle className="w-4 h-4 shrink-0" />
-          )}
-          <span className="flex-1">{feedback.text}</span>
-          <button
-            type="button"
-            onClick={() => setFeedback(null)}
-            className="text-xs opacity-70 hover:opacity-100 cursor-pointer"
-          >
-            Fechar
-          </button>
-        </div>
+        <StatusNotice
+          type={feedback.type}
+          message={feedback.text}
+          onDismiss={() => setFeedback(null)}
+        />
       )}
 
       {/* Seção 1: Relatórios HFC, RAL e REC */}
       <Card className="p-5 sm:p-6 space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-amber-500/15 border border-amber-400/30 flex items-center justify-center text-amber-300">
-              <Database className="w-5 h-5" />
-            </div>
-            <div>
-              <h2 className="text-base sm:text-lg font-bold text-white">
-                Relatórios HFC, RAL e REC
-              </h2>
-              <p className="text-xs text-neutral-400">
-                Bases únicas — cada relatório mantém um arquivo ativo que pode ser carregado ou descarregado.
-              </p>
-            </div>
+          <div>
+            <h2 className="text-base sm:text-lg font-bold text-white">
+              Relatórios HFC, RAL e REC
+            </h2>
+            <p className="text-xs text-neutral-400">
+              Bases únicas — cada relatório mantém um arquivo ativo que pode ser carregado ou baixado.
+            </p>
           </div>
           <span className="text-xs font-semibold px-2.5 py-1 rounded-full bg-white/[0.05] border border-white/10 text-neutral-300">
             {relatoriosCount}/{RELATORIO_SLOTS.length} carregadas
@@ -439,18 +414,13 @@ export default function BaseDeDadosPage() {
       {/* Seção: WFC + WFEP (2 arquivos) */}
       <Card className="p-5 sm:p-6 space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-sky-500/15 border border-sky-400/30 flex items-center justify-center text-sky-300">
-              <Database className="w-5 h-5" />
-            </div>
-            <div>
-              <h2 className="text-base sm:text-lg font-bold text-white">
-                WFC + WFEP
-              </h2>
-              <p className="text-xs text-neutral-400">
-                Base composta por 2 arquivos independentes (WFC e WFEP).
-              </p>
-            </div>
+          <div>
+            <h2 className="text-base sm:text-lg font-bold text-white">
+              WFC + WFEP
+            </h2>
+            <p className="text-xs text-neutral-400">
+              Base composta por 2 arquivos independentes (WFC e WFEP).
+            </p>
           </div>
           <span className="text-xs font-semibold px-2.5 py-1 rounded-full bg-white/[0.05] border border-white/10 text-neutral-300">
             {wfcWfepCount}/{WFC_WFEP_SLOTS.length} carregadas
@@ -465,18 +435,13 @@ export default function BaseDeDadosPage() {
       {/* Seção: Volume Empresarial Rede Externa */}
       <Card className="p-5 sm:p-6 space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-emerald-500/15 border border-emerald-400/30 flex items-center justify-center text-emerald-300">
-              <Database className="w-5 h-5" />
-            </div>
-            <div>
-              <h2 className="text-base sm:text-lg font-bold text-white">
-                Volume Empresarial Rede Externa
-              </h2>
-              <p className="text-xs text-neutral-400">
-                Base única para o arquivo de Volume Empresarial Rede Externa.
-              </p>
-            </div>
+          <div>
+            <h2 className="text-base sm:text-lg font-bold text-white">
+              Volume Empresarial Rede Externa
+            </h2>
+            <p className="text-xs text-neutral-400">
+              Base única para o arquivo de Volume Empresarial Rede Externa.
+            </p>
           </div>
           <span className="text-xs font-semibold px-2.5 py-1 rounded-full bg-white/[0.05] border border-white/10 text-neutral-300">
             {volumeEmpresarialCount}/{VOLUME_EMPRESARIAL_SLOTS.length} carregada
@@ -554,21 +519,20 @@ export default function BaseDeDadosPage() {
                     return (
                       <div
                         key={slotKey}
-                        className={`rounded-xl border p-3 flex flex-col justify-between gap-3 transition-colors ${
-                          meta
-                            ? 'bg-emerald-500/[0.05] border-emerald-500/30'
-                            : 'bg-white/[0.02] border-white/10'
-                        }`}
+                        className="rounded-xl border border-white/10 bg-white/[0.02] p-3 flex flex-col justify-between gap-3 transition-colors"
                       >
                         <div className="space-y-1">
                           <div className="flex items-center justify-between gap-1">
                             <span className="text-sm font-bold text-white">{label}</span>
                             <span
-                              className={`w-2 h-2 rounded-full ${
-                                meta ? 'bg-emerald-400' : 'bg-neutral-600'
+                              className={`text-[10px] font-semibold px-2 py-0.5 rounded-full border ${
+                                meta
+                                  ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                                  : 'bg-white/[0.04] text-neutral-500 border-white/10'
                               }`}
-                              title={meta ? 'Arquivo carregado' : 'Sem arquivo'}
-                            />
+                            >
+                              {meta ? 'Ativa' : 'Vazia'}
+                            </span>
                           </div>
                           <div className="text-[11px] text-neutral-400">{m.name}</div>
 
@@ -613,7 +577,7 @@ export default function BaseDeDadosPage() {
                             type="button"
                             onClick={() => handleDownload(slotKey)}
                             disabled={!meta || isUploading || isDeleting}
-                            title={meta ? `Descarregar ${meta.filename}` : 'Nenhum arquivo disponível'}
+                            title={meta ? `Baixar ${meta.filename}` : 'Nenhum arquivo disponível'}
                             className={`inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg text-xs font-semibold border transition-colors ${
                               canUpload ? '' : 'flex-1'
                             } ${
@@ -623,7 +587,7 @@ export default function BaseDeDadosPage() {
                             }`}
                           >
                             <Download className="w-3.5 h-3.5" />
-                            {!canUpload && <span>Descarregar</span>}
+                            {!canUpload && <span>Baixar</span>}
                           </button>
 
                           {meta && canDelete && (
