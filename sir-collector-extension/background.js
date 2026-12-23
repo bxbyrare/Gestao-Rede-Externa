@@ -423,51 +423,80 @@ function cleanFilterFields(form, tipoTarget) {
   return fields;
 }
 
-async function fetchSirTasksHtml(baseUrl, logs) {
-  const collectedParts = [];
-  let totalTables = 0;
-
-  // 1) Coleta REC direto via REC_PATH (/generico/NOVAlistaDeTarefasItensRecebidos.cfm)
-  const recRes = await sirFetch(`${baseUrl}${REC_PATH}`, {}, logs);
-  if (recRes.loginFlag) {
-    return { loginRequired: true, html: '' };
-  }
-  if (hasSirTaskTable(recRes.html)) {
-    collectedParts.push(recRes.html);
-    totalTables += extractFormStats(recRes.html).tableCount;
-  }
-
-  // 2) Coleta RAL (+ QUALIDADE) via RAL_PATH (/navegacao/NOVAframesetNivel2ListaDeTarefas.cfm) -> frameFiltro -> indic_tipo_recup=RAL
-  let ralHtml = null;
+async function fetchTipoViaFiltro(baseUrl, tipoTarget, logs) {
+  let tipoHtml = null;
   try {
-    const ralFrameRes = await sirFetch(`${baseUrl}${RAL_PATH}`, {}, logs);
-    if (ralFrameRes.loginFlag) {
-      return { loginRequired: true, html: '' };
-    }
-    const filtroFrame = extractFrames(ralFrameRes.html).find((fr) => fr.name === F_FILTRO || fr.src.toLowerCase().includes('filtro'));
+    const frameRes = await sirFetch(`${baseUrl}${RAL_PATH}`, {}, logs);
+    if (frameRes.loginFlag) return { loginRequired: true, html: null };
+    const filtroFrame = extractFrames(frameRes.html).find((fr) => fr.name === F_FILTRO || fr.src.toLowerCase().includes('filtro'));
     if (filtroFrame) {
-      const filtroUrl = new URL(filtroFrame.src, ralFrameRes.url).toString();
-      const filtroPage = await sirFetch(filtroUrl, { referer: ralFrameRes.url }, logs);
+      const filtroUrl = new URL(filtroFrame.src, frameRes.url).toString();
+      const filtroPage = await sirFetch(filtroUrl, { referer: frameRes.url }, logs);
+      if (filtroPage.loginFlag) return { loginRequired: true, html: null };
       const forms = extractForms(filtroPage.html);
       const tipoForm = forms.find((f) => Object.prototype.hasOwnProperty.call(f.selects, 'indic_tipo_recup'))
         || forms.find((f) => Object.values(f.selects).some((opts) => opts.some((o) => /^(RAL|REC)$/i.test(o))));
-
       if (tipoForm) {
-        const fields = cleanFilterFields(tipoForm, 'RAL');
+        const fields = cleanFilterFields(tipoForm, tipoTarget);
         const actionUrl = tipoForm.action ? new URL(tipoForm.action, filtroPage.url).toString() : `${baseUrl}${RAL_PATH}`;
         const postRes = await sirFetch(actionUrl, { method: tipoForm.method, fields, referer: filtroPage.url }, logs);
-        if (postRes.loginFlag) return { loginRequired: true, html: '' };
-        ralHtml = await findRalListHtmlRecursive(postRes.html, postRes.url, 0, logs);
-        if (!ralHtml) {
+        if (postRes.loginFlag) return { loginRequired: true, html: null };
+        tipoHtml = await findRalListHtmlRecursive(postRes.html, postRes.url, 0, logs);
+        if (!tipoHtml) {
           const retryFrame = await sirFetch(`${baseUrl}${RAL_PATH}`, {}, logs);
-          ralHtml = await findRalListHtmlRecursive(retryFrame.html, retryFrame.url, 0, logs);
+          if (retryFrame.loginFlag) return { loginRequired: true, html: null };
+          tipoHtml = await findRalListHtmlRecursive(retryFrame.html, retryFrame.url, 0, logs);
         }
       }
     }
   } catch (e) {
-    if (e?.message === 'sessao') return { loginRequired: true, html: '' };
-    logs.push(`RAL via frameset falhou: ${e?.message || 'erro'}`);
+    if (e?.message === 'sessao') return { loginRequired: true, html: null };
+    logs.push(`${tipoTarget} via filtro falhou: ${e?.message || 'erro'}`);
   }
+  return { loginRequired: false, html: tipoHtml };
+}
+
+async function fetchSirTasksHtml(baseUrl, logs) {
+  const collectedParts = [];
+  let totalTables = 0;
+
+  // 1) Coleta REC explicitamente via filtro (não depende da aba que o usuário deixou selecionada no SIR)
+  const recFiltro = await fetchTipoViaFiltro(baseUrl, 'REC', logs);
+  if (recFiltro.loginRequired) {
+    return { loginRequired: true, html: '' };
+  }
+  let recHtml = recFiltro.html;
+  const recCheck1 = recHtml ? countTasksFromHtml(recHtml) : { rec: 0, qual: 0 };
+  if (!recHtml || recCheck1.rec === 0) {
+    for (const recUrl of [
+      `${baseUrl}${REC_PATH}?indic_tipo_recup=REC`,
+      `${baseUrl}${REC_PATH}`,
+    ]) {
+      try {
+        const recRes = await sirFetch(recUrl, {}, logs);
+        if (recRes.loginFlag) return { loginRequired: true, html: '' };
+        if (hasSirTaskTable(recRes.html)) {
+          const c = countTasksFromHtml(recRes.html);
+          if (c.rec > 0) {
+            recHtml = recRes.html;
+            break;
+          }
+          if (!recHtml) recHtml = recRes.html;
+        }
+      } catch { /* ignore */ }
+    }
+  }
+  if (recHtml && hasSirTaskTable(recHtml)) {
+    collectedParts.push(recHtml);
+    totalTables += extractFormStats(recHtml).tableCount;
+  }
+
+  // 2) Coleta RAL (+ QUALIDADE) explicitamente via filtro -> indic_tipo_recup=RAL
+  const ralFiltro = await fetchTipoViaFiltro(baseUrl, 'RAL', logs);
+  if (ralFiltro.loginRequired) {
+    return { loginRequired: true, html: '' };
+  }
+  let ralHtml = ralFiltro.html;
 
   // Garante que ralHtml realmente contém linhas RAL/QUALIDADE; se não, consulta direto listaDeTarefasItensRecebidosRAL.cfm
   const ralCountsCheck = ralHtml ? countTasksFromHtml(ralHtml) : { ral: 0, qual: 0 };

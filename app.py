@@ -20365,8 +20365,10 @@ def api_grafana_sir_ingest():
                 "cfs_collected": cfs_local,
                 "active_collectors": len(GRAFANA_COLLECTOR_BUFFERS),
                 "raw_rows_count": len(raw_rows),
+                "ral_rows_count": len(ral_rows),
+                "rec_rows_count": len(rec_rows),
                 "counts": {"ral": 0, "rec": 0, "qual": 0, "assoc": 0},
-                "warning": "Tabela recebida sem linhas válidas de RAL/REC.",
+                "warning": f"Tabela recebida sem linhas válidas de RAL/REC (raw:{len(raw_rows)} ral:{len(ral_rows)} rec:{len(rec_rows)}).",
             }), 200
 
         stage = "db_connect"
