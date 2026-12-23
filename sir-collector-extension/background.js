@@ -472,16 +472,24 @@ async function fetchSirTasksHtml(baseUrl, logs) {
   // Garante que ralHtml realmente contém linhas RAL/QUALIDADE; se não, consulta direto listaDeTarefasItensRecebidosRAL.cfm
   const ralCountsCheck = ralHtml ? countTasksFromHtml(ralHtml) : { ral: 0, qual: 0 };
   if (!ralHtml || (ralCountsCheck.ral + ralCountsCheck.qual === 0)) {
-    try {
-      const ralDirectUrl = `${baseUrl}/generico/listaDeTarefasItensRecebidosRAL.cfm?responsavel=&respCF=&dataIni=&dataFim=&prioridade=&durIni=0&durFim=0&tecnico=&n_assumidos=N&cliente=`;
-      const dRes = await sirFetch(ralDirectUrl, {}, logs);
-      if (!dRes.loginFlag && hasSirTaskTable(dRes.html)) {
-        const dCheck = countTasksFromHtml(dRes.html);
-        if (dCheck.ral + dCheck.qual > 0 || !ralHtml) {
-          ralHtml = dRes.html;
+    const ralCandidates = [
+      `${baseUrl}/generico/listaDeTarefasItensRecebidosRAL.cfm?responsavel=&respCF=&dataIni=&dataFim=&prioridade=&durIni=0&durFim=0&tecnico=&n_assumidos=N&cliente=`,
+      `${baseUrl}/generico/listaDeTarefasItensRecebidosRAL.cfm?responsavel=&respCF=&dataIni=&dataFim=&prioridade=&durIni=0&durFim=0&tecnico=&n_assumidos=&cliente=&indic_tipo_recup=RAL`,
+      `${baseUrl}/generico/NOVAlistaDeTarefasItensRecebidos.cfm?indic_tipo_recup=RAL&responsavel=&respCF=&dataIni=&dataFim=&prioridade=&durIni=0&durFim=0&tecnico=&n_assumidos=N&cliente=`,
+    ];
+    for (const ralDirectUrl of ralCandidates) {
+      try {
+        const dRes = await sirFetch(ralDirectUrl, {}, logs);
+        if (!dRes.loginFlag && hasSirTaskTable(dRes.html)) {
+          const dCheck = countTasksFromHtml(dRes.html);
+          if (dCheck.ral + dCheck.qual > 0) {
+            ralHtml = dRes.html;
+            break;
+          }
+          if (!ralHtml) ralHtml = dRes.html;
         }
-      }
-    } catch { /* ignore */ }
+      } catch { /* ignore */ }
+    }
   }
 
   // Fallback para RAL direto no frameFiltro / NOVAlistaDeTarefasItensRecebidos se frameset não respondeu
@@ -539,14 +547,52 @@ async function fetchSirTasksHtml(baseUrl, logs) {
   return { loginRequired: false, html: collectedParts.join('\n'), tableCount: totalTables };
 }
 
+function splitSirTableRows(html) {
+  const clean = String(html || '')
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, ' ');
+  const trChunks = clean.split(/<tr\b[^>]*>/i).slice(1);
+  return trChunks.map((chunk) => chunk.split(/<\/tr>|<\/table>/i)[0]);
+}
+
+function decodeHtmlEntitiesBasic(str) {
+  return String(str || '')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
+    .replace(/\u00a0/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function extractSirRowsFromHtml(html) {
+  const rows = [];
+  for (const rowChunk of splitSirTableRows(html)) {
+    const cellChunks = rowChunk.split(/<t[dh]\b[^>]*>/i).slice(1);
+    if (cellChunks.length < 3) continue;
+    const cells = cellChunks.map((c) => {
+      const inner = c.split(/<\/t[dh]>/i)[0];
+      return decodeHtmlEntitiesBasic(inner.replace(/<br\s*\/?>/gi, ' ').replace(/<[^>]+>/g, ' '));
+    });
+    if (cells.some((c) => c !== '')) {
+      rows.push(cells);
+    }
+  }
+  return rows;
+}
+
 function countTasksFromHtml(html) {
-  const rowMatches = (html || '').match(/<tr[\s\S]*?<\/tr>/gi) || [];
+  const rowChunks = splitSirTableRows(html);
   let ral = 0;
   let rec = 0;
   let qual = 0;
   let assoc = 0;
-  for (const tr of rowMatches) {
-    const txt = tr.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').toUpperCase();
+  for (const tr of rowChunks) {
+    const txt = decodeHtmlEntitiesBasic(tr.replace(/<[^>]+>/g, ' ')).toUpperCase();
     const hasTicketId = /\b(?:RAL|REC)-\d{4,10}\/\d{4}\b/.test(txt) || /\b\d{5,8}\/\d{4}\b/.test(txt);
     if (!hasTicketId) continue;
     const isQual = txt.includes('QUALIDADE') || txt.includes('QUAL.');
@@ -795,12 +841,14 @@ async function runCollection(manual = false, transientCreds = null) {
     let data = {};
     let lastPortalErr = null;
     const htmlB64 = encodeHtmlForIngest(tasksRes.html);
+    const extractedRows = extractSirRowsFromHtml(tasksRes.html);
     const ingestPayload = {
       collector_id: cfg.collectorId,
       collector_name: cfg.collectorName || cfg.sirUser || undefined,
       collector_kind: 'extension',
       sir_network: active.network.label,
       html_b64: htmlB64,
+      rows: extractedRows,
       counts,
       manual,
     };

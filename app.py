@@ -20090,15 +20090,128 @@ def _norm_sir_header_key(h):
     return mapping.get(s, str(h or "").strip())
 
 
+def _sir_extract_html_table_rows_tolerant(html_text):
+    """Extrai linhas de tabelas HTML do SIR mesmo quando <tr>, <td> ou <th> não são fechados (ColdFusion)."""
+    import html as _html
+    text = str(html_text or "").replace("\x00", "")
+    text = re.sub(r"<!--[\s\S]*?-->", " ", text)
+    text = re.sub(r"<script\b[^>]*>[\s\S]*?</script>", " ", text, flags=re.IGNORECASE)
+    text = re.sub(r"<style\b[^>]*>[\s\S]*?</style>", " ", text, flags=re.IGNORECASE)
+
+    # Quebra por <tr ...> sem depender de </tr>
+    tr_chunks = re.split(r"<tr\b[^>]*>", text, flags=re.IGNORECASE)
+    rows = []
+    for chunk in tr_chunks[1:]:
+        # Para no fechamento da linha ou fim de tabela para não vazar rodapé
+        chunk = re.split(r"</tr>|</table>", chunk, maxsplit=1, flags=re.IGNORECASE)[0]
+        cell_chunks = re.split(r"<t[dh]\b[^>]*>", chunk, flags=re.IGNORECASE)
+        if len(cell_chunks) <= 1:
+            continue
+        cells = []
+        for c in cell_chunks[1:]:
+            c = re.split(r"</t[dh]>", c, maxsplit=1, flags=re.IGNORECASE)[0]
+            c = re.sub(r"<br\s*/?>", " ", c, flags=re.IGNORECASE)
+            c = re.sub(r"<[^>]+>", " ", c)
+            c = _html.unescape(c).replace("\xa0", " ")
+            c = re.sub(r"\s+", " ", c).strip()
+            cells.append(c)
+        if any(cells):
+            rows.append(cells)
+    return rows
+
+
+def _sir_fallback_row_dict(cells):
+    """Extrai um ticket SIR por padrão de célula caso o cabeçalho da tabela não tenha sido detectado."""
+    num_recup = ""
+    cf_exec = ""
+    abertura = ""
+    is_qual = False
+    is_rec = False
+    is_ral = False
+
+    for c in cells:
+        up = c.upper()
+        if not num_recup:
+            m_num = re.search(r"\b((?:RAL|REC)-\d{4,10}/\d{4})\b", up)
+            if m_num:
+                num_recup = m_num.group(1)
+            else:
+                m_short = re.search(r"\b(\d{5,8}/\d{4})\b", up)
+                if m_short:
+                    num_recup = m_short.group(1)
+        if not cf_exec:
+            m_cf = re.search(r"\b(R[CT]/[A-Z0-9]+/[A-Z0-9]{2,5}(?:/[A-Z0-9]+)*)\b", up)
+            if m_cf:
+                cf_exec = m_cf.group(1)
+        if not abertura:
+            m_dt = re.search(r"\b(\d{2}/\d{2}/\d{4}\s+\d{2}:\d{2}(?::\d{2})?)\b", c)
+            if m_dt:
+                abertura = m_dt.group(1)
+        if "QUALIDADE" in up or "QUAL." in up:
+            is_qual = True
+
+    if not num_recup or not cf_exec:
+        return None, None
+
+    if num_recup.startswith("REC-"):
+        is_rec = True
+    elif num_recup.startswith("RAL-"):
+        is_ral = True
+    elif len(cells) >= 9 and not any(x in " ".join(cells).upper() for x in ("FOTÔNICA", "FOTONICA", "BACKBONE", "COLETOR", "QUALIDADE")):
+        is_rec = True
+    else:
+        is_ral = True
+
+    row_dict = {
+        "Num.Recup.": num_recup,
+        "CF Exec.": cf_exec,
+        "Abertura": abertura,
+    }
+    if is_qual:
+        row_dict["Tipo Ral"] = "QUALIDADE"
+    elif is_rec:
+        # Layout típico REC: Prior, Pontos, Num.Recup., Cliente, Designação, Abertura, CF Exec., Resp., Técn.
+        if len(cells) >= 5:
+            row_dict["Cliente"] = cells[3] if "REC-" in (cells[2].upper() if len(cells) > 2 else "") else ""
+            row_dict["Designação"] = cells[4] if len(cells) > 4 else ""
+        if len(cells) >= 8:
+            row_dict["Resp."] = cells[7]
+        if len(cells) >= 9:
+            row_dict["Técn."] = cells[8]
+    else:
+        # Layout típico RAL: Designação, Tipo Ral, Anorm., Num.Recup., Abertura, Duração, Item, CF Exec., Ass., Técn., Resp., Anatel, Prejuízo
+        if len(cells) >= 4 and "RAL-" in cells[3].upper():
+            row_dict["Designação"] = cells[0]
+            row_dict["Tipo Ral"] = cells[1]
+            row_dict["Anorm."] = cells[2]
+            row_dict["Duração"] = cells[5] if len(cells) > 5 else ""
+            row_dict["Técn."] = cells[9] if len(cells) > 9 else ""
+            row_dict["Resp."] = cells[10] if len(cells) > 10 else ""
+            row_dict["Anatel"] = cells[11] if len(cells) > 11 else ""
+            row_dict["Prejuízo"] = cells[12] if len(cells) > 12 else ""
+
+    return ("REC" if is_rec else "RAL"), row_dict
+
+
 def _sir_table_rows_to_dicts(raw_rows):
     """Converte linhas de tabela HTML (list[list[str]]) do SIR em dicts compatíveis com _parse_grafana_rows_to_tickets."""
     ral_rows = []
     rec_rows = []
+    seen_keys = set()
     headers = None
     for row in raw_rows:
         if isinstance(row, dict):
             normed = {_norm_sir_header_key(k): v for k, v in row.items()}
-            if normed.get("Cliente") and not normed.get("Tipo Ral"):
+            num = str(normed.get("Num.Recup.") or "").strip()
+            cf = str(normed.get("CF Exec.") or "").strip()
+            if not num or not cf:
+                continue
+            is_rec = num.upper().startswith("REC-") or (bool(normed.get("Cliente")) and not normed.get("Tipo Ral"))
+            kind_key = ("REC" if is_rec else "RAL", num.upper())
+            if kind_key in seen_keys:
+                continue
+            seen_keys.add(kind_key)
+            if is_rec:
                 rec_rows.append(normed)
             else:
                 ral_rows.append(normed)
@@ -20114,18 +20227,35 @@ def _sir_table_rows_to_dicts(raw_rows):
         ):
             headers = [_norm_sir_header_key(c) for c in cells]
             continue
-        if not headers:
-            continue
+
         row_dict = {}
-        for idx, h in enumerate(headers):
-            if h and idx < len(cells):
-                row_dict[h] = cells[idx]
-        if not row_dict.get("Num.Recup.") or not row_dict.get("CF Exec."):
+        if headers:
+            for idx, h in enumerate(headers):
+                if h and idx < len(cells):
+                    row_dict[h] = cells[idx]
+
+        if row_dict.get("Num.Recup.") and row_dict.get("CF Exec."):
+            num = str(row_dict["Num.Recup."]).strip()
+            is_rec = num.upper().startswith("REC-") or (bool(row_dict.get("Cliente")) and not row_dict.get("Tipo Ral"))
+            kind_key = ("REC" if is_rec else "RAL", num.upper())
+            if kind_key not in seen_keys:
+                seen_keys.add(kind_key)
+                if is_rec:
+                    rec_rows.append(row_dict)
+                else:
+                    ral_rows.append(row_dict)
             continue
-        if row_dict.get("Cliente") and not row_dict.get("Tipo Ral"):
-            rec_rows.append(row_dict)
-        else:
-            ral_rows.append(row_dict)
+
+        # Fallback por padrão de célula se o cabeçalho não bateu ou colunas deslocaram
+        fb_kind, fb_dict = _sir_fallback_row_dict(cells)
+        if fb_dict:
+            kind_key = (fb_kind, str(fb_dict["Num.Recup."]).strip().upper())
+            if kind_key not in seen_keys:
+                seen_keys.add(kind_key)
+                if fb_kind == "REC":
+                    rec_rows.append(fb_dict)
+                else:
+                    ral_rows.append(fb_dict)
     return ral_rows, rec_rows
 
 
@@ -20163,6 +20293,7 @@ def api_grafana_sir_ingest():
     try:
         body = request.get_json(silent=True) or {}
         collector_id = str(body.get('collector_id') or 'default')[:80]
+        direct_rows = body.get('rows') if isinstance(body.get('rows'), list) else []
         html = ''
         html_b64 = body.get('html_b64') or ''
         stage = "decode_html"
@@ -20174,13 +20305,19 @@ def api_grafana_sir_ingest():
                 return jsonify({"error": "Payload html_b64 inválido."}), 400
         else:
             html = body.get('html') or ''
-        if not isinstance(html, str) or not html.strip():
+        if (not isinstance(html, str) or not html.strip()) and not direct_rows:
             return jsonify({"error": "HTML do SIR vazio."}), 400
 
         now_brt = _grafana_now_brt()
         saved_at_str = now_brt.strftime("%d/%m/%Y %H:%M:%S")
         stage = "extract_rows"
-        raw_rows = _sgo_extract_html_table_rows(html.encode('utf-8', errors='ignore'))
+        raw_rows = list(direct_rows)
+        if isinstance(html, str) and html.strip():
+            tolerant_rows = _sir_extract_html_table_rows_tolerant(html)
+            if tolerant_rows:
+                raw_rows.extend(tolerant_rows)
+            else:
+                raw_rows.extend(_sgo_extract_html_table_rows(html.encode('utf-8', errors='ignore')))
         if not raw_rows:
             return jsonify({"error": "Nenhuma tabela encontrada no HTML do SIR."}), 400
 
