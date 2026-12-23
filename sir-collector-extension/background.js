@@ -456,34 +456,156 @@ async function fetchTipoViaFiltro(baseUrl, tipoTarget, logs) {
   return { loginRequired: false, html: tipoHtml };
 }
 
+async function readSirTabDom(tabId) {
+  const resArr = await chrome.scripting.executeScript({
+    target: { tabId, allFrames: true },
+    func: () => {
+      const html = document.documentElement ? document.documentElement.outerHTML : '';
+      const rows = [];
+      const trs = document.querySelectorAll('tr');
+      for (const tr of trs) {
+        const cells = Array.from(tr.cells || []).map((c) => (c.innerText || c.textContent || '').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim());
+        if (cells.length >= 3 && cells.some((c) => c !== '')) {
+          rows.push(cells);
+        }
+      }
+      return { html, rows };
+    },
+  }).catch(() => []);
+  return (resArr || []).map((r) => r?.result).filter(Boolean);
+}
+
+async function collectTipoViaHiddenTab(baseUrl, tipoTarget, logs) {
+  if (!chrome.tabs || !chrome.scripting) return null;
+  let tempTab = null;
+  try {
+    tempTab = await chrome.tabs.create({
+      url: `${baseUrl}/navegacao/framesetNivel1Aplicacao.cfm`,
+      active: false,
+    });
+    if (!tempTab?.id) return null;
+
+    // Aguarda carregar o filtro com select de Tipo (REC/RAL) até 8s
+    let formSubmitted = false;
+    for (let i = 0; i < 16; i++) {
+      await new Promise((r) => setTimeout(r, 500));
+      const execRes = await chrome.scripting.executeScript({
+        target: { tabId: tempTab.id, allFrames: true },
+        func: (target) => {
+          const selects = Array.from(document.querySelectorAll('select'));
+          const sel = selects.find((s) => (s.name || '').toLowerCase().includes('tipo') || Array.from(s.options).some((o) => /^(RAL|REC)$/i.test((o.value || o.text || '').trim())));
+          if (!sel || !sel.form) return { found: false };
+          const opt = Array.from(sel.options).find((o) => ((o.value || o.text || '').trim().toUpperCase() === target));
+          if (opt) sel.value = opt.value;
+          else sel.value = target;
+          sel.dispatchEvent(new Event('change', { bubbles: true }));
+          const btn = sel.form.querySelector('input[type="submit"], button[type="submit"], input[value*="Exibir" i], a[onclick*="submit" i]');
+          if (btn) btn.click();
+          else sel.form.submit();
+          return { found: true };
+        },
+        args: [tipoTarget],
+      }).catch(() => []);
+      if ((execRes || []).some((r) => r?.result?.found)) {
+        formSubmitted = true;
+        break;
+      }
+    }
+    if (!formSubmitted) {
+      logs.push(`Aba oculta ${tipoTarget}: filtro não encontrado.`);
+      return null;
+    }
+
+    // Aguarda tabela renderizar no frame de lista até 8s
+    for (let i = 0; i < 16; i++) {
+      await new Promise((r) => setTimeout(r, 500));
+      const framesDom = await readSirTabDom(tempTab.id);
+      for (const fr of framesDom) {
+        if (!fr.html || isLoginPage(fr.html) || !hasSirTaskTable(fr.html)) continue;
+        const c = countTasksFromHtml(fr.html);
+        const wanted = tipoTarget === 'REC' ? c.rec : (c.ral + c.qual);
+        if (wanted > 0) {
+          logs.push(`${tipoTarget} lida via aba do navegador: ${c.rec} REC / ${c.ral} RAL / ${c.qual} QUAL`);
+          return fr;
+        }
+      }
+    }
+  } catch (e) {
+    logs.push(`Aba oculta ${tipoTarget} falhou: ${e?.message || 'erro'}`);
+  } finally {
+    if (tempTab?.id) {
+      try { await chrome.tabs.remove(tempTab.id); } catch { /* ignore */ }
+    }
+  }
+  return null;
+}
+
 async function fetchSirTasksHtml(baseUrl, logs) {
   const collectedParts = [];
+  const domRows = [];
   let totalTables = 0;
 
-  // 1) Coleta REC explicitamente via filtro (não depende da aba que o usuário deixou selecionada no SIR)
-  const recFiltro = await fetchTipoViaFiltro(baseUrl, 'REC', logs);
-  if (recFiltro.loginRequired) {
-    return { loginRequired: true, html: '' };
-  }
-  let recHtml = recFiltro.html;
-  const recCheck1 = recHtml ? countTasksFromHtml(recHtml) : { rec: 0, qual: 0 };
-  if (!recHtml || recCheck1.rec === 0) {
-    for (const recUrl of [
-      `${baseUrl}${REC_PATH}?indic_tipo_recup=REC`,
-      `${baseUrl}${REC_PATH}`,
-    ]) {
-      try {
-        const recRes = await sirFetch(recUrl, {}, logs);
-        if (recRes.loginFlag) return { loginRequired: true, html: '' };
-        if (hasSirTaskTable(recRes.html)) {
-          const c = countTasksFromHtml(recRes.html);
-          if (c.rec > 0) {
-            recHtml = recRes.html;
-            break;
+  // 0) Lê abas SIR já abertas no navegador (DOM real)
+  let openRecFrame = null;
+  let openRalFrame = null;
+  try {
+    if (chrome.tabs && chrome.scripting) {
+      const originPattern = `${new URL(baseUrl).origin}/*`;
+      const tabs = await chrome.tabs.query({ url: [originPattern, 'http://10.13.54.150:20020/*'] });
+      for (const tab of tabs) {
+        if (!tab?.id) continue;
+        const framesDom = await readSirTabDom(tab.id);
+        for (const fr of framesDom) {
+          if (!fr.html || isLoginPage(fr.html) || !hasSirTaskTable(fr.html)) continue;
+          const c = countTasksFromHtml(fr.html);
+          if (!openRecFrame && c.rec > 0) {
+            openRecFrame = fr;
+            logs.push(`REC lida da aba aberta (tab ${tab.id}): ${c.rec} REC`);
           }
-          if (!recHtml) recHtml = recRes.html;
+          if (!openRalFrame && (c.ral + c.qual) > 0) {
+            openRalFrame = fr;
+            logs.push(`RAL lida da aba aberta (tab ${tab.id}): ${c.ral} RAL / ${c.qual} QUAL`);
+          }
         }
-      } catch { /* ignore */ }
+      }
+    }
+  } catch { /* ignore */ }
+
+  // 1) Coleta REC explicitamente via filtro (não depende da aba que o usuário deixou selecionada no SIR)
+  let recHtml = openRecFrame ? openRecFrame.html : null;
+  if (openRecFrame?.rows?.length) domRows.push(...openRecFrame.rows);
+  if (!recHtml) {
+    const recFiltro = await fetchTipoViaFiltro(baseUrl, 'REC', logs);
+    if (recFiltro.loginRequired) {
+      return { loginRequired: true, html: '', domRows: [] };
+    }
+    recHtml = recFiltro.html;
+    const recCheck1 = recHtml ? countTasksFromHtml(recHtml) : { rec: 0, qual: 0 };
+    if (!recHtml || recCheck1.rec === 0) {
+      for (const recUrl of [
+        `${baseUrl}${REC_PATH}?indic_tipo_recup=REC`,
+        `${baseUrl}${REC_PATH}`,
+      ]) {
+        try {
+          const recRes = await sirFetch(recUrl, {}, logs);
+          if (recRes.loginFlag) return { loginRequired: true, html: '', domRows: [] };
+          if (hasSirTaskTable(recRes.html)) {
+            const c = countTasksFromHtml(recRes.html);
+            if (c.rec > 0) {
+              recHtml = recRes.html;
+              break;
+            }
+            if (!recHtml) recHtml = recRes.html;
+          }
+        } catch { /* ignore */ }
+      }
+    }
+    if (!recHtml || countTasksFromHtml(recHtml).rec === 0) {
+      const hiddenRec = await collectTipoViaHiddenTab(baseUrl, 'REC', logs);
+      if (hiddenRec) {
+        recHtml = hiddenRec.html;
+        if (hiddenRec.rows?.length) domRows.push(...hiddenRec.rows);
+      }
     }
   }
   if (recHtml && hasSirTaskTable(recHtml)) {
@@ -492,11 +614,15 @@ async function fetchSirTasksHtml(baseUrl, logs) {
   }
 
   // 2) Coleta RAL (+ QUALIDADE) explicitamente via filtro -> indic_tipo_recup=RAL
-  const ralFiltro = await fetchTipoViaFiltro(baseUrl, 'RAL', logs);
-  if (ralFiltro.loginRequired) {
-    return { loginRequired: true, html: '' };
+  let ralHtml = openRalFrame ? openRalFrame.html : null;
+  if (openRalFrame?.rows?.length) domRows.push(...openRalFrame.rows);
+  if (!ralHtml) {
+    const ralFiltro = await fetchTipoViaFiltro(baseUrl, 'RAL', logs);
+    if (ralFiltro.loginRequired) {
+      return { loginRequired: true, html: '', domRows: [] };
+    }
+    ralHtml = ralFiltro.html;
   }
-  let ralHtml = ralFiltro.html;
 
   // Garante que ralHtml realmente contém linhas RAL/QUALIDADE; se não, consulta direto listaDeTarefasItensRecebidosRAL.cfm
   const ralCountsCheck = ralHtml ? countTasksFromHtml(ralHtml) : { ral: 0, qual: 0 };
@@ -539,33 +665,14 @@ async function fetchSirTasksHtml(baseUrl, logs) {
     } catch { /* ignore */ }
   }
 
-  // Fallback final: lê diretamente os frames das abas abertas do SIR no Chrome (ex.: tela de RAL aberta pelo operador)
+  // Fallback final: abre aba oculta no navegador e seleciona RAL direto no filtro real
   const ralCheckFinal = ralHtml ? countTasksFromHtml(ralHtml) : { ral: 0, qual: 0 };
   if (!ralHtml || (ralCheckFinal.ral + ralCheckFinal.qual === 0)) {
-    try {
-      if (chrome.tabs && chrome.scripting) {
-        const originPattern = `${new URL(baseUrl).origin}/*`;
-        const tabs = await chrome.tabs.query({ url: [originPattern, 'http://10.13.54.150:20020/*'] });
-        for (const tab of tabs) {
-          if (!tab?.id) continue;
-          const resArr = await chrome.scripting.executeScript({
-            target: { tabId: tab.id, allFrames: true },
-            func: () => document.documentElement ? document.documentElement.outerHTML : '',
-          }).catch(() => []);
-          for (const fr of (resArr || [])) {
-            const fHtml = fr?.result || '';
-            if (!fHtml || isLoginPage(fHtml) || !hasSirTaskTable(fHtml)) continue;
-            const c = countTasksFromHtml(fHtml);
-            if (c.ral + c.qual > 0) {
-              ralHtml = fHtml;
-              logs.push(`RAL lida da aba aberta (tab ${tab.id}): ${c.ral} RAL / ${c.qual} QUAL`);
-              break;
-            }
-          }
-          if (ralHtml) break;
-        }
-      }
-    } catch { /* ignore */ }
+    const hiddenRal = await collectTipoViaHiddenTab(baseUrl, 'RAL', logs);
+    if (hiddenRal) {
+      ralHtml = hiddenRal.html;
+      if (hiddenRal.rows?.length) domRows.push(...hiddenRal.rows);
+    }
   }
 
   if (ralHtml) {
@@ -573,7 +680,7 @@ async function fetchSirTasksHtml(baseUrl, logs) {
     totalTables += extractFormStats(ralHtml).tableCount;
   }
 
-  return { loginRequired: false, html: collectedParts.join('\n'), tableCount: totalTables };
+  return { loginRequired: false, html: collectedParts.join('\n'), domRows, tableCount: totalTables };
 }
 
 function splitSirTableRows(html) {
@@ -870,7 +977,9 @@ async function runCollection(manual = false, transientCreds = null) {
     let data = {};
     let lastPortalErr = null;
     const htmlB64 = encodeHtmlForIngest(tasksRes.html);
-    const extractedRows = extractSirRowsFromHtml(tasksRes.html);
+    const extractedRows = (tasksRes.domRows && tasksRes.domRows.length > 0)
+      ? [...tasksRes.domRows, ...extractSirRowsFromHtml(tasksRes.html)]
+      : extractSirRowsFromHtml(tasksRes.html);
     const ingestPayload = {
       collector_id: cfg.collectorId,
       collector_name: cfg.collectorName || cfg.sirUser || undefined,
