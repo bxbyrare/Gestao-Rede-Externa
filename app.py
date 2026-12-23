@@ -20711,6 +20711,34 @@ def api_grafana_manual_upload():
             except Exception:
                 pass
 
+@app.route('/api/grafana/sync-version', methods=['GET'])
+@login_required
+def api_grafana_sync_version():
+    """Endpoint leve para detectar atualizações na base do Grafana e atualizar o painel."""
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        cur.execute("""
+            SELECT last_sync_at, last_sync_status, ral_count, rec_count, qualidade_count, cleared_count
+            FROM grafana_sync_meta
+            WHERE id = 1;
+        """)
+        meta = cur.fetchone()
+        cur.close()
+        if not meta:
+            return jsonify({"version": "empty", "last_sync_at": None}), 200
+        ts_iso = meta["last_sync_at"].isoformat() if meta.get("last_sync_at") else ""
+        ver = f"{ts_iso}|{meta.get('last_sync_status') or ''}|{meta.get('ral_count') or 0}|{meta.get('rec_count') or 0}|{meta.get('qualidade_count') or 0}|{meta.get('cleared_count') or 0}"
+        return jsonify({
+            "version": ver,
+            "last_sync_at": ts_iso or None,
+            "status": meta.get("last_sync_status") or "pending",
+        }), 200
+    except Exception as e:
+        print("[GRAFANA SYNC VERSION ERROR]", e)
+        return jsonify({"error": "Falha ao verificar versão do Grafana."}), 500
+
+
 @app.route('/api/grafana/tickets', methods=['GET'])
 @login_required
 def api_grafana_tickets():
