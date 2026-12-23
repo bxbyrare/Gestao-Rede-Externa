@@ -19239,13 +19239,70 @@ def _norm_grafana_row(row):
     return out
 
 
+def _grafana_canonical_ticket_number(raw_val, kind=None):
+    """Normaliza Num.Recup. para chave única consistente entre SIR HTML, CSV, Excel e GitHub."""
+    s = " ".join(str(raw_val or "").replace("\xa0", " ").split()).strip()
+    if not s:
+        return ""
+    if s.endswith(".0") and s[:-2].isdigit():
+        s = s[:-2]
+    s = re.sub(r"\s+", "", s).upper()
+    s = re.sub(r"^(?:RAL|REC)[-_:]+", "", s, flags=re.IGNORECASE)
+    return s[:60]
+
+
+def _deduplicate_grafana_tickets_table(cur):
+    """Garante apenas 1 registro ativo por (ticket_type, numero canonico) na tabela grafana_tickets."""
+    cur.execute("""
+        SELECT id, ticket_key, ticket_type, ticket_number, status_andamento,
+               responsible_name, responsible_user_id, responsible_tech_id,
+               distancia, referencia, endereco,
+               COALESCE(infra_acionada, FALSE) AS infra_acionada,
+               infra_acionada_at, COALESCE(infra_wfc_number, '') AS infra_wfc_number,
+               last_seen_at, first_seen_at
+        FROM grafana_tickets
+        ORDER BY
+            CASE WHEN COALESCE(status_andamento, 'Sem classificação') <> 'Sem classificação' THEN 0 ELSE 1 END,
+            CASE WHEN COALESCE(responsible_name, '') <> '' THEN 0 ELSE 1 END,
+            last_seen_at DESC NULLS LAST,
+            id DESC;
+    """)
+    rows = cur.fetchall() or []
+    seen = {}
+    dup_ids = []
+    dup_keys_to_keep = []
+
+    for r in rows:
+        canon_num = _grafana_canonical_ticket_number(r.get("ticket_number"), r.get("ticket_type"))
+        if not canon_num:
+            canon_num = _grafana_canonical_ticket_number(r.get("ticket_key"), r.get("ticket_type"))
+        dedup_key = (str(r.get("ticket_type") or "").upper(), canon_num)
+        if dedup_key not in seen:
+            seen[dedup_key] = r
+        else:
+            keeper = seen[dedup_key]
+            dup_ids.append(r["id"])
+            if r.get("ticket_key") and keeper.get("ticket_key") and r["ticket_key"] != keeper["ticket_key"]:
+                dup_keys_to_keep.append((r["ticket_key"], keeper["ticket_key"]))
+
+    if dup_keys_to_keep:
+        for old_key, new_key in dup_keys_to_keep:
+            cur.execute(
+                "UPDATE grafana_ticket_notes SET ticket_key = %s WHERE ticket_key = %s;",
+                (new_key, old_key),
+            )
+    if dup_ids:
+        cur.execute("DELETE FROM grafana_tickets WHERE id = ANY(%s);", (dup_ids,))
+    return len(dup_ids)
+
+
 def _parse_grafana_rows_to_tickets(rows, kind, parsed_tickets):
     """Converte linhas de RAL (separando RAL e QUALIDADE) ou REC em dict indexado por ticket_key."""
     raw_count = 0
     for raw_row in rows:
         raw_count += 1
         row = _norm_grafana_row(raw_row)
-        num = row.get("Num.Recup.") or ""
+        num = _grafana_canonical_ticket_number(row.get("Num.Recup.") or "", kind)
         if not num:
             continue
         cf_meta = _grafana_extract_cf(row.get("CF Exec."))
@@ -19380,6 +19437,7 @@ def _read_grafana_uploaded_file(file_storage):
 def _apply_grafana_ticket_batch(cur, parsed_tickets, target_types, now_brt):
     """Aplica atualização de tickets para os tipos informados (ex: {'RAL'}, {'REC'} ou {'RAL', 'REC'})."""
     _purge_grafana_bs_recs(cur)
+    _deduplicate_grafana_tickets_table(cur)
     target_list = list(target_types)
     cur.execute("SELECT ticket_key, first_seen_at FROM grafana_tickets WHERE ticket_type = ANY(%s);", (target_list,))
     existing_rows = cur.fetchall()
@@ -20728,7 +20786,13 @@ def api_grafana_tickets():
 
         now_brt = _grafana_now_brt()
         tickets = []
+        seen_panel_keys = set()
         for r in rows:
+            canon_num = _grafana_canonical_ticket_number(r["ticket_number"], r["ticket_type"]) or r["ticket_number"]
+            panel_dedup_key = (str(r["ticket_type"] or "").upper(), canon_num)
+            if panel_dedup_key in seen_panel_keys:
+                continue
+            seen_panel_keys.add(panel_dedup_key)
             sla = _grafana_compute_sla(r["ticket_type"], r.get("abertura_dt"), now_brt)
             tickets.append({
                 "id": r["id"],
