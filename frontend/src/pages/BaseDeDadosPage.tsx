@@ -16,7 +16,7 @@ import { hasPermission, useAuth } from '../state/AuthContext';
 
 interface BaseFileMeta {
   slot_key: string;
-  category: 'relatorio' | 'wfc_wfep' | 'volume_empresarial' | 'indicador_sla';
+  category: 'relatorio' | 'wfc_wfep' | 'volume_empresarial' | 'indicador_sla' | 'bfm';
   label: string;
   year: number | null;
   month: number | null;
@@ -72,6 +72,11 @@ const VOLUME_EMPRESARIAL_SLOTS = [
 ] as const;
 
 const SLA_YEARS = [2027, 2026, 2025] as const;
+const BFM_YEARS = [2027, 2026] as const;
+const BFM_MONTHS_BY_YEAR: Record<number, number[]> = {
+  2027: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+  2026: [9, 10, 11, 12],
+};
 
 const MONTHS = [
   { num: 1, abbr: 'jan', name: 'Janeiro' },
@@ -121,6 +126,7 @@ export default function BaseDeDadosPage() {
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
   const [deletingSlot, setDeletingSlot] = useState<string | null>(null);
   const [selectedYear, setSelectedYear] = useState<'all' | number>('all');
+  const [selectedBfmYear, setSelectedBfmYear] = useState<'all' | number>('all');
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -601,6 +607,176 @@ export default function BaseDeDadosPage() {
                 <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6 gap-3">
                   {MONTHS.map((m) => {
                     const slotKey = `sla_${yr}_${String(m.num).padStart(2, '0')}`;
+                    const label = `${m.abbr}/${yy}`;
+                    const meta = filesMap[slotKey];
+                    const isUploading = uploadingSlot === slotKey;
+                    const isDeleting = deletingSlot === slotKey;
+
+                    return (
+                      <div
+                        key={slotKey}
+                        className={`rounded-xl border p-3 flex flex-col justify-between gap-3 transition-colors ${
+                          meta
+                            ? 'bg-emerald-500/[0.05] border-emerald-500/30'
+                            : 'bg-white/[0.02] border-white/10'
+                        }`}
+                      >
+                        <div className="space-y-1">
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="text-sm font-bold text-white">{label}</span>
+                            <span
+                              className={`w-2 h-2 rounded-full ${
+                                meta ? 'bg-emerald-400' : 'bg-neutral-600'
+                              }`}
+                              title={meta ? 'Arquivo carregado' : 'Sem arquivo'}
+                            />
+                          </div>
+                          <div className="text-[11px] text-neutral-400">{m.name}</div>
+
+                          {meta ? (
+                            <div className="pt-1.5 border-t border-white/10 space-y-0.5">
+                              <div
+                                className="text-[11px] font-medium text-neutral-200 truncate"
+                                title={meta.filename}
+                              >
+                                {meta.filename}
+                              </div>
+                              <div className="text-[10px] text-neutral-500">
+                                {formatBytes(meta.file_size)} • {formatDateTime(meta.uploaded_at)}
+                              </div>
+                            </div>
+                          ) : (
+                            <div className="pt-1.5 border-t border-white/10 text-[11px] text-neutral-500 italic">
+                              Sem arquivo
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="flex items-center gap-1.5">
+                          {canUpload && (
+                            <button
+                              type="button"
+                              onClick={() => triggerUpload(slotKey)}
+                              disabled={isUploading || isDeleting}
+                              title={meta ? `Atualizar ${label}` : `Carregar ${label}`}
+                              className="flex-1 inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg text-xs font-semibold bg-[var(--color-primary)]/15 text-white border border-[var(--color-primary)]/35 hover:bg-[var(--color-primary)]/25 transition-colors cursor-pointer disabled:opacity-50"
+                            >
+                              {isUploading ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <Upload className="w-3.5 h-3.5" />
+                              )}
+                              <span>{isUploading && uploadProgress !== null ? `${uploadProgress}%` : 'Carregar'}</span>
+                            </button>
+                          )}
+
+                          <button
+                            type="button"
+                            onClick={() => handleDownload(slotKey)}
+                            disabled={!meta || isUploading || isDeleting}
+                            title={meta ? `Descarregar ${meta.filename}` : 'Nenhum arquivo disponível'}
+                            className={`inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg text-xs font-semibold border transition-colors ${
+                              canUpload ? '' : 'flex-1'
+                            } ${
+                              meta
+                                ? 'bg-white/[0.06] text-white border-white/15 hover:bg-white/[0.12] cursor-pointer'
+                                : 'bg-white/[0.02] text-neutral-600 border-white/5 cursor-not-allowed'
+                            }`}
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                            {!canUpload && <span>Descarregar</span>}
+                          </button>
+
+                          {meta && canDelete && (
+                            <button
+                              type="button"
+                              onClick={() => handleDelete(slotKey)}
+                              disabled={isUploading || isDeleting}
+                              title={`Remover ${meta.filename}`}
+                              className="p-1.5 rounded-lg border border-red-500/25 bg-red-500/10 text-red-300 hover:bg-red-500/20 transition-colors cursor-pointer disabled:opacity-50"
+                            >
+                              {isDeleting ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <Trash2 className="w-3.5 h-3.5" />
+                              )}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </Card>
+
+      {/* Seção 3: BFM (09/26 a 12/26 e Ano 2027) */}
+      <Card className="p-5 sm:p-6 space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-base sm:text-lg font-bold text-white">
+              BFM — Indicadores SLA
+            </h2>
+            <p className="text-xs text-neutral-400">
+              Bases mensais de BFM para 09/26 a 12/26 e ano completo de 2027.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setSelectedBfmYear('all')}
+              className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
+                selectedBfmYear === 'all'
+                  ? 'bg-[var(--color-primary)]/20 text-white border-[var(--color-primary)]/50'
+                  : 'bg-white/[0.03] text-neutral-400 border-white/10 hover:text-white'
+              }`}
+            >
+              Todos os anos
+            </button>
+            {BFM_YEARS.map((yr) => {
+              const monthsNums = BFM_MONTHS_BY_YEAR[yr] || [];
+              const loaded = monthsNums.filter((mNum) => !!filesMap[`bfm_${yr}_${String(mNum).padStart(2, '0')}`]).length;
+              return (
+                <button
+                  key={yr}
+                  type="button"
+                  onClick={() => setSelectedBfmYear(yr)}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
+                    selectedBfmYear === yr
+                      ? 'bg-[var(--color-primary)]/20 text-white border-[var(--color-primary)]/50'
+                      : 'bg-white/[0.03] text-neutral-400 border-white/10 hover:text-white'
+                  }`}
+                >
+                  {yr} ({loaded}/{monthsNums.length})
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="space-y-6">
+          {(selectedBfmYear === 'all' ? BFM_YEARS : BFM_YEARS.filter((y) => y === selectedBfmYear)).map((yr) => {
+            const yy = String(yr).slice(-2);
+            const monthsNums = BFM_MONTHS_BY_YEAR[yr] || [];
+            const loaded = monthsNums.filter((mNum) => !!filesMap[`bfm_${yr}_${String(mNum).padStart(2, '0')}`]).length;
+            return (
+              <div key={yr} className="space-y-3">
+                <div className="flex items-center justify-between border-b border-white/10 pb-2">
+                  <h3 className="text-sm font-bold text-white tracking-wide">
+                    Ano {yr}
+                  </h3>
+                  <span className="text-xs text-neutral-400">
+                    {loaded} de {monthsNums.length} meses carregados
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6 gap-3">
+                  {MONTHS.filter((m) => monthsNums.includes(m.num)).map((m) => {
+                    const slotKey = `bfm_${yr}_${String(m.num).padStart(2, '0')}`;
                     const label = `${m.abbr}/${yy}`;
                     const meta = filesMap[slotKey];
                     const isUploading = uploadingSlot === slotKey;

@@ -24259,6 +24259,21 @@ def _build_base_de_dados_slots():
                 'year': yr,
                 'month': m_idx,
             }
+    for m_idx in (9, 10, 11, 12):
+        abbr = _BASE_DE_DADOS_MONTH_ABBR[m_idx - 1]
+        slots[f'bfm_2026_{m_idx:02d}'] = {
+            'category': 'bfm',
+            'label': f'{abbr}/26',
+            'year': 2026,
+            'month': m_idx,
+        }
+    for m_idx, abbr in enumerate(_BASE_DE_DADOS_MONTH_ABBR, start=1):
+        slots[f'bfm_2027_{m_idx:02d}'] = {
+            'category': 'bfm',
+            'label': f'{abbr}/27',
+            'year': 2027,
+            'month': m_idx,
+        }
     return slots
 
 
