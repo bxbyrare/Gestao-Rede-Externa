@@ -97,7 +97,7 @@ export default function AnopSection() {
   const canEdit = hasPermission(user, 'relatorio.edit');
   const canDelete = hasPermission(user, 'relatorio.delete');
 
-  const [anopSubTab, setAnopSubTab] = useState<'base' | 'reincidencias' | 'ia'>('base');
+  const [anopSubTab, setAnopSubTab] = useState<'base' | 'reincidencias' | 'ia' | 'bfm_x_rec'>('base');
   const [rows, setRows] = useState<AnopRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [importing, setImporting] = useState(false);
@@ -431,12 +431,26 @@ export default function AnopSection() {
           <Sparkles className="w-4 h-4" />
           IA
         </button>
+        <button
+          type="button"
+          onClick={() => setAnopSubTab('bfm_x_rec')}
+          className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 cursor-pointer ${
+            anopSubTab === 'bfm_x_rec'
+              ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+              : 'text-slate-400 hover:text-slate-200 hover:bg-white/[0.04] border border-transparent'
+          }`}
+        >
+          <Wrench className="w-4 h-4" />
+          BFM x REC
+        </button>
       </div>
 
       {anopSubTab === 'reincidencias' ? (
         <AnopReincidenciasTab />
       ) : anopSubTab === 'ia' ? (
         <AnopIaTab />
+      ) : anopSubTab === 'bfm_x_rec' ? (
+        <AnopBfmRecTab />
       ) : (
         <>
       <input
@@ -1903,6 +1917,259 @@ function AnopIaTab() {
             </div>
           </Card>
         </div>
+      )}
+    </div>
+  );
+}
+
+interface BfmRecMatchItem {
+  rec_chamado: string;
+  rec_trecho: string;
+  rec_subcluster: string;
+  rec_data: string;
+  rec_dt_iso: string;
+  rec_endereco: string;
+  rec_causa: string;
+  bfm_slot: string;
+  bfm_data: string;
+  bfm_endereco: string;
+  bfm_cidade: string;
+  bfm_area: string;
+  bfm_gestor: string;
+  bfm_tecnico: string;
+  bfm_atividade: string;
+  bfm_obs: string;
+  diff_label: string;
+  diff_hours: number;
+  match_score: number;
+}
+
+interface BfmRecResponse {
+  items: BfmRecMatchItem[];
+  summary: {
+    total_matches: number;
+    unique_recs: number;
+    unique_bfm_actions: number;
+    bfm_rows_analyzed: number;
+    rec_rows_analyzed: number;
+    bfm_files_count: number;
+    missing_cols_slots: string[];
+    date_from: string;
+  };
+  available_areas: string[];
+  available_causas: string[];
+}
+
+function AnopBfmRecTab() {
+  const [data, setData] = useState<BfmRecResponse | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [dateFrom, setDateFrom] = useState('2026-09-01');
+  const [dateTo, setDateTo] = useState('');
+  const [area, setArea] = useState('');
+  const [causa, setCausa] = useState('');
+  const [search, setSearch] = useState('');
+
+  const loadData = useCallback(async () => {
+    setLoading(true);
+    setErrorMsg(null);
+    try {
+      const res = await api.get<BfmRecResponse>('/api/relatorio/anop/bfm-x-rec', {
+        date_from: dateFrom || '2026-09-01',
+        date_to: dateTo,
+        area,
+        causa,
+        search,
+      });
+      setData(res);
+    } catch (err) {
+      setErrorMsg(err instanceof ApiError ? err.message : 'Erro ao cruzar bases BFM x REC.');
+    } finally {
+      setLoading(false);
+    }
+  }, [dateFrom, dateTo, area, causa, search]);
+
+  useEffect(() => {
+    loadData();
+  }, [loadData]);
+
+  function handleExportCsv() {
+    const params = new URLSearchParams();
+    params.set('date_from', dateFrom || '2026-09-01');
+    if (dateTo) params.set('date_to', dateTo);
+    if (area) params.set('area', area);
+    if (causa) params.set('causa', causa);
+    if (search.trim()) params.set('search', search.trim());
+    window.location.href = `/api/relatorio/anop/bfm-x-rec/export?${params.toString()}`;
+  }
+
+  const summary = data?.summary;
+  const items = data?.items || [];
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h3 className="text-sm font-bold text-white flex items-center gap-2">
+            <Wrench className="w-4 h-4 text-amber-400" />
+            Cruzamento BFM x REC (Ações em até 24h na mesma via)
+          </h3>
+          <p className="text-xs text-slate-400 mt-0.5">
+            Lista RECs abertas a partir de Setembro/2026 quando houve ação no BFM no mesmo logradouro (inclusive abreviações/numeração distinta) até 24h antes.
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <Button type="button" variant="outline" onClick={loadData} disabled={loading} className="text-xs border-white/10">
+            <RefreshCw className={`w-3.5 h-3.5 mr-1.5 ${loading ? 'animate-spin' : ''}`} />
+            Atualizar
+          </Button>
+          <Button type="button" variant="primary" onClick={handleExportCsv} disabled={loading || items.length === 0}>
+            <Download className="w-3.5 h-3.5 mr-1.5" />
+            Exportar .CSV
+          </Button>
+        </div>
+      </div>
+
+      {/* Filtros */}
+      <Card className="p-3.5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+          <div>
+            <label className="block text-[11px] font-semibold text-slate-400 mb-1">Buscar (endereço, REC, trecho, técnico)</label>
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <Input
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Ex: Presidente Vargas, RJO/..."
+                className="pl-8"
+              />
+            </div>
+          </div>
+          <div>
+            <label className="block text-[11px] font-semibold text-slate-400 mb-1">Data inicial</label>
+            <Input type="date" value={dateFrom} onChange={(e) => setDateFrom(e.target.value)} />
+          </div>
+          <div>
+            <label className="block text-[11px] font-semibold text-slate-400 mb-1">Data final</label>
+            <Input type="date" value={dateTo} onChange={(e) => setDateTo(e.target.value)} />
+          </div>
+          <div>
+            <label className="block text-[11px] font-semibold text-slate-400 mb-1">Área (BFM)</label>
+            <Select value={area} onChange={(e) => setArea(e.target.value)}>
+              <option value="">Todas as áreas</option>
+              {(data?.available_areas || []).map((a) => (
+                <option key={a} value={a}>{a}</option>
+              ))}
+            </Select>
+          </div>
+          <div>
+            <label className="block text-[11px] font-semibold text-slate-400 mb-1">Causa (REC)</label>
+            <Select value={causa} onChange={(e) => setCausa(e.target.value)}>
+              <option value="">Todas as causas</option>
+              {(data?.available_causas || []).map((c) => (
+                <option key={c} value={c}>{c}</option>
+              ))}
+            </Select>
+          </div>
+        </div>
+      </Card>
+
+      {/* KPIs */}
+      {summary && (
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          <Card className="p-3">
+            <div className="text-[11px] text-slate-400 font-semibold">Correlações BFM x REC</div>
+            <div className="text-xl font-extrabold text-amber-300 mt-1">{summary.total_matches}</div>
+          </Card>
+          <Card className="p-3">
+            <div className="text-[11px] text-slate-400 font-semibold">RECs Únicas Impactadas</div>
+            <div className="text-xl font-extrabold text-red-300 mt-1">{summary.unique_recs}</div>
+          </Card>
+          <Card className="p-3">
+            <div className="text-[11px] text-slate-400 font-semibold">Ações BFM Correlacionadas</div>
+            <div className="text-xl font-extrabold text-sky-300 mt-1">{summary.unique_bfm_actions}</div>
+          </Card>
+          <Card className="p-3">
+            <div className="text-[11px] text-slate-400 font-semibold">Registros Analisados</div>
+            <div className="text-xs font-bold text-slate-200 mt-1.5">
+              BFM: {summary.bfm_rows_analyzed} · REC: {summary.rec_rows_analyzed}
+            </div>
+          </Card>
+        </div>
+      )}
+
+      {summary && summary.missing_cols_slots.length > 0 && (
+        <div className="px-4 py-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-200 text-xs">
+          Atenção: os arquivos BFM ({summary.missing_cols_slots.join(', ')}) não possuem colunas identificáveis de Endereço e Data de Início para cruzamento.
+        </div>
+      )}
+
+      {errorMsg && (
+        <div className="px-4 py-3 rounded-xl bg-red-500/10 border border-red-500/30 text-red-200 text-xs flex items-center gap-2">
+          <AlertCircle className="w-4 h-4 shrink-0" />
+          {errorMsg}
+        </div>
+      )}
+
+      {loading ? (
+        <Card className="p-10 flex items-center justify-center gap-3 text-slate-300 text-sm">
+          <Loader2 className="w-5 h-5 animate-spin text-amber-400" />
+          Cruzando endereços entre BFM e REC...
+        </Card>
+      ) : items.length === 0 ? (
+        <Card className="p-8 text-center text-slate-400 text-sm">
+          Nenhuma correlação BFM x REC encontrada em até 24h para os filtros selecionados.
+        </Card>
+      ) : (
+        <Card className="overflow-hidden">
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs text-left">
+              <thead className="bg-white/[0.04] text-[11px] uppercase tracking-wider text-slate-400 border-b border-white/10">
+                <tr>
+                  <th className="py-2.5 px-3">REC</th>
+                  <th className="py-2.5 px-3">Data REC</th>
+                  <th className="py-2.5 px-3">Trecho / Subcluster</th>
+                  <th className="py-2.5 px-3">Endereço REC</th>
+                  <th className="py-2.5 px-3">Causa</th>
+                  <th className="py-2.5 px-3">Data Início BFM</th>
+                  <th className="py-2.5 px-3">Endereço BFM</th>
+                  <th className="py-2.5 px-3">Área / Equipe BFM</th>
+                  <th className="py-2.5 px-3 text-right">Janela / Match</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-white/5">
+                {items.map((m, idx) => (
+                  <tr key={`${m.rec_chamado}-${m.bfm_data}-${idx}`} className="hover:bg-white/[0.025] align-top">
+                    <td className="py-2.5 px-3 font-mono font-bold text-red-300 whitespace-nowrap">{m.rec_chamado}</td>
+                    <td className="py-2.5 px-3 text-slate-300 whitespace-nowrap">{m.rec_data}</td>
+                    <td className="py-2.5 px-3">
+                      <div className="font-semibold text-white">{m.rec_trecho}</div>
+                      <div className="text-[11px] text-slate-400">{m.rec_subcluster}</div>
+                    </td>
+                    <td className="py-2.5 px-3 text-slate-200 max-w-[220px] break-words">{m.rec_endereco}</td>
+                    <td className="py-2.5 px-3 text-amber-200">{m.rec_causa}</td>
+                    <td className="py-2.5 px-3 text-sky-300 whitespace-nowrap">
+                      <div>{m.bfm_data}</div>
+                      <div className="text-[10px] text-slate-400">Base {m.bfm_slot}</div>
+                    </td>
+                    <td className="py-2.5 px-3 text-slate-200 max-w-[220px] break-words">{m.bfm_endereco}</td>
+                    <td className="py-2.5 px-3">
+                      <div className="font-semibold text-emerald-300">{m.bfm_area !== '0' ? m.bfm_area : '-'}</div>
+                      <div className="text-[11px] text-slate-300">{m.bfm_tecnico !== '-' ? m.bfm_tecnico : m.bfm_gestor}</div>
+                      {m.bfm_atividade !== '-' && <div className="text-[10px] text-slate-400">{m.bfm_atividade}</div>}
+                    </td>
+                    <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                      <span className="inline-block px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/30 text-amber-300 font-bold text-[11px]">
+                        {m.diff_label}
+                      </span>
+                      <div className="text-[10px] text-emerald-400 font-semibold mt-1">{m.match_score}% endereço</div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </Card>
       )}
     </div>
   );

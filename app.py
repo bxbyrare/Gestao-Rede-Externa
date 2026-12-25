@@ -27945,6 +27945,685 @@ def api_export_relatorio_bfm():
         return jsonify({"error": "Erro ao exportar relatório BFM."}), 500
 
 
+# --------------------------------------------------------------------------
+# RELATÓRIO -> ANOP -> BFM x REC (CRUZAMENTO DE ENDEREÇOS EM ATÉ 24H)
+# --------------------------------------------------------------------------
+_BFM_REC_STREET_ABBREVS = {
+    "av": "avenida",
+    "avd": "avenida",
+    "ave": "avenida",
+    "r": "rua",
+    "est": "estrada",
+    "estr": "estrada",
+    "rod": "rodovia",
+    "pca": "praca",
+    "pc": "praca",
+    "pr": "praca",
+    "tv": "travessa",
+    "trav": "travessa",
+    "al": "alameda",
+    "pres": "presidente",
+    "gov": "governador",
+    "cel": "coronel",
+    "mal": "marechal",
+    "gal": "general",
+    "alm": "almirante",
+    "brig": "brigadeiro",
+    "cap": "capitao",
+    "ten": "tenente",
+    "sgt": "sargento",
+    "dr": "doutor",
+    "dra": "doutora",
+    "eng": "engenheiro",
+    "prof": "professor",
+    "profa": "professora",
+    "des": "desembargador",
+    "dep": "deputado",
+    "sen": "senador",
+    "ver": "vereador",
+    "pe": "padre",
+    "sta": "santa",
+    "sto": "santo",
+    "s": "sao",
+    "ns": "nossa senhora",
+    "nsra": "nossa senhora",
+    "jd": "jardim",
+    "pq": "parque",
+    "vl": "vila",
+}
+
+_BFM_REC_STREET_TYPES = {
+    "rua", "avenida", "estrada", "rodovia", "praca", "travessa",
+    "alameda", "largo", "beco", "viela", "caminho", "autoestrada",
+    "viaduto", "ponte", "boulevard", "servidao",
+}
+
+_BFM_REC_STOPWORDS = {"da", "de", "do", "das", "dos", "e"}
+
+
+def _normalize_street_for_match(raw_addr):
+    """Normaliza endereço extraindo o núcleo do logradouro (sem nº/complemento/pontuação e com abreviações expandidas)."""
+    import unicodedata as _ud
+    s = str(raw_addr or "").strip()
+    if not s or s in ("-", "0", "NA", "N/A", "#N/A"):
+        return "", []
+
+    # Remove CEP e trecho após traço/parênteses de complemento quando houver vírgula + número
+    s_low = "".join(ch for ch in _ud.normalize("NFKD", s.lower()) if not _ud.combining(ch))
+    s_low = re.sub(r"\b\d{5}\s*-?\s*\d{3}\b", " ", s_low)
+
+    # Pega apenas a parte do logradouro antes da primeira vírgula se depois dela vier número/complemento
+    parts = [p.strip() for p in s_low.split(",") if p.strip()]
+    base_part = parts[0] if parts else s_low
+    if len(parts) > 1 and not re.search(r"[a-z]{3,}", parts[0]):
+        base_part = parts[1]
+
+    # Remove pontuação e separa dígitos de letras
+    clean = re.sub(r"[^a-z0-9\s]", " ", base_part)
+    raw_tokens = clean.split()
+
+    expanded = []
+    for tok in raw_tokens:
+        # Para ao encontrar número de porta / km / lote / quadra / bloco / casa / apto
+        if tok.isdigit() or tok in ("n", "no", "nro", "num", "numero", "km", "lt", "lote", "qd", "quadra", "bl", "bloco", "cs", "casa", "ap", "apt", "apto", "sl", "sala", "lj", "loja", "fundos", "frente", "s/n", "sn"):
+            if expanded:
+                break
+            continue
+        if re.match(r"^\d+[a-z]?$", tok):
+            if expanded:
+                break
+            continue
+        rep = _BFM_REC_STREET_ABBREVS.get(tok, tok)
+        expanded.extend(rep.split())
+
+    while expanded and expanded[0] in _BFM_REC_STREET_TYPES:
+        expanded.pop(0)
+
+    core_tokens = [t for t in expanded if t not in _BFM_REC_STOPWORDS and len(t) >= 2]
+    if not core_tokens:
+        core_tokens = [t for t in expanded if len(t) >= 1]
+    return " ".join(core_tokens), core_tokens
+
+
+def _score_street_similarity(bfm_norm, rec_norm):
+    """Calcula similaridade entre dois logradouros normalizados (trata abreviações e erros como Vargas/Vagas)."""
+    from difflib import SequenceMatcher
+    core_a, toks_a = bfm_norm
+    core_b, toks_b = rec_norm
+    if not core_a or not core_b or not toks_a or not toks_b:
+        return 0.0
+    if len(core_a) < 4 or len(core_b) < 4:
+        return 1.0 if core_a == core_b else 0.0
+
+    seq_ratio = SequenceMatcher(None, core_a, core_b).ratio()
+
+    # Alinhamento token-a-token para lidar com ordem parcial ou token abreviado
+    matched_scores = []
+    for ta in toks_a:
+        best_t = 0.0
+        for tb in toks_b:
+            if ta == tb:
+                best_t = 1.0
+                break
+            r = SequenceMatcher(None, ta, tb).ratio()
+            if r > best_t:
+                best_t = r
+        matched_scores.append(best_t)
+    tok_avg = sum(matched_scores) / len(matched_scores) if matched_scores else 0.0
+
+    # Exige que pelo menos um token relevante (>=4 chars) tenha boa correspondência para evitar falsos positivos
+    long_toks_a = [t for t in toks_a if len(t) >= 4]
+    if long_toks_a:
+        best_long = max(
+            max((SequenceMatcher(None, ta, tb).ratio() for tb in toks_b if len(tb) >= 3), default=0.0)
+            for ta in long_toks_a
+        )
+        if best_long < 0.72:
+            return min(seq_ratio, 0.65)
+
+    return max(seq_ratio, (seq_ratio * 0.55 + tok_avg * 0.45))
+
+
+def _parse_bfm_datetime_value(val, time_val=None):
+    """Faz parse de data/hora do BFM (datetime, serial Excel ou string). Retorna (datetime, has_time)."""
+    dt = None
+    has_time = False
+
+    if isinstance(val, datetime.datetime):
+        dt = val
+        has_time = (dt.hour != 0 or dt.minute != 0 or dt.second != 0)
+    elif isinstance(val, datetime.date):
+        dt = datetime.datetime.combine(val, datetime.time.min)
+        has_time = False
+    elif isinstance(val, (int, float)) and 20000 <= float(val) <= 80000:
+        try:
+            fval = float(val)
+            dt = datetime.datetime(1899, 12, 30) + datetime.timedelta(days=fval)
+            has_time = (abs(fval - int(fval)) > 1e-6)
+        except Exception:
+            dt = None
+    else:
+        s = str(val or "").strip()
+        if s and s not in ("-", "0", "None", "NA", "N/A"):
+            for fmt in (
+                "%d/%m/%Y %H:%M:%S", "%d/%m/%Y %H:%M", "%d/%m/%Y - %H:%M",
+                "%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%dT%H:%M:%S",
+                "%d-%m-%Y %H:%M:%S", "%d-%m-%Y %H:%M",
+                "%d/%m/%y %H:%M:%S", "%d/%m/%y %H:%M",
+            ):
+                try:
+                    dt = datetime.datetime.strptime(s, fmt)
+                    has_time = True
+                    break
+                except Exception:
+                    pass
+            if dt is None:
+                for fmt in ("%d/%m/%Y", "%Y-%m-%d", "%d-%m-%Y", "%d/%m/%y", "%Y/%m/%d"):
+                    try:
+                        dt = datetime.datetime.strptime(s.split(" ")[0], fmt)
+                        has_time = False
+                        break
+                    except Exception:
+                        pass
+            if dt is None:
+                m = re.search(r"(\d{1,2})[/\-](\d{1,2})[/\-](\d{2,4})(?:\s*[-–T]?\s*(\d{1,2}):(\d{2})(?::(\d{2}))?)?", s)
+                if m:
+                    try:
+                        d_v, m_v, y_v = int(m.group(1)), int(m.group(2)), int(m.group(3))
+                        if y_v < 100:
+                            y_v += 2000
+                        hh = int(m.group(4) or 0)
+                        mm = int(m.group(5) or 0)
+                        ss = int(m.group(6) or 0)
+                        dt = datetime.datetime(y_v, m_v, d_v, hh, mm, ss)
+                        has_time = m.group(4) is not None
+                    except Exception:
+                        dt = None
+
+    if dt is None or not (2000 <= dt.year <= 2100):
+        return None, False
+
+    if time_val is not None and not has_time:
+        if isinstance(time_val, datetime.time):
+            dt = datetime.datetime.combine(dt.date(), time_val)
+            has_time = True
+        elif isinstance(time_val, datetime.datetime):
+            dt = datetime.datetime.combine(dt.date(), time_val.time())
+            has_time = True
+        else:
+            ts = str(time_val or "").strip()
+            tm = re.match(r"^(\d{1,2}):(\d{2})(?::(\d{2}))?$", ts)
+            if tm:
+                try:
+                    dt = dt.replace(hour=int(tm.group(1)), minute=int(tm.group(2)), second=int(tm.group(3) or 0))
+                    has_time = True
+                except Exception:
+                    pass
+
+    return dt, has_time
+
+
+def _parse_bfm_detailed_rows(raw_bytes, filename):
+    """Lê planilha BFM extraindo endereço, data de início, área, gestor, técnico e detalhes para cruzamento com REC."""
+    fname = (filename or "").lower()
+    raw_table = []
+
+    if fname.endswith((".xlsx", ".xlsm")):
+        import openpyxl
+        wb = openpyxl.load_workbook(io.BytesIO(raw_bytes), read_only=True, data_only=True)
+        try:
+            ws = wb.active
+            for r in ws.iter_rows(values_only=True):
+                raw_table.append(["" if c is None else c for c in r])
+        finally:
+            wb.close()
+    elif fname.endswith(".xls"):
+        import xlrd
+        book = xlrd.open_workbook(file_contents=raw_bytes)
+        sheet = book.sheet_by_index(0)
+        for r_idx in range(sheet.nrows):
+            raw_table.append([sheet.cell_value(r_idx, c_idx) for c_idx in range(sheet.ncols)])
+    else:
+        text = None
+        for enc in ("utf-8-sig", "utf-8", "latin-1"):
+            try:
+                text = raw_bytes.decode(enc)
+                break
+            except UnicodeDecodeError:
+                continue
+        if text is None:
+            text = raw_bytes.decode("utf-8-sig", errors="replace")
+        first_line = text.splitlines()[0] if text.splitlines() else ""
+        delim = ";" if first_line.count(";") >= first_line.count(",") else ","
+        if "\t" in first_line and first_line.count("\t") > first_line.count(delim):
+            delim = "\t"
+        raw_table = list(csv.reader(io.StringIO(text), delimiter=delim))
+
+    if not raw_table:
+        return [], False, False
+
+    header_idx = 0
+    cols = {
+        "endereco": None, "numero": None, "cidade": None, "bairro": None,
+        "data_inicio": None, "hora_inicio": None, "gestor": None,
+        "tecnico": None, "area": None, "atividade": None, "obs": None,
+    }
+
+    for r_i, row in enumerate(raw_table[:25]):
+        norm_cells = [_norm_bfm_header(c) for c in row]
+        cand = {k: None for k in cols}
+        data_fallback = None
+        for idx, h in enumerate(norm_cells):
+            if not h:
+                continue
+            if cand["endereco"] is None and any(k in h for k in ("endereco", "logradouro", "rua", "avenida", "localidade", "local", "via")):
+                if "email" not in h:
+                    cand["endereco"] = idx
+            if cand["numero"] is None and h in ("numero", "nro", "num", "n", "no"):
+                cand["numero"] = idx
+            if cand["cidade"] is None and any(k in h for k in ("cidade", "municipio", "subcluster")):
+                cand["cidade"] = idx
+            if cand["bairro"] is None and "bairro" in h:
+                cand["bairro"] = idx
+            if cand["data_inicio"] is None and any(k in h for k in ("data inicio", "dt inicio", "inicio", "data abertura", "abertura", "data execucao", "data ocorrencia", "data criacao")):
+                if "hora" not in h:
+                    cand["data_inicio"] = idx
+            if data_fallback is None and ("data" in h or "dt " in h) and not any(bad in h for bad in ("geracao", "gerado", "fim", "encerramento", "previsao", "atualizacao")):
+                data_fallback = idx
+            if cand["hora_inicio"] is None and ("hora" in h) and any(k in h for k in ("inicio", "abertura", "hora")):
+                cand["hora_inicio"] = idx
+            if cand["gestor"] is None and any(k in h for k in ("gestor", "supervisor", "lider", "coordenador")):
+                cand["gestor"] = idx
+            if cand["tecnico"] is None and any(k in h for k in ("tecnico", "colaborador", "executor", "funcionario")):
+                cand["tecnico"] = idx
+            if cand["area"] is None and any(k in h for k in ("area", "regional", "cluster", "turno")):
+                cand["area"] = idx
+            if cand["atividade"] is None and any(k in h for k in ("atividade", "acao", "servico", "tipo", "protocolo", "os", "chamado")):
+                cand["atividade"] = idx
+            if cand["obs"] is None and any(k in h for k in ("obs", "observacao", "descricao", "detalhe")):
+                cand["obs"] = idx
+        if cand["data_inicio"] is None:
+            cand["data_inicio"] = data_fallback
+        if cand["endereco"] is not None or cand["data_inicio"] is not None or cand["gestor"] is not None:
+            header_idx = r_i
+            cols = cand
+            break
+
+    has_addr_col = cols["endereco"] is not None
+    has_date_col = cols["data_inicio"] is not None
+    if not has_addr_col or not has_date_col:
+        return [], has_addr_col, has_date_col
+
+    extracted = []
+    for row_num, row in enumerate(raw_table[header_idx + 1:], start=header_idx + 2):
+        if not row or not any(str(c or "").strip() for c in row):
+            continue
+
+        def _cell(k):
+            c_idx = cols[k]
+            if c_idx is None or c_idx >= len(row):
+                return ""
+            return row[c_idx]
+
+        end_raw = str(_cell("endereco") or "").strip()
+        num_raw = str(_cell("numero") or "").strip()
+        if num_raw and num_raw not in ("0", "-", "None") and num_raw not in end_raw:
+            end_full = f"{end_raw}, {num_raw}".strip(", ")
+        else:
+            end_full = end_raw
+
+        if not end_full or end_full in ("-", "0", "NA", "N/A", "#N/A"):
+            continue
+
+        dt_val, has_time = _parse_bfm_datetime_value(_cell("data_inicio"), _cell("hora_inicio"))
+        if dt_val is None:
+            continue
+
+        gestor_val = str(_cell("gestor") or "").strip()
+        tecnico_val = str(_cell("tecnico") or "").strip()
+        area_val = _norm_bfm_area(_cell("area"))
+        cidade_val = str(_cell("cidade") or "").strip()
+        bairro_val = str(_cell("bairro") or "").strip()
+        atividade_val = str(_cell("atividade") or "").strip()
+        obs_val = str(_cell("obs") or "").strip()
+
+        extracted.append({
+            "row_num": row_num,
+            "endereco": end_full,
+            "cidade": cidade_val,
+            "bairro": bairro_val,
+            "dt": dt_val,
+            "has_time": has_time,
+            "data_str": dt_val.strftime("%d/%m/%Y %H:%M" if has_time else "%d/%m/%Y"),
+            "gestor": gestor_val or "-",
+            "tecnico": tecnico_val or "-",
+            "area": area_val,
+            "atividade": atividade_val or "-",
+            "obs": obs_val or "",
+        })
+    return extracted, True, True
+
+
+def _compute_anop_bfm_x_rec(cur, date_from_s="", date_to_s="", area_filter="", causa_filter="", search="", min_score=0.78):
+    # Padrão: a partir de Setembro/2026
+    d_from_default = datetime.date(2026, 9, 1)
+    d_from = d_from_default
+    d_to = None
+    if date_from_s:
+        try:
+            d_from = datetime.datetime.strptime(date_from_s, "%Y-%m-%d").date()
+        except Exception:
+            pass
+    if date_to_s:
+        try:
+            d_to = datetime.datetime.strptime(date_to_s, "%Y-%m-%d").date()
+        except Exception:
+            pass
+
+    # 1. Carregar bases BFM (suportando arquivos normais e chunked)
+    cur.execute("""
+        SELECT slot_key, filename, COALESCE(is_chunked, FALSE) AS is_chunked,
+               COALESCE(chunk_count, 0) AS chunk_count,
+               CASE WHEN COALESCE(is_chunked, FALSE) THEN NULL ELSE file_data END AS file_data
+        FROM base_de_dados_files
+        WHERE slot_key LIKE 'bfm_%'
+        ORDER BY slot_key ASC;
+    """)
+    bfm_files = cur.fetchall() or []
+
+    bfm_rows = []
+    areas_set = set()
+    missing_cols_slots = []
+
+    for f in bfm_files:
+        sk = f["slot_key"]
+        if f.get("is_chunked"):
+            chunk_count = int(f.get("chunk_count") or 0)
+            buf = bytearray()
+            for c_idx in range(chunk_count):
+                cur.execute("SELECT chunk_data FROM base_de_dados_file_chunks WHERE slot_key = %s AND chunk_index = %s;", (sk, c_idx))
+                c_row = cur.fetchone()
+                if c_row and c_row.get("chunk_data") is not None:
+                    buf.extend(bytes(c_row["chunk_data"]))
+            fdata = bytes(buf)
+        else:
+            fdata = bytes(f["file_data"]) if f.get("file_data") else b""
+        if not fdata:
+            continue
+
+        parsed, has_addr, has_date = _parse_bfm_detailed_rows(fdata, f.get("filename"))
+        if not has_addr or not has_date:
+            missing_cols_slots.append(sk)
+            continue
+
+        slot_label = sk.replace("bfm_", "").replace("_", "/")
+        for idx_r, br in enumerate(parsed):
+            b_date = br["dt"].date()
+            if b_date < d_from:
+                continue
+            if d_to and b_date > d_to:
+                continue
+            if br["area"] and br["area"] != "0":
+                areas_set.add(br["area"])
+            if area_filter and br["area"].lower() != area_filter.lower():
+                continue
+            norm_res = _normalize_street_for_match(br["endereco"])
+            if not norm_res[0]:
+                continue
+            br["slot_key"] = sk
+            br["slot_label"] = slot_label
+            br["uid"] = f"{sk}:{br['row_num']}:{idx_r}"
+            br["norm"] = norm_res
+            bfm_rows.append(br)
+
+    # 2. Carregar RECs do Buscador
+    cur.execute("""
+        SELECT col1, col2, col3, col4, col6, col7, col9
+        FROM fault_searcher_records
+        WHERE topic = 'REC';
+    """)
+    rec_raw = cur.fetchall() or []
+
+    rec_list = []
+    rec_index = {}
+    causas_set = set()
+
+    for idx_rec, r in enumerate(rec_raw):
+        addr_rec = str(r.get("col6") or "").strip()
+        if not addr_rec or addr_rec in ("-", "0", "NA", "N/A", "#N/A"):
+            continue
+
+        rec_dt = None
+        rec_has_time = False
+        for raw_d in (r.get("col3"), r.get("col7")):
+            cand_dt, cand_ht = _parse_bfm_datetime_value(raw_d)
+            if cand_dt is not None:
+                rec_dt = cand_dt
+                rec_has_time = cand_ht
+                break
+        if rec_dt is None:
+            continue
+
+        rec_date = rec_dt.date()
+        # Inclui até +1 dia depois de d_to para pegar RECs geradas até 24h após uma ação no último dia
+        if rec_date < d_from:
+            continue
+        if d_to and rec_date > (d_to + datetime.timedelta(days=1)):
+            continue
+
+        causa = _normalize_reincidencia_causa(r.get("col9"))
+        causas_set.add(causa)
+        if causa_filter and causa.lower() != causa_filter.lower():
+            continue
+
+        norm_rec = _normalize_street_for_match(addr_rec)
+        if not norm_rec[0]:
+            continue
+
+        rec_obj = {
+            "idx": idx_rec,
+            "trecho": str(r.get("col1") or "-").strip() or "-",
+            "chamado": str(r.get("col2") or "-").strip() or "-",
+            "subcluster": str(r.get("col4") or "-").strip() or "-",
+            "endereco": addr_rec,
+            "causa": causa,
+            "dt": rec_dt,
+            "has_time": rec_has_time,
+            "data_str": rec_dt.strftime("%d/%m/%Y %H:%M" if rec_has_time else "%d/%m/%Y"),
+            "norm": norm_rec,
+        }
+        rec_list.append(rec_obj)
+        # Indexa por prefixo de 3 chars de cada token (ou 2 chars se token curto)
+        for tok in norm_rec[1]:
+            pref = tok[:3] if len(tok) >= 3 else tok
+            rec_index.setdefault(pref, set()).add(len(rec_list) - 1)
+
+    # 3. Cruzamento BFM x REC (proximidade de endereço + janela de até 24h)
+    matches = []
+    seen_pairs = set()
+    search_low = (search or "").strip().lower()
+
+    for br in bfm_rows:
+        cand_indices = set()
+        for tok in br["norm"][1]:
+            pref = tok[:3] if len(tok) >= 3 else tok
+            if pref in rec_index:
+                cand_indices.update(rec_index[pref])
+        if not cand_indices:
+            continue
+
+        for r_i in cand_indices:
+            rec = rec_list[r_i]
+            # Regra temporal: até 24 horas após o início no BFM
+            if br["has_time"] and rec["has_time"]:
+                diff_sec = (rec["dt"] - br["dt"]).total_seconds()
+                if diff_sec < 0 or diff_sec > 86400:
+                    continue
+                diff_label = f"{diff_sec / 3600:.1f}h"
+                diff_hours = round(diff_sec / 3600.0, 2)
+            else:
+                diff_days = (rec["dt"].date() - br["dt"].date()).days
+                if diff_days < 0 or diff_days > 1:
+                    continue
+                diff_label = "Mesmo dia (≤24h)" if diff_days == 0 else "+1 dia (≤24h)"
+                diff_hours = float(diff_days * 24)
+
+            score = _score_street_similarity(br["norm"], rec["norm"])
+            if score < min_score:
+                continue
+
+            pair_key = (rec["chamado"], br["uid"])
+            if pair_key in seen_pairs:
+                continue
+            seen_pairs.add(pair_key)
+
+            item = {
+                "rec_chamado": rec["chamado"],
+                "rec_trecho": rec["trecho"],
+                "rec_subcluster": rec["subcluster"],
+                "rec_data": rec["data_str"],
+                "rec_dt_iso": rec["dt"].isoformat(),
+                "rec_endereco": rec["endereco"],
+                "rec_causa": rec["causa"],
+                "bfm_slot": br["slot_label"],
+                "bfm_data": br["data_str"],
+                "bfm_endereco": br["endereco"],
+                "bfm_cidade": br["cidade"] or "-",
+                "bfm_area": br["area"],
+                "bfm_gestor": br["gestor"],
+                "bfm_tecnico": br["tecnico"],
+                "bfm_atividade": br["atividade"],
+                "bfm_obs": br["obs"],
+                "diff_label": diff_label,
+                "diff_hours": diff_hours,
+                "match_score": round(score * 100),
+            }
+
+            if search_low:
+                hay = " ".join([
+                    item["rec_chamado"], item["rec_trecho"], item["rec_subcluster"],
+                    item["rec_endereco"], item["rec_causa"], item["bfm_endereco"],
+                    item["bfm_cidade"], item["bfm_area"], item["bfm_gestor"],
+                    item["bfm_tecnico"], item["bfm_atividade"], item["bfm_obs"],
+                ]).lower()
+                if search_low not in hay:
+                    continue
+
+            matches.append(item)
+
+    matches.sort(key=lambda x: (x["rec_dt_iso"], x["match_score"]), reverse=True)
+
+    unique_recs = len({m["rec_chamado"] for m in matches if m["rec_chamado"] != "-"})
+    unique_bfms = len({(m["bfm_data"], m["bfm_endereco"], m["bfm_tecnico"]) for m in matches})
+
+    return {
+        "items": matches,
+        "summary": {
+            "total_matches": len(matches),
+            "unique_recs": unique_recs,
+            "unique_bfm_actions": unique_bfms,
+            "bfm_rows_analyzed": len(bfm_rows),
+            "rec_rows_analyzed": len(rec_list),
+            "bfm_files_count": len(bfm_files),
+            "missing_cols_slots": missing_cols_slots,
+            "date_from": d_from.strftime("%Y-%m-%d"),
+        },
+        "available_areas": sorted(areas_set),
+        "available_causas": sorted(causas_set),
+    }
+
+
+@app.route('/api/relatorio/anop/bfm-x-rec', methods=['GET'], strict_slashes=False)
+@login_required
+def api_get_anop_bfm_x_rec():
+    date_from = (request.args.get('date_from') or '').strip()
+    date_to = (request.args.get('date_to') or '').strip()
+    area = (request.args.get('area') or '').strip()
+    causa = (request.args.get('causa') or '').strip()
+    search = (request.args.get('search') or '').strip()
+    conn = None
+    cur = None
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        _ensure_base_de_dados_tables(cur)
+        data = _compute_anop_bfm_x_rec(
+            cur,
+            date_from_s=date_from,
+            date_to_s=date_to,
+            area_filter=area,
+            causa_filter=causa,
+            search=search,
+        )
+        return jsonify({"ok": True, **data}), 200
+    except Exception as e:
+        print("Error computing ANOP BFM x REC:", e)
+        traceback.print_exc()
+        return jsonify({"error": "Erro ao cruzar bases BFM x REC."}), 500
+    finally:
+        if cur:
+            try: cur.close()
+            except Exception: pass
+        if conn:
+            try: conn.close()
+            except Exception: pass
+
+
+@app.route('/api/relatorio/anop/bfm-x-rec/export', methods=['GET'], strict_slashes=False)
+@login_required
+def api_export_anop_bfm_x_rec():
+    date_from = (request.args.get('date_from') or '').strip()
+    date_to = (request.args.get('date_to') or '').strip()
+    area = (request.args.get('area') or '').strip()
+    causa = (request.args.get('causa') or '').strip()
+    search = (request.args.get('search') or '').strip()
+    conn = None
+    cur = None
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        _ensure_base_de_dados_tables(cur)
+        data = _compute_anop_bfm_x_rec(
+            cur,
+            date_from_s=date_from,
+            date_to_s=date_to,
+            area_filter=area,
+            causa_filter=causa,
+            search=search,
+        )
+        output = io.StringIO()
+        output.write('\ufeff')
+        writer = safe_csv_writer(output, delimiter=';')
+        writer.writerow([
+            'REC', 'Data REC', 'Trecho', 'Subcluster', 'Endereco REC', 'Causa REC',
+            'Base BFM', 'Data Inicio BFM', 'Endereco BFM', 'Area BFM', 'Gestor BFM', 'Tecnico BFM',
+            'Atividade BFM', 'Janela', 'Similaridade (%)'
+        ])
+        for m in data['items']:
+            writer.writerow([
+                m['rec_chamado'], m['rec_data'], m['rec_trecho'], m['rec_subcluster'],
+                m['rec_endereco'], m['rec_causa'], m['bfm_slot'], m['bfm_data'],
+                m['bfm_endereco'], m['bfm_area'], m['bfm_gestor'], m['bfm_tecnico'],
+                m['bfm_atividade'], m['diff_label'], f"{m['match_score']}%"
+            ])
+        fname = f"anop_bfm_x_rec_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}.csv"
+        return Response(
+            output.getvalue().encode('utf-8-sig'),
+            mimetype="text/csv",
+            headers={"Content-Disposition": f"attachment; filename={fname}"},
+        )
+    except Exception as e:
+        print("Error exporting ANOP BFM x REC:", e)
+        return jsonify({"error": "Erro ao exportar cruzamento BFM x REC."}), 500
+    finally:
+        if cur:
+            try: cur.close()
+            except Exception: pass
+        if conn:
+            try: conn.close()
+            except Exception: pass
+
+
 def _map_plan_x_port_status(raw_status):
     import unicodedata as _ud
     s = " ".join(str(raw_status or "").split()).strip()
