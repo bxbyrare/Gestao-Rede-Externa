@@ -16,7 +16,7 @@ import { hasPermission, useAuth } from '../state/AuthContext';
 
 interface BaseFileMeta {
   slot_key: string;
-  category: 'relatorio' | 'wfc_wfep' | 'volume_empresarial' | 'indicador_sla' | 'bfm';
+  category: 'relatorio' | 'wfc_wfep' | 'volume_empresarial' | 'indicador_sla' | 'bfm' | 'gded';
   label: string;
   year: number | null;
   month: number | null;
@@ -68,6 +68,14 @@ const VOLUME_EMPRESARIAL_SLOTS = [
     slotKey: 'volume_empresarial_rede_externa',
     label: 'Volume Empresarial Rede Externa',
     subtitle: 'Base única de Volume Empresarial Rede Externa',
+  },
+] as const;
+
+const GDED_SLOTS = [
+  {
+    slotKey: 'gded_naps_ftth',
+    label: 'GDED (NAPs FTTH)',
+    subtitle: 'Planilha única com todos os endereços de NAPs do FTTH',
   },
 ] as const;
 
@@ -880,6 +888,32 @@ export default function BaseDeDadosPage() {
               </div>
             );
           })}
+        </div>
+      </Card>
+
+      {/* Seção 4: GDED (Planilha única de endereços de NAPs FTTH) */}
+      <Card className="p-5 sm:p-6 space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-sky-500/15 border border-sky-400/30 flex items-center justify-center text-sky-300">
+              <Database className="w-5 h-5" />
+            </div>
+            <div>
+              <h2 className="text-base sm:text-lg font-bold text-white">
+                GDED
+              </h2>
+              <p className="text-xs text-neutral-400">
+                Planilha única com todos os endereços de NAPs do FTTH.
+              </p>
+            </div>
+          </div>
+          <span className="text-xs font-semibold px-2.5 py-1 rounded-full bg-white/[0.05] border border-white/10 text-neutral-300">
+            {GDED_SLOTS.filter((s) => !!filesMap[s.slotKey]).length}/{GDED_SLOTS.length} carregada
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          {GDED_SLOTS.map((slot) => renderBaseSlotCard(slot))}
         </div>
       </Card>
     </div>
