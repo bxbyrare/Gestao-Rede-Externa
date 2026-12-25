@@ -408,7 +408,15 @@ export default function SgoPage() {
   const [globalResult, setGlobalResult] = useState<{
     mode: 'empty' | 'node' | 'cleared';
     query: string;
-    addresses: { node: string; endereco: string; numero_ref: string }[];
+    addresses: {
+      node: string;
+      col_aa?: string;
+      col_ab?: string;
+      col_d?: string;
+      endereco: string;
+      numero_ref: string;
+      maps_url?: string;
+    }[];
     cleared: SgoClearedTicket[];
   } | null>(null);
 
@@ -684,7 +692,15 @@ export default function SgoPage() {
           api.get<{
             mode: 'empty' | 'node' | 'cleared';
             query: string;
-            addresses: { node: string; endereco: string; numero_ref: string }[];
+            addresses: {
+      node: string;
+      col_aa?: string;
+      col_ab?: string;
+      col_d?: string;
+      endereco: string;
+      numero_ref: string;
+      maps_url?: string;
+    }[];
             cleared: SgoClearedTicket[];
           }>('/api/sgo/search', { q }),
           api.get<{ tickets: SgoTicket[] }>('/api/sgo/tickets', { search: q }),
@@ -1911,32 +1927,60 @@ export default function SgoPage() {
                         key={addr.node}
                         className="rounded-xl bg-white/[0.03] border border-white/10 p-3 flex items-start justify-between gap-2"
                       >
-                        <div className="min-w-0 space-y-0.5">
+                        <div className="min-w-0 space-y-1">
                           <div className="text-xs font-mono font-extrabold text-sky-300">{addr.node}</div>
-                          <div className="text-xs text-white font-medium break-words">
-                            {addr.endereco || 'Endereço não informado'}
-                          </div>
-                          <div className="text-[11px] text-emerald-300 font-semibold">
-                            Nº / Ref: {addr.numero_ref || '-'}
-                          </div>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            copyText(
-                              `addr-${addr.node}`,
-                              `${addr.node} — ${addr.endereco}${addr.numero_ref ? `, ${addr.numero_ref}` : ''}`
-                            )
-                          }
-                          className="p-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-slate-300 hover:text-white shrink-0 cursor-pointer"
-                          title="Copiar endereço"
-                        >
-                          {copiedId === `addr-${addr.node}` ? (
-                            <Check className="w-3.5 h-3.5 text-emerald-400" />
+                          {(addr.col_aa || addr.col_ab || addr.col_d) ? (
+                            <div className="space-y-0.5 text-[11px]">
+                              <div className="text-white font-medium break-words">
+                                <span className="text-slate-400">AA:</span> {addr.col_aa || '-'}{' '}
+                                <span className="text-slate-400 ml-1.5">AB:</span> {addr.col_ab || '-'}
+                              </div>
+                              <div className="text-emerald-300 font-semibold break-words">
+                                <span className="text-slate-400 font-normal">D:</span> {addr.col_d || '-'}
+                              </div>
+                            </div>
                           ) : (
-                            <Copy className="w-3.5 h-3.5" />
+                            <>
+                              <div className="text-xs text-white font-medium break-words">
+                                {addr.endereco || 'Endereço não informado'}
+                              </div>
+                              <div className="text-[11px] text-emerald-300 font-semibold">
+                                Nº / Ref: {addr.numero_ref || '-'}
+                              </div>
+                            </>
                           )}
-                        </button>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {addr.maps_url && (
+                            <a
+                              href={addr.maps_url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/35 text-sky-300 text-[11px] font-bold transition"
+                              title="Abrir no Google Maps"
+                            >
+                              <MapPin className="w-3.5 h-3.5" />
+                              Maps
+                            </a>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              copyText(
+                                `addr-${addr.node}`,
+                                `${addr.node} — ${addr.endereco || `${addr.col_aa || ''}, ${addr.col_ab || ''}, ${addr.col_d || ''}`}`
+                              )
+                            }
+                            className="p-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-slate-300 hover:text-white shrink-0 cursor-pointer"
+                            title="Copiar endereço"
+                          >
+                            {copiedId === `addr-${addr.node}` ? (
+                              <Check className="w-3.5 h-3.5 text-emerald-400" />
+                            ) : (
+                              <Copy className="w-3.5 h-3.5" />
+                            )}
+                          </button>
+                        </div>
                       </div>
                     ))}
                   </div>

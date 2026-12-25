@@ -21961,6 +21961,244 @@ def _sgo_iter_csv_rows(raw_bytes):
 
 
 _SGO_ENDERECOS_CACHE = None
+_NODE_X_ROTA_CACHE = None
+
+
+def _sgo_read_base_slot_bytes(slot_key):
+    """Lê bytes de um slot da base_de_dados_files (suportando arquivos normais e chunked)."""
+    conn = None
+    cur = None
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        _ensure_base_de_dados_tables(cur)
+        cur.execute("""
+            SELECT filename, COALESCE(is_chunked, FALSE) AS is_chunked,
+                   COALESCE(chunk_count, 0) AS chunk_count,
+                   CASE WHEN COALESCE(is_chunked, FALSE) THEN NULL ELSE file_data END AS file_data
+            FROM base_de_dados_files
+            WHERE slot_key = %s
+            LIMIT 1;
+        """, (slot_key,))
+        row = cur.fetchone()
+        if not row:
+            return None, ""
+        fname = row.get("filename") or ""
+        if not row.get("is_chunked"):
+            fdata = row.get("file_data")
+            return (bytes(fdata) if fdata else None), fname
+        chunk_count = int(row.get("chunk_count") or 0)
+        buf = bytearray()
+        for c_idx in range(chunk_count):
+            cur.execute("""
+                SELECT chunk_data FROM base_de_dados_file_chunks
+                WHERE slot_key = %s AND chunk_index = %s;
+            """, (slot_key, c_idx))
+            c_row = cur.fetchone()
+            if c_row and c_row.get("chunk_data") is not None:
+                buf.extend(bytes(c_row["chunk_data"]))
+        return bytes(buf), fname
+    except Exception as exc:
+        print(f"[READ BASE SLOT {slot_key} ERROR]", exc)
+        return None, ""
+    finally:
+        if cur:
+            try:
+                cur.close()
+            except Exception:
+                pass
+        if conn:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
+def _sgo_load_node_x_rota_map():
+    """Carrega mapa de Node -> {node, aa, ab, d} da planilha Node x Rota (Base de Dados)."""
+    global _NODE_X_ROTA_CACHE
+    if _NODE_X_ROTA_CACHE is not None:
+        return _NODE_X_ROTA_CACHE
+
+    raw_bytes, filename = _sgo_read_base_slot_bytes("node_x_rota")
+    if not raw_bytes:
+        _NODE_X_ROTA_CACHE = {}
+        return _NODE_X_ROTA_CACHE
+
+    loaded = {}
+    fname = (filename or "").lower()
+    rows_iter = []
+    wb = None
+    try:
+        if fname.endswith((".xlsx", ".xlsm")):
+            import openpyxl
+            wb = openpyxl.load_workbook(io.BytesIO(raw_bytes), read_only=True, data_only=True)
+            ws = wb.active
+            rows_iter = ws.iter_rows(values_only=True)
+        elif fname.endswith(".xls"):
+            import xlrd
+            book = xlrd.open_workbook(file_contents=raw_bytes)
+            sheet = book.sheet_by_index(0)
+            rows_iter = ([sheet.cell_value(r_i, c_i) for c_i in range(sheet.ncols)] for r_i in range(sheet.nrows))
+        else:
+            text = None
+            for enc in ("utf-8-sig", "utf-8", "latin-1"):
+                try:
+                    text = raw_bytes.decode(enc)
+                    break
+                except UnicodeDecodeError:
+                    continue
+            if text is None:
+                text = raw_bytes.decode("utf-8-sig", errors="replace")
+            first_line = text.splitlines()[0] if text.splitlines() else ""
+            delim = ";" if first_line.count(";") >= first_line.count(",") else ","
+            if "\t" in first_line and first_line.count("\t") > first_line.count(delim):
+                delim = "\t"
+            rows_iter = csv.reader(io.StringIO(text), delimiter=delim)
+
+        node_col = None
+        col_d_idx = 3
+        col_aa_idx = 26
+        col_ab_idx = 27
+        header_found = False
+
+        for r_idx, row in enumerate(rows_iter):
+            row_list = list(row or [])
+            if not row_list or not any(c is not None and str(c).strip() != "" for c in row_list):
+                continue
+            if not header_found and r_idx < 15:
+                norm_cells = [_sgo_norm_ascii_upper(c) for c in row_list]
+                for idx, h in enumerate(norm_cells):
+                    if h == "NODE" or h.startswith("NODE ") or "NOME DO NODE" in h or h == "ELEMENTO":
+                        node_col = idx
+                        header_found = True
+                        break
+                if header_found:
+                    continue
+                if r_idx == 0 and any("ROTA" in h or "ENDERECO" in h or "NODE" in h for h in norm_cells):
+                    if node_col is None:
+                        node_col = 0
+                    header_found = True
+                    continue
+
+            if node_col is None:
+                node_col = 0
+
+            node_raw = _sgo_clean_str(row_list[node_col] if node_col < len(row_list) else "", 120)
+            node_norm = _sgo_norm_ascii_upper(node_raw)
+            if not node_norm or node_norm in ("NODE", "NOME DO NODE", "ELEMENTO", "0", "-"):
+                continue
+
+            col_d = _sgo_clean_str(row_list[col_d_idx] if col_d_idx < len(row_list) else "", 200)
+            col_aa = _sgo_clean_str(row_list[col_aa_idx] if col_aa_idx < len(row_list) else "", 255)
+            col_ab = _sgo_clean_str(row_list[col_ab_idx] if col_ab_idx < len(row_list) else "", 255)
+
+            if not (col_aa or col_ab or col_d):
+                continue
+
+            entry = {"node": node_raw, "aa": col_aa, "ab": col_ab, "d": col_d}
+            loaded[node_norm] = entry
+            compact = re.sub(r"[\s\-_/]+", "", node_norm)
+            if compact and compact not in loaded:
+                loaded[compact] = entry
+    except Exception as exc:
+        print("[NODE X ROTA LOAD ERROR]", exc)
+    finally:
+        if wb is not None:
+            try:
+                wb.close()
+            except Exception:
+                pass
+
+    _NODE_X_ROTA_CACHE = loaded
+    return _NODE_X_ROTA_CACHE
+
+
+def _sgo_format_node_x_rota_entry(entry):
+    if not entry or not isinstance(entry, dict):
+        return "", ""
+    aa = _sgo_clean_str(entry.get("aa"), 255)
+    ab = _sgo_clean_str(entry.get("ab"), 255)
+    d = _sgo_clean_str(entry.get("d"), 200)
+    parts = [p for p in (aa, ab, d) if p]
+    return ", ".join(parts), d
+
+
+def _sgo_lookup_node_x_rota(node_name):
+    """Busca Node na base Node x Rota (match exato, tokens, e fallback pelos 4 primeiros caracteres)."""
+    norm = _sgo_norm_ascii_upper(node_name)
+    if not norm:
+        return None
+    nmap = _sgo_load_node_x_rota_map()
+    if not nmap:
+        return None
+
+    hit = nmap.get(norm)
+    if not hit:
+        compact = re.sub(r"[\s\-_/]+", "", norm)
+        hit = nmap.get(compact)
+    if not hit:
+        for tok in re.split(r"[\s\-_/|,;()]+", norm):
+            if len(tok) >= 3 and tok in nmap:
+                hit = nmap[tok]
+                break
+    if not hit:
+        # Regra: se o node não for achado na busca, considerar os 4 primeiros caracteres (ex.: AM1A -> AM1B)
+        candidates = [re.sub(r"[^A-Z0-9]", "", tok) for tok in re.split(r"[\s\-_/|,;()]+", norm)]
+        candidates = [c for c in candidates if len(c) >= 4]
+        if not candidates:
+            compact_alnum = re.sub(r"[^A-Z0-9]", "", norm)
+            if len(compact_alnum) >= 4:
+                candidates = [compact_alnum]
+        for cand in candidates:
+            prefix4 = cand[:4]
+            if prefix4 in nmap:
+                hit = nmap[prefix4]
+                break
+            pref_matches = [(k, v) for k, v in nmap.items() if k.startswith(prefix4)]
+            if pref_matches:
+                pref_matches.sort(key=lambda x: x[0])
+                hit = pref_matches[0][1]
+                break
+            # Caso AM1A vs AM1B (4 chars onde o 4º char varia entre A/B): busca pelos 3 primeiros chars priorizando B
+            prefix3 = cand[:3]
+            pref3_matches = [(k, v) for k, v in nmap.items() if k.startswith(prefix3)]
+            if pref3_matches:
+                pref3_matches.sort(key=lambda x: (0 if x[0].endswith("B") else 1, x[0]))
+                hit = pref3_matches[0][1]
+                break
+    return hit
+
+
+def _sgo_backfill_addresses_from_node_x_rota():
+    """Preenche endereços vazios dos tickets SGO ativos (FO, MDU, GPON, HFC) usando Node x Rota."""
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        cur.execute("""
+            SELECT id, node_name
+            FROM sgo_tickets
+            WHERE COALESCE(endereco, '') = '' AND COALESCE(node_name, '') <> '';
+        """)
+        rows = cur.fetchall() or []
+        updated = 0
+        for r in rows:
+            end_val, ref_val = _sgo_lookup_node_address(r.get("node_name"))
+            if end_val:
+                cur.execute("""
+                    UPDATE sgo_tickets
+                    SET endereco = %s,
+                        referencia = CASE WHEN COALESCE(referencia, '') = '' THEN %s ELSE referencia END
+                    WHERE id = %s;
+                """, (end_val[:300], ref_val[:255], r["id"]))
+                updated += 1
+        conn.commit()
+        cur.close()
+        conn.close()
+        return updated
+    except Exception as exc:
+        print("[SGO BACKFILL NODE X ROTA ERROR]", exc)
+        return 0
 
 
 def _sgo_load_enderecos_map():
@@ -21984,7 +22222,13 @@ def _sgo_load_enderecos_map():
 
 
 def _sgo_lookup_node_address(node_name):
-    """Tenta localizar ENDEREÇO e NÚMERO / REFERÊNCIA pelo Nome do Node."""
+    """Tenta localizar endereço (AA, AB, D) pela base Node x Rota, com fallback em Endereços.xlsx."""
+    nxr_hit = _sgo_lookup_node_x_rota(node_name)
+    if nxr_hit:
+        end_val, ref_val = _sgo_format_node_x_rota_entry(nxr_hit)
+        if end_val:
+            return end_val, ref_val
+
     norm = _sgo_norm_ascii_upper(node_name)
     if not norm:
         return "", ""
@@ -22993,28 +23237,92 @@ def api_sgo_search():
             print("[SGO SEARCH CLEARED ERROR]", e)
             return jsonify({"error": "Falha ao pesquisar nas falhas sanadas."}), 500
 
-    # Pesquisa por Node na planilha Endereços.xlsx (sgo_enderecos.json)
-    emap = _sgo_load_enderecos_map()
-    exact = []
-    prefix = []
-    substr = []
-    for node_key, info in emap.items():
-        if node_key == q_upper:
-            exact.append((node_key, info))
-        elif node_key.startswith(q_upper):
-            prefix.append((node_key, info))
-        elif q_upper in node_key:
-            substr.append((node_key, info))
+    # Pesquisa por Node na base Node x Rota (colunas AA, AB e D) com fallback em sgo_enderecos.json
+    from urllib.parse import quote as _url_quote
+    nmap = _sgo_load_node_x_rota_map()
+    addresses = []
 
-    matches = (exact + sorted(prefix, key=lambda x: x[0]) + sorted(substr, key=lambda x: x[0]))[:25]
-    addresses = [
-        {
-            "node": k,
-            "endereco": (v.get("e") or "") if isinstance(v, dict) else "",
-            "numero_ref": (v.get("r") or "") if isinstance(v, dict) else "",
-        }
-        for k, v in matches
-    ]
+    if nmap:
+        exact = []
+        prefix = []
+        prefix4_list = []
+        substr = []
+        q_alnum = re.sub(r"[^A-Z0-9]", "", q_upper)
+        q_p4 = q_alnum[:4] if len(q_alnum) >= 4 else ""
+        seen_nodes = set()
+
+        for node_key, info in nmap.items():
+            disp_node = info.get("node") or node_key
+            if disp_node in seen_nodes:
+                continue
+            if node_key == q_upper or node_key == q_alnum:
+                exact.append((disp_node, info))
+                seen_nodes.add(disp_node)
+            elif node_key.startswith(q_upper):
+                prefix.append((disp_node, info))
+                seen_nodes.add(disp_node)
+            elif q_upper in node_key:
+                substr.append((disp_node, info))
+                seen_nodes.add(disp_node)
+            elif q_p4 and node_key.startswith(q_p4):
+                prefix4_list.append((disp_node, info))
+                seen_nodes.add(disp_node)
+
+        # Se nada encontrado, tenta pelos 3 primeiros chars (ex: AM1A -> AM1B)
+        if not exact and not prefix and not prefix4_list and not substr and len(q_alnum) >= 4:
+            q_p3 = q_alnum[:3]
+            for node_key, info in nmap.items():
+                disp_node = info.get("node") or node_key
+                if disp_node not in seen_nodes and node_key.startswith(q_p3):
+                    prefix4_list.append((disp_node, info))
+                    seen_nodes.add(disp_node)
+            prefix4_list.sort(key=lambda x: (0 if x[0].upper().endswith("B") else 1, x[0]))
+
+        matches = (exact + sorted(prefix, key=lambda x: x[0]) + prefix4_list + sorted(substr, key=lambda x: x[0]))[:25]
+        for disp_node, info in matches:
+            aa = info.get("aa") or ""
+            ab = info.get("ab") or ""
+            d = info.get("d") or ""
+            end_full = ", ".join(p for p in (aa, ab, d) if p)
+            maps_q = _url_quote(end_full) if end_full else ""
+            addresses.append({
+                "node": disp_node,
+                "col_aa": aa,
+                "col_ab": ab,
+                "col_d": d,
+                "endereco": end_full,
+                "numero_ref": d,
+                "maps_url": f"https://www.google.com/maps/search/?api=1&query={maps_q}" if maps_q else "",
+            })
+
+    if not addresses:
+        emap = _sgo_load_enderecos_map()
+        exact = []
+        prefix = []
+        substr = []
+        for node_key, info in emap.items():
+            if node_key == q_upper:
+                exact.append((node_key, info))
+            elif node_key.startswith(q_upper):
+                prefix.append((node_key, info))
+            elif q_upper in node_key:
+                substr.append((node_key, info))
+
+        matches = (exact + sorted(prefix, key=lambda x: x[0]) + sorted(substr, key=lambda x: x[0]))[:25]
+        for k, v in matches:
+            end_s = (v.get("e") or "") if isinstance(v, dict) else ""
+            ref_s = (v.get("r") or "") if isinstance(v, dict) else ""
+            full_q = ", ".join(p for p in (end_s, ref_s) if p)
+            addresses.append({
+                "node": k,
+                "col_aa": end_s,
+                "col_ab": ref_s,
+                "col_d": "",
+                "endereco": end_s,
+                "numero_ref": ref_s,
+                "maps_url": f"https://www.google.com/maps/search/?api=1&query={_url_quote(full_q)}" if full_q else "",
+            })
+
     return jsonify({"mode": "node", "query": q, "addresses": addresses, "cleared": []})
 
 
@@ -24511,6 +24819,11 @@ def _save_base_de_dados_payload(slot_key, raw_bytes, raw_name, content_type):
     cur.close()
     conn.close()
 
+    if slot_key == 'node_x_rota':
+        global _NODE_X_ROTA_CACHE
+        _NODE_X_ROTA_CACHE = None
+        threading.Thread(target=_sgo_backfill_addresses_from_node_x_rota, daemon=True).start()
+
     if slot_key in ('relatorio_ral', 'relatorio_rec', 'relatorio_hfc'):
         threading.Thread(
             target=_run_buscador_and_dim_sync,
@@ -24712,6 +25025,11 @@ def api_upload_base_de_dados_finalize():
         conn.commit()
         cur.close()
         conn.close()
+
+        if slot_key == 'node_x_rota':
+            global _NODE_X_ROTA_CACHE
+            _NODE_X_ROTA_CACHE = None
+            threading.Thread(target=_sgo_backfill_addresses_from_node_x_rota, daemon=True).start()
 
         log_action(
             uploader_user_id,
