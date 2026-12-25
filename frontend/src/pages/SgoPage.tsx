@@ -1205,6 +1205,13 @@ export default function SgoPage() {
     );
   }
 
+  function buildGoogleMapsUrl(endereco?: string, explicitUrl?: string): string {
+    if (explicitUrl && explicitUrl.trim()) return explicitUrl.trim();
+    const q = (endereco || '').trim();
+    if (!q || q === '-') return '';
+    return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(q)}`;
+  }
+
   function formatSingleWhatsapp(t: SgoTicket): string {
     const lines = [
       `🚨 *${t.incident_number}* — 📍 CF ${t.cf} (${t.city})`,
@@ -1223,6 +1230,10 @@ export default function SgoPage() {
       const endTxt = t.endereco || '-';
       const refTxt = t.referencia ? ` · 📍 Nº / Ref: ${t.referencia}` : '';
       lines.push(`🗺 Endereço: ${endTxt}${refTxt}`);
+      const mapsUrl = buildGoogleMapsUrl(t.endereco);
+      if (mapsUrl) {
+        lines.push(`📍 Google Maps: ${mapsUrl}`);
+      }
     }
     if (t.distancia) {
       lines.push(`📏 DIST (Distância): ${t.distancia}`);
@@ -1254,7 +1265,13 @@ export default function SgoPage() {
     if (item.responsible_name) lines.push(`👷 Responsável: ${item.responsible_name}`);
     if (item.distancia) lines.push(`📏 DIST: ${item.distancia}`);
     if (item.referencia) lines.push(`📍 REF: ${item.referencia}`);
-    if (item.endereco) lines.push(`🗺 Endereço: ${item.endereco}`);
+    if (item.endereco) {
+      lines.push(`🗺 Endereço: ${item.endereco}`);
+      const mapsUrl = buildGoogleMapsUrl(item.endereco);
+      if (mapsUrl) {
+        lines.push(`📍 Google Maps: ${mapsUrl}`);
+      }
+    }
     if (item.notes && item.notes.length > 0) {
       lines.push('📝 Histórico de Notas:');
       for (const n of item.notes) {
@@ -1965,12 +1982,16 @@ export default function SgoPage() {
                           )}
                           <button
                             type="button"
-                            onClick={() =>
-                              copyText(
-                                `addr-${addr.node}`,
-                                `${addr.node} — ${addr.endereco || `${addr.col_aa || ''}, ${addr.col_ab || ''}, ${addr.col_d || ''}`}`
-                              )
-                            }
+                            onClick={() => {
+                              const addrLabel =
+                                addr.endereco ||
+                                [addr.col_aa, addr.col_ab, addr.col_d].filter(Boolean).join(', ');
+                              const mapsUrl = buildGoogleMapsUrl(addrLabel, addr.maps_url);
+                              const msg = mapsUrl
+                                ? `${addr.node} — ${addrLabel}\n📍 Google Maps: ${mapsUrl}`
+                                : `${addr.node} — ${addrLabel}`;
+                              copyText(`addr-${addr.node}`, msg);
+                            }}
                             className="p-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-slate-300 hover:text-white shrink-0 cursor-pointer"
                             title="Copiar endereço"
                           >
