@@ -27695,11 +27695,14 @@ def api_grafana_plan_x_port():
             if note_parts:
                 note_content = "[Plan x Port] " + " | ".join(note_parts)
                 cur.execute("""
-                    SELECT 1 FROM grafana_ticket_notes
-                    WHERE ticket_key = %s AND content = %s
+                    SELECT content FROM grafana_ticket_notes
+                    WHERE ticket_key = %s
+                    ORDER BY created_at DESC, id DESC
                     LIMIT 1;
-                """, (tkey, note_content))
-                if not cur.fetchone():
+                """, (tkey,))
+                last_note = cur.fetchone()
+                last_content = (last_note.get("content") if isinstance(last_note, dict) else (last_note[0] if last_note else "")) or ""
+                if last_content.strip() != note_content.strip():
                     cur.execute("""
                         INSERT INTO grafana_ticket_notes (ticket_key, content, author_user_id, author_name, created_at, updated_at)
                         VALUES (%s, %s, %s, %s, %s, %s);
