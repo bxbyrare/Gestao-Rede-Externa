@@ -27616,15 +27616,148 @@ def _parse_plan_x_port_txt(raw_text):
     return parsed
 
 
+def _parse_plan_x_port_table_rows(raw_table):
+    """Extrai registros de RAL/REC de uma matriz tabular (Excel/CSV) com cabeçalho Plan x Port."""
+    if not raw_table:
+        return []
+    import unicodedata as _ud
+
+    def _norm_h(val):
+        s = " ".join(str(val or "").split()).strip().lower()
+        return "".join(ch for ch in _ud.normalize("NFKD", s) if not _ud.combining(ch))
+
+    ticket_re = re.compile(r"^(RAL|REC)\s*[-–:]\s*(\d{3,10}/\d{4})$", re.IGNORECASE)
+    header_idx = -1
+    ocorr_col = tipo_col = equipe_col = status_col = obs_col = None
+
+    for r_i, row in enumerate(raw_table[:30]):
+        norm_cells = [_norm_h(c) for c in row]
+        o_c = t_c = e_c = s_c = ob_c = None
+        for idx, h in enumerate(norm_cells):
+            if not h:
+                continue
+            if o_c is None and ("ocorrenc" in h or "chamado" in h or "num.recup" in h):
+                o_c = idx
+            if t_c is None and h == "tipo":
+                t_c = idx
+            if e_c is None and "equipe" in h:
+                e_c = idx
+            if s_c is None and "status" in h:
+                s_c = idx
+            if ob_c is None and (h == "obs" or "observac" in h):
+                ob_c = idx
+        if o_c is not None and (s_c is not None or e_c is not None or ob_c is not None):
+            header_idx = r_i
+            ocorr_col, tipo_col, equipe_col, status_col, obs_col = o_c, t_c, e_c, s_c, ob_c
+            break
+
+    if header_idx < 0 or ocorr_col is None:
+        return []
+
+    parsed = []
+    for row in raw_table[header_idx + 1:]:
+        if not row or not any(str(c or "").strip() for c in row):
+            continue
+        raw_ocorr = str(row[ocorr_col] if ocorr_col < len(row) else "").strip()
+        raw_tipo = str(row[tipo_col] if tipo_col is not None and tipo_col < len(row) else "").strip().upper()
+        m = ticket_re.match(raw_ocorr)
+        if m:
+            tipo = m.group(1).upper()
+            ocorr_num = m.group(2)
+        elif raw_tipo in ("RAL", "REC") and re.match(r"^\d{3,10}/\d{4}$", raw_ocorr):
+            tipo = raw_tipo
+            ocorr_num = raw_ocorr
+        else:
+            continue
+
+        equipe = str(row[equipe_col] if equipe_col is not None and equipe_col < len(row) else "").strip()
+        status_raw = str(row[status_col] if status_col is not None and status_col < len(row) else "").strip()
+        obs = str(row[obs_col] if obs_col is not None and obs_col < len(row) else "").strip()
+
+        canon = _grafana_canonical_ticket_number(ocorr_num, tipo)
+        if not canon:
+            continue
+        parsed.append({
+            "ticket_type": tipo,
+            "ticket_number": canon,
+            "ticket_key": f"{tipo}:{canon}",
+            "equipe": equipe[:150],
+            "status_raw": status_raw,
+            "status_mapped": _map_plan_x_port_status(status_raw),
+            "obs": obs,
+        })
+    return parsed
+
+
+def _parse_plan_x_port_file(file_storage):
+    """Lê arquivo enviado (.xlsx, .xlsm, .xls, .csv, .txt) para o Plan x Port."""
+    filename = (getattr(file_storage, "filename", "") or "").lower()
+    raw = file_storage.read()
+    if not raw:
+        return []
+
+    if filename.endswith((".xlsx", ".xlsm")):
+        import openpyxl
+        wb = openpyxl.load_workbook(io.BytesIO(raw), read_only=True, data_only=True)
+        try:
+            # Procura em todas as abas (priorizando a aba ativa) onde existir a tabela OCORRENCIA + STATUS/Equipe
+            sheets = [wb.active] + [wb[s] for s in wb.sheetnames if wb[s] != wb.active]
+            for ws in sheets:
+                table = [["" if c is None else c for c in r] for r in ws.iter_rows(values_only=True)]
+                items = _parse_plan_x_port_table_rows(table)
+                if items:
+                    return items
+            return []
+        finally:
+            wb.close()
+
+    if filename.endswith(".xls"):
+        import xlrd
+        book = xlrd.open_workbook(file_contents=raw)
+        for idx in range(book.nsheets):
+            sheet = book.sheet_by_index(idx)
+            table = [[sheet.cell_value(r_i, c_i) for c_i in range(sheet.ncols)] for r_i in range(sheet.nrows)]
+            items = _parse_plan_x_port_table_rows(table)
+            if items:
+                return items
+        return []
+
+    text = None
+    for enc in ("utf-8-sig", "utf-8", "latin-1"):
+        try:
+            text = raw.decode(enc)
+            break
+        except UnicodeDecodeError:
+            continue
+    if text is None:
+        text = raw.decode("utf-8-sig", errors="replace")
+
+    if filename.endswith(".csv"):
+        first_line = text.splitlines()[0] if text.splitlines() else ""
+        delim = ";" if first_line.count(";") >= first_line.count(",") else ","
+        if "\t" in first_line and first_line.count("\t") > first_line.count(delim):
+            delim = "\t"
+        items = _parse_plan_x_port_table_rows(list(csv.reader(io.StringIO(text), delimiter=delim)))
+        if items:
+            return items
+
+    return _parse_plan_x_port_txt(text)
+
+
 @app.route('/api/grafana/plan-x-port', methods=['POST'], strict_slashes=False)
 @login_required
 def api_grafana_plan_x_port():
-    """Atualiza Equipe, Status e Observação (nota) somente para tickets da Baixada (CF BX1) a partir de TXT colado."""
-    body = request.get_json(silent=True) or {}
-    raw_text = body.get('text') or ''
-    items = _parse_plan_x_port_txt(raw_text)
+    """Atualiza Equipe, Status e Observação (nota) somente para tickets da Baixada (CF BX1) via upload de planilha ou TXT."""
+    uploaded_file = request.files.get('file')
+    if uploaded_file and (uploaded_file.filename or '').strip():
+        items = _parse_plan_x_port_file(uploaded_file)
+    else:
+        body = request.get_json(silent=True) or {}
+        raw_text = body.get('text') or request.form.get('text') or ''
+        items = _parse_plan_x_port_txt(raw_text)
+
     if not items:
-        return jsonify({"error": "Nenhuma RAL ou REC válida encontrada no texto colado."}), 400
+        return jsonify({"error": "Nenhuma RAL ou REC válida encontrada no arquivo ou texto enviado."}), 400
 
     actor_id = session.get('user_id')
     actor_name = str(session.get('user_name') or session.get('username') or 'Operador')[:150]
