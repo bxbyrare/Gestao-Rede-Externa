@@ -27524,19 +27524,21 @@ def _parse_plan_x_port_txt(raw_text):
                 continue
             tipo = ""
             ocorr = ""
-            for c in cols[:4]:
+            ocorr_idx = -1
+            for idx, c in enumerate(cols[:6]):
                 m = ticket_re.match(c)
                 if m:
                     tipo = m.group(1).upper()
                     ocorr = m.group(2)
+                    ocorr_idx = idx
                     break
             if not tipo or not ocorr:
                 continue
-            equipe = cols[6] if len(cols) > 6 else ""
-            status_raw = cols[7] if len(cols) > 7 else ""
-            obs = cols[8] if len(cols) > 8 else ""
+            equipe = cols[ocorr_idx + 4] if len(cols) > ocorr_idx + 4 else ""
+            status_raw = cols[ocorr_idx + 5] if len(cols) > ocorr_idx + 5 else ""
+            obs = cols[ocorr_idx + 6] if len(cols) > ocorr_idx + 6 else ""
             if _is_plan_x_port_status_token(equipe) and not _is_plan_x_port_status_token(status_raw):
-                obs = " | ".join(x for x in (status_raw, obs) if x)
+                obs = " ; ".join(x for x in (status_raw, obs) if x)
                 status_raw = equipe
                 equipe = ""
             canon = _grafana_canonical_ticket_number(ocorr, tipo)
@@ -27651,10 +27653,14 @@ def _parse_plan_x_port_table_rows(raw_table):
                 e_c = idx
             if s_c is None and "status" in h:
                 s_c = idx
-            if ob_c is None and (h == "obs" or "observac" in h):
+            if ob_c is None and ("obs" in h or "observac" in h or "detalhe" in h or "comentario" in h):
                 ob_c = idx
         if o_c is not None and (s_c is not None or e_c is not None or ob_c is not None):
             header_idx = r_i
+            if ob_c is None and s_c is not None and s_c + 1 < len(norm_cells):
+                next_h = norm_cells[s_c + 1]
+                if "encerramento" not in next_h and "sla" not in next_h:
+                    ob_c = s_c + 1
             ocorr_col, tipo_col, equipe_col, status_col, obs_col = o_c, t_c, e_c, s_c, ob_c
             break
 
@@ -27826,14 +27832,10 @@ def api_grafana_plan_x_port():
             ))
             updated_count += 1
 
-            # Monta nota com Equipe + Observação
-            note_parts = []
-            if it["equipe"]:
-                note_parts.append(f"Equipe: {it['equipe']}")
-            if it["obs"]:
-                note_parts.append(f"Obs: {it['obs']}")
+            # Monta nota com as últimas 3 colunas (Equipe ; STATUS ; OBS) separadas por " ; "
+            note_parts = [p for p in (it["equipe"], it["status_raw"], it["obs"]) if p]
             if note_parts:
-                note_content = "[Plan x Port] " + " | ".join(note_parts)
+                note_content = " ; ".join(note_parts)
                 cur.execute("""
                     SELECT content FROM grafana_ticket_notes
                     WHERE ticket_key = %s
