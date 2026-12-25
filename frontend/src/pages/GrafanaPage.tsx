@@ -65,6 +65,7 @@ interface CfSummary {
   ral_notes?: number;
   rec_classified?: number;
   rec_notes?: number;
+  status_counts?: Record<string, number>;
   new_ral: number;
   new_rec: number;
   new_qualidade: number;
@@ -469,6 +470,7 @@ export default function GrafanaPage() {
   // Manual base upload modal
   const [showManualUpload, setShowManualUpload] = useState(false);
   const [showClassSummary, setShowClassSummary] = useState(false);
+  const [showStatusSummaryModal, setShowStatusSummaryModal] = useState(false);
   const [classSummaryScope, setClassSummaryScope] = useState<'visible' | 'all' | 'INTERIOR' | 'CAPITAL' | 'ES'>('visible');
   const [editingInfraClockId, setEditingInfraClockId] = useState<number | null>(null);
   const [infraClockValue, setInfraClockValue] = useState('');
@@ -1459,6 +1461,17 @@ export default function GrafanaPage() {
     return `Resumo Classificação${scopeSuffix} :\n\n${blocks.join('\n\n')}`;
   }, [classSummaryCfs, classSummaryScope, isMyAreasFiltered]);
 
+  function formatCfStatusSummary(c: CfSummary): string {
+    const entries = Object.entries(c.status_counts || {}).filter(([, n]) => n > 0);
+    if (entries.length === 0) return '';
+    entries.sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'pt-BR'));
+    return `CF ${c.cf} - ${entries.map(([st, n]) => `${n} ${st}`).join(' ; ')}`;
+  }
+
+  const allAreasStatusSummaryText = useMemo(() => {
+    return classSummaryCfs.map(formatCfStatusSummary).filter(Boolean).join('\n');
+  }, [classSummaryCfs]);
+
   const visibleTotals = useMemo<Record<string, RegionalTotals>>(() => {
     if (!isMyAreasFiltered) return totals;
     const base: Record<string, RegionalTotals> = {
@@ -1874,6 +1887,15 @@ export default function GrafanaPage() {
           )}
             </>
           )}
+          <button
+            type="button"
+            onClick={() => setShowStatusSummaryModal(true)}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-200 transition cursor-pointer"
+            title="Resumo do status do acionamento por área (copiar todas as áreas)"
+          >
+            <ClipboardList className="w-3.5 h-3.5 text-emerald-400" />
+            <span>Resumo Status</span>
+          </button>
           <button
             type="button"
             onClick={toggleHeaderCollapsed}
@@ -2655,6 +2677,47 @@ export default function GrafanaPage() {
                 </button>
               </div>
             </div>
+
+            {/* Resumo do status dentro da área */}
+            {filteredTickets.length > 0 && (() => {
+              const counts: Record<string, number> = {};
+              for (const tk of filteredTickets) {
+                const st = (tk.status_andamento || '').trim() || 'Sem classificação';
+                counts[st] = (counts[st] || 0) + 1;
+              }
+              const entries = Object.entries(counts).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'pt-BR'));
+              const prefix = selectedCf.startsWith('REG:') ? `Regional ${selectedCf.slice(4)}` : selectedCf === 'ALL' ? 'Todas' : `CF ${selectedCf}`;
+              const copyAreaLine = `${prefix} - ${entries.map(([st, n]) => `${n} ${st}`).join(' ; ')}`;
+              return (
+                <div className="px-5 py-2 border-b border-white/10 bg-white/[0.02] flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                    <span className="font-bold text-slate-400 mr-1">Resumo do status:</span>
+                    {entries.map(([st, n]) => (
+                      <button
+                        key={st}
+                        type="button"
+                        onClick={() => setStatusFilter((prev) => (prev === st ? '' : st))}
+                        className={`px-2 py-0.5 rounded-md border font-semibold transition cursor-pointer ${
+                          statusFilter === st
+                            ? 'bg-emerald-500/25 border-emerald-400/50 text-emerald-200'
+                            : 'bg-white/[0.04] border-white/10 text-slate-200 hover:border-white/25'
+                        }`}
+                      >
+                        <strong className="text-white">{n}</strong> {st}
+                      </button>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => copyText('area-status-summary', copyAreaLine)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-300 transition cursor-pointer shrink-0"
+                  >
+                    {copiedId === 'area-status-summary' ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                    {copiedId === 'area-status-summary' ? 'Copiado!' : 'Copiar Resumo'}
+                  </button>
+                </div>
+              );
+            })()}
 
             {/* Queue Tabs with Red Active Underline: RAL (n) | REC (n) | RAL Qualidade (n) */}
             <div className="px-5 border-b border-white/10 flex items-center gap-6">
@@ -5168,6 +5231,73 @@ export default function GrafanaPage() {
                 <Check className="w-3.5 h-3.5" />
                 {planPortLoading ? 'Processando...' : 'Aplicar na Baixada (BX1)'}
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Resumo do Status do Acionamento (Todas as Áreas) */}
+      {showStatusSummaryModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
+          <div className="w-full max-w-3xl max-h-[88vh] flex flex-col rounded-2xl border border-[var(--color-border-strong)] bg-[var(--surface-card)] shadow-2xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-[var(--color-border)] flex items-center justify-between bg-[var(--surface-raised)]">
+              <div>
+                <h3 className="text-sm font-bold text-[var(--ink)] flex items-center gap-2">
+                  <ClipboardList className="w-4 h-4 text-emerald-500" />
+                  Resumo do Status do Acionamento — Grafana
+                </h3>
+                <p className="text-[11px] text-[var(--ink-muted)] mt-0.5">
+                  Copie o resumo de todas as áreas para enviar como mensagem.
+                </p>
+              </div>
+              <button
+                onClick={() => setShowStatusSummaryModal(false)}
+                className="p-1.5 rounded-lg text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-card)] transition cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 overflow-y-auto space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {(
+                    [
+                      { id: 'visible', label: isMyAreasFiltered ? 'Minhas Áreas' : 'Visíveis' },
+                      { id: 'all', label: 'Todas as CFs' },
+                      { id: 'INTERIOR', label: 'Interior' },
+                      { id: 'CAPITAL', label: 'Capital' },
+                      { id: 'ES', label: 'ES' },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setClassSummaryScope(opt.id)}
+                      className={`px-3 py-1.5 rounded-lg text-[11px] font-semibold border transition cursor-pointer ${
+                        classSummaryScope === opt.id
+                          ? 'bg-emerald-500/15 border-emerald-500/60 text-emerald-500'
+                          : 'bg-[var(--surface-raised)] border-[var(--color-border)] text-[var(--ink)] hover:opacity-80'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => copyText('all-areas-status', allAreasStatusSummaryText)}
+                  disabled={!allAreasStatusSummaryText}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-bold bg-emerald-600 hover:bg-emerald-500 text-white transition disabled:opacity-40 cursor-pointer"
+                >
+                  {copiedId === 'all-areas-status' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                  {copiedId === 'all-areas-status' ? 'Copiado!' : 'Copiar Todas as Áreas'}
+                </button>
+              </div>
+
+              <pre className="p-4 rounded-xl bg-[var(--surface-raised)] border border-[var(--color-border)] text-xs text-[var(--ink)] font-mono whitespace-pre-wrap max-h-96 overflow-y-auto leading-relaxed">
+                {allAreasStatusSummaryText || 'Nenhum ticket ativo nas áreas selecionadas.'}
+              </pre>
             </div>
           </div>
         </div>

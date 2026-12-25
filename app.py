@@ -19962,6 +19962,7 @@ def api_grafana_dashboard():
                 "ral_notes": 0,
                 "rec_classified": 0,
                 "rec_notes": 0,
+                "status_counts": {},
             }
 
         totals = {
@@ -19988,6 +19989,8 @@ def api_grafana_dashboard():
             sla = _grafana_compute_sla(ttype, r.get("abertura_dt"), now_brt)
 
             if cf in cf_map:
+                st_lbl = st_val or "Sem classificação"
+                cf_map[cf]["status_counts"][st_lbl] = cf_map[cf]["status_counts"].get(st_lbl, 0) + 1
                 if ttype == "RAL":
                     if is_qual:
                         cf_map[cf]["qualidade"] += 1
@@ -22327,6 +22330,7 @@ def api_sgo_dashboard():
                 "new_gpon": 0,
                 "new_hfc": 0,
                 "new_hfc_mdu": 0,
+                "status_counts": {},
             }
             for item in SGO_CF_LIST
         }
@@ -22350,6 +22354,8 @@ def api_sgo_dashboard():
                 continue
 
             st = cf_stats[cf_code]
+            st_lbl = (r.get("status_andamento") or "").strip() or "Sem classificação"
+            st["status_counts"][st_lbl] = st["status_counts"].get(st_lbl, 0) + 1
             reg = st["regional"]
             sla = _sgo_compute_sla(r.get("inicio_dt"), now_brt)
 
