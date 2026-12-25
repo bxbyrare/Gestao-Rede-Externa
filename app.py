@@ -24244,7 +24244,8 @@ _BASE_DE_DADOS_ALLOWED_EXTS = {
     'xlsx', 'xls', 'xlsm', 'xlsb', 'csv', 'txt', 'ods', 'zip', 'pdf', 'json', 'tsv',
 }
 import tempfile
-_BASE_DE_DADOS_MAX_BYTES = 200 * 1024 * 1024  # 200 MB
+_BASE_DE_DADOS_MAX_BYTES = 3 * 1024 * 1024 * 1024  # 3 GB
+_BASE_DE_DADOS_MAX_CHUNKS = 2000
 _BASE_DE_DADOS_CHUNK_ROOT = os.path.join(tempfile.gettempdir(), 'base_de_dados_chunks')
 
 
@@ -24302,7 +24303,30 @@ def _ensure_base_de_dados_tables(cur):
             file_data BYTEA NOT NULL,
             uploaded_by INT REFERENCES users(id) ON DELETE SET NULL,
             uploaded_by_name VARCHAR(150) DEFAULT '',
-            uploaded_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            uploaded_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            is_chunked BOOLEAN DEFAULT FALSE,
+            chunk_count INT DEFAULT 0
+        );
+    """)
+    for alter_sql in (
+        "ALTER TABLE base_de_dados_files ADD COLUMN IF NOT EXISTS is_chunked BOOLEAN DEFAULT FALSE;",
+        "ALTER TABLE base_de_dados_files ADD COLUMN IF NOT EXISTS chunk_count INT DEFAULT 0;",
+    ):
+        try:
+            cur.execute("SAVEPOINT sp_bd_alter;")
+            cur.execute(alter_sql)
+            cur.execute("RELEASE SAVEPOINT sp_bd_alter;")
+        except Exception:
+            try:
+                cur.execute("ROLLBACK TO SAVEPOINT sp_bd_alter;")
+            except Exception:
+                pass
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS base_de_dados_file_chunks (
+            slot_key VARCHAR(64) NOT NULL REFERENCES base_de_dados_files(slot_key) ON DELETE CASCADE,
+            chunk_index INT NOT NULL,
+            chunk_data BYTEA NOT NULL,
+            PRIMARY KEY (slot_key, chunk_index)
         );
     """)
 
@@ -24361,7 +24385,7 @@ def _save_base_de_dados_payload(slot_key, raw_bytes, raw_name, content_type):
     if not raw_bytes:
         return jsonify({"error": "O arquivo enviado está vazio."}), 400
     if len(raw_bytes) > _BASE_DE_DADOS_MAX_BYTES:
-        return jsonify({"error": "O arquivo excede o limite máximo de 200 MB."}), 400
+        return jsonify({"error": "O arquivo excede o limite máximo de 3 GB."}), 400
 
     safe_name = raw_name[:255]
     safe_ct = (content_type or 'application/octet-stream')[:150]
@@ -24372,12 +24396,14 @@ def _save_base_de_dados_payload(slot_key, raw_bytes, raw_name, content_type):
     conn = get_db()
     cur = conn.cursor()
     _ensure_base_de_dados_tables(cur)
+    cur.execute("DELETE FROM base_de_dados_file_chunks WHERE slot_key = %s;", (slot_key,))
     cur.execute("""
         INSERT INTO base_de_dados_files (
             slot_key, category, label, year, month, filename, content_type,
-            file_size, file_data, uploaded_by, uploaded_by_name, uploaded_at
+            file_size, file_data, uploaded_by, uploaded_by_name, uploaded_at,
+            is_chunked, chunk_count
         )
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, CURRENT_TIMESTAMP)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, CURRENT_TIMESTAMP, FALSE, 0)
         ON CONFLICT (slot_key) DO UPDATE SET
             category = EXCLUDED.category,
             label = EXCLUDED.label,
@@ -24389,7 +24415,9 @@ def _save_base_de_dados_payload(slot_key, raw_bytes, raw_name, content_type):
             file_data = EXCLUDED.file_data,
             uploaded_by = EXCLUDED.uploaded_by,
             uploaded_by_name = EXCLUDED.uploaded_by_name,
-            uploaded_at = CURRENT_TIMESTAMP
+            uploaded_at = CURRENT_TIMESTAMP,
+            is_chunked = FALSE,
+            chunk_count = 0
         RETURNING slot_key, category, label, year, month, filename, content_type,
                   file_size, uploaded_by_name, uploaded_at;
     """, (
@@ -24543,7 +24571,7 @@ def api_upload_base_de_dados_chunk():
         except (TypeError, ValueError):
             return jsonify({"error": "Índices de parte inválidos."}), 400
 
-        if chunk_index < 0 or total_chunks <= 0 or chunk_index >= total_chunks or total_chunks > 250:
+        if chunk_index < 0 or total_chunks <= 0 or chunk_index >= total_chunks or total_chunks > _BASE_DE_DADOS_MAX_CHUNKS:
             return jsonify({"error": "Parâmetros de parte fora do intervalo permitido."}), 400
 
         chunk_file = request.files.get('chunk')
@@ -24584,29 +24612,118 @@ def api_upload_base_de_dados_finalize():
             total_chunks = int(data.get('total_chunks', 0))
         except (TypeError, ValueError):
             return jsonify({"error": "Total de partes inválido."}), 400
-        if total_chunks <= 0 or total_chunks > 250:
+        if total_chunks <= 0 or total_chunks > _BASE_DE_DADOS_MAX_CHUNKS:
             return jsonify({"error": "Quantidade de partes inválida."}), 400
 
         raw_name = os.path.basename(str(data.get('filename') or '').replace('\\', '/')).strip()
         if not raw_name:
             return jsonify({"error": "Nome do arquivo inválido."}), 400
+        ext = raw_name.rsplit('.', 1)[-1].lower() if '.' in raw_name else ''
+        if not ext or ext not in _BASE_DE_DADOS_ALLOWED_EXTS:
+            return jsonify({
+                "error": "Formato não permitido. Envie planilhas ou arquivos (.xlsx, .xls, .xlsm, .xlsb, .csv, .txt, .ods, .zip, .pdf, .json)."
+            }), 400
         content_type = str(data.get('content_type') or 'application/octet-stream')[:150]
 
         upload_dir = os.path.join(_BASE_DE_DADOS_CHUNK_ROOT, upload_id)
         if not os.path.isdir(upload_dir):
             return jsonify({"error": "Partes do upload não encontradas no servidor. Tente enviar novamente."}), 400
 
-        buf = bytearray()
+        part_paths = []
+        total_bytes = 0
         for idx in range(total_chunks):
             part_path = os.path.join(upload_dir, f"part_{idx:05d}")
             if not os.path.exists(part_path):
                 return jsonify({"error": f"Parte {idx + 1}/{total_chunks} ausente. Reenvie o arquivo."}), 400
-            with open(part_path, 'rb') as pf:
-                buf.extend(pf.read())
-            if len(buf) > _BASE_DE_DADOS_MAX_BYTES:
-                return jsonify({"error": "O arquivo excede o limite máximo de 200 MB."}), 400
+            total_bytes += os.path.getsize(part_path)
+            if total_bytes > _BASE_DE_DADOS_MAX_BYTES:
+                return jsonify({"error": "O arquivo excede o limite máximo de 3 GB."}), 400
+            part_paths.append(part_path)
 
-        return _save_base_de_dados_payload(slot_key, bytes(buf), raw_name, content_type)
+        if total_bytes == 0:
+            return jsonify({"error": "O arquivo enviado está vazio."}), 400
+
+        # Arquivos <= 50 MB mantêm armazenamento direto; acima disso gravam em chunks no PostgreSQL sem estourar RAM
+        if total_bytes <= 50 * 1024 * 1024:
+            buf = bytearray()
+            for p_path in part_paths:
+                with open(p_path, 'rb') as pf:
+                    buf.extend(pf.read())
+            return _save_base_de_dados_payload(slot_key, bytes(buf), raw_name, content_type)
+
+        safe_name = raw_name[:255]
+        safe_ct = content_type[:150]
+        slot_meta = _BASE_DE_DADOS_SLOTS[slot_key]
+        uploader_name = (session.get('username') or '')[:150]
+        uploader_user_id = session.get('user_id')
+
+        conn = get_db()
+        cur = conn.cursor()
+        _ensure_base_de_dados_tables(cur)
+        cur.execute("DELETE FROM base_de_dados_file_chunks WHERE slot_key = %s;", (slot_key,))
+        cur.execute("""
+            INSERT INTO base_de_dados_files (
+                slot_key, category, label, year, month, filename, content_type,
+                file_size, file_data, uploaded_by, uploaded_by_name, uploaded_at,
+                is_chunked, chunk_count
+            )
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, CURRENT_TIMESTAMP, TRUE, %s)
+            ON CONFLICT (slot_key) DO UPDATE SET
+                category = EXCLUDED.category,
+                label = EXCLUDED.label,
+                year = EXCLUDED.year,
+                month = EXCLUDED.month,
+                filename = EXCLUDED.filename,
+                content_type = EXCLUDED.content_type,
+                file_size = EXCLUDED.file_size,
+                file_data = EXCLUDED.file_data,
+                uploaded_by = EXCLUDED.uploaded_by,
+                uploaded_by_name = EXCLUDED.uploaded_by_name,
+                uploaded_at = CURRENT_TIMESTAMP,
+                is_chunked = TRUE,
+                chunk_count = EXCLUDED.chunk_count
+            RETURNING slot_key, category, label, year, month, filename, content_type,
+                      file_size, uploaded_by_name, uploaded_at;
+        """, (
+            slot_key,
+            slot_meta['category'],
+            slot_meta['label'],
+            slot_meta['year'],
+            slot_meta['month'],
+            safe_name,
+            safe_ct,
+            total_bytes,
+            psycopg2.Binary(b''),
+            uploader_user_id,
+            uploader_name,
+            total_chunks,
+        ))
+        saved = cur.fetchone()
+
+        for idx, p_path in enumerate(part_paths):
+            with open(p_path, 'rb') as pf:
+                part_bytes = pf.read()
+            cur.execute("""
+                INSERT INTO base_de_dados_file_chunks (slot_key, chunk_index, chunk_data)
+                VALUES (%s, %s, %s);
+            """, (slot_key, idx, psycopg2.Binary(part_bytes)))
+
+        conn.commit()
+        cur.close()
+        conn.close()
+
+        log_action(
+            uploader_user_id,
+            uploader_name,
+            f"Carregou Base de Dados [{slot_meta['label']}]: {safe_name} ({total_bytes} bytes em {total_chunks} partes)"
+        )
+        return jsonify({
+            "success": True,
+            "file": _serialize_base_de_dados_row(saved),
+            "buscador_synced": False,
+            "buscador_topic": None,
+            "buscador_count": 0,
+        }), 201
     except Exception as e:
         print("Error finalizing base_de_dados upload:", e)
         traceback.print_exc()
@@ -24631,7 +24748,10 @@ def api_download_base_de_dados(slot_key):
         cur = conn.cursor()
         _ensure_base_de_dados_tables(cur)
         cur.execute("""
-            SELECT filename, content_type, file_data
+            SELECT filename, content_type, file_size,
+                   COALESCE(is_chunked, FALSE) AS is_chunked,
+                   COALESCE(chunk_count, 0) AS chunk_count,
+                   CASE WHEN COALESCE(is_chunked, FALSE) THEN NULL ELSE file_data END AS file_data
             FROM base_de_dados_files
             WHERE slot_key = %s;
         """, (slot_key,))
@@ -24639,24 +24759,59 @@ def api_download_base_de_dados(slot_key):
         cur.close()
         conn.close()
 
-        if not row or row.get('file_data') is None:
+        if not row:
             return jsonify({"error": "Nenhum arquivo carregado para esta base."}), 404
 
-        raw_bytes = bytes(row['file_data'])
         filename = row.get('filename') or f"{slot_key}.bin"
         ascii_fallback = secure_filename(filename) or f"{slot_key}.bin"
         from urllib.parse import quote
         utf8_quoted = quote(filename)
         content_type = row.get('content_type') or 'application/octet-stream'
+        is_chunked = bool(row.get('is_chunked'))
+        chunk_count = int(row.get('chunk_count') or 0)
+        file_size = int(row.get('file_size') or 0)
 
-        return Response(
-            raw_bytes,
-            mimetype=content_type,
-            headers={
-                "Content-Disposition": f"attachment; filename=\"{ascii_fallback}\"; filename*=UTF-8''{utf8_quoted}",
-                "Cache-Control": "no-store",
-            },
-        )
+        headers = {
+            "Content-Disposition": f"attachment; filename=\"{ascii_fallback}\"; filename*=UTF-8''{utf8_quoted}",
+            "Cache-Control": "no-store",
+        }
+        if file_size > 0:
+            headers["Content-Length"] = str(file_size)
+
+        if not is_chunked:
+            if row.get('file_data') is None:
+                return jsonify({"error": "Nenhum arquivo carregado para esta base."}), 404
+            return Response(bytes(row['file_data']), mimetype=content_type, headers=headers)
+
+        from flask import stream_with_context
+
+        def _stream_chunks():
+            s_conn = None
+            s_cur = None
+            try:
+                s_conn = get_db()
+                s_cur = s_conn.cursor()
+                for c_idx in range(chunk_count):
+                    s_cur.execute("""
+                        SELECT chunk_data FROM base_de_dados_file_chunks
+                        WHERE slot_key = %s AND chunk_index = %s;
+                    """, (slot_key, c_idx))
+                    c_row = s_cur.fetchone()
+                    if c_row and c_row.get('chunk_data') is not None:
+                        yield bytes(c_row['chunk_data'])
+            finally:
+                if s_cur:
+                    try:
+                        s_cur.close()
+                    except Exception:
+                        pass
+                if s_conn:
+                    try:
+                        s_conn.close()
+                    except Exception:
+                        pass
+
+        return Response(stream_with_context(_stream_chunks()), mimetype=content_type, headers=headers)
     except Exception as e:
         print("Error downloading base_de_dados:", e)
         return jsonify({"error": "Erro ao descarregar arquivo da Base de Dados."}), 500

@@ -172,13 +172,13 @@ export default function BaseDeDadosPage() {
     pendingSlotRef.current = null;
     if (!file || !slotKey) return;
 
-    const maxBytes = 200 * 1024 * 1024;
+    const maxBytes = 3 * 1024 * 1024 * 1024;
     if (file.size === 0) {
       setFeedback({ type: 'error', text: 'O arquivo selecionado está vazio.' });
       return;
     }
     if (file.size > maxBytes) {
-      setFeedback({ type: 'error', text: 'O arquivo excede o limite máximo de 200 MB.' });
+      setFeedback({ type: 'error', text: 'O arquivo excede o limite máximo de 3 GB.' });
       return;
     }
 
@@ -186,7 +186,7 @@ export default function BaseDeDadosPage() {
     setUploadProgress(0);
     setFeedback(null);
     try {
-      const CHUNK_SIZE = 2 * 1024 * 1024; // 2 MB por parte para evitar timeout de proxy
+      const CHUNK_SIZE = 4 * 1024 * 1024; // 4 MB por parte (suporta arquivos > 1 GB sem estourar memória/timeout)
       let res: {
         success: boolean;
         file: BaseFileMeta;
@@ -209,13 +209,26 @@ export default function BaseDeDadosPage() {
           const start = idx * CHUNK_SIZE;
           const end = Math.min(start + CHUNK_SIZE, file.size);
           const slice = file.slice(start, end);
-          const fd = new FormData();
-          fd.append('slot_key', slotKey);
-          fd.append('upload_id', uploadId);
-          fd.append('chunk_index', String(idx));
-          fd.append('total_chunks', String(totalChunks));
-          fd.append('chunk', slice, file.name);
-          await api.postFormData('/api/base-de-dados/upload-chunk', fd, { timeoutMs: 60000 });
+          let sent = false;
+          let lastErr: unknown = null;
+          for (let attempt = 0; attempt < 3 && !sent; attempt++) {
+            try {
+              const fd = new FormData();
+              fd.append('slot_key', slotKey);
+              fd.append('upload_id', uploadId);
+              fd.append('chunk_index', String(idx));
+              fd.append('total_chunks', String(totalChunks));
+              fd.append('chunk', slice, file.name);
+              await api.postFormData('/api/base-de-dados/upload-chunk', fd, { timeoutMs: 90000 });
+              sent = true;
+            } catch (chunkErr) {
+              lastErr = chunkErr;
+              if (attempt < 2) {
+                await new Promise((r) => setTimeout(r, 800 * (attempt + 1)));
+              }
+            }
+          }
+          if (!sent) throw lastErr;
           setUploadProgress(Math.round(((idx + 1) / totalChunks) * 95));
         }
 
@@ -228,7 +241,7 @@ export default function BaseDeDadosPage() {
             filename: file.name,
             content_type: file.type || 'application/octet-stream',
           },
-          { timeoutMs: 180000 },
+          { timeoutMs: 300000 },
         );
         setUploadProgress(100);
       }
