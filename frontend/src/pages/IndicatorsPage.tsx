@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Download, Upload, FileSpreadsheet, Save, Palette } from 'lucide-react';
+import { Download, Upload, FileSpreadsheet, AlertCircle, CheckCircle2, Save, RefreshCw } from 'lucide-react';
 import { api, ApiError } from '../api/client';
-import { Button, Card, Field, PageHeader, Select, StatusNotice, Textarea } from '../components/ui';
+import { Button, Card, Field, PageHeader, Select, Textarea } from '../components/ui';
 import Modal from '../components/Modal';
 import { hasPermission, isCoordenador, useAuth } from '../state/AuthContext';
 
@@ -137,9 +137,9 @@ function pctOf(row: PctRow): number | null {
 
 function cellClass(override: Override, belowTarget: boolean) {
   if (override === 'green') return 'bg-[var(--color-success)] text-black';
-  if (override === 'red') return 'bg-[var(--color-danger)] !text-white';
+  if (override === 'red') return 'bg-[var(--color-danger)] text-white';
   if (override === 'black') return '';
-  return belowTarget ? 'bg-[var(--color-danger)] !text-white' : '';
+  return belowTarget ? 'bg-[var(--color-danger)] text-white' : '';
 }
 
 function PctTable({
@@ -147,14 +147,12 @@ function PctTable({
   keyName,
   regionLabel,
   rows,
-  canEdit,
   onChange,
 }: {
   title: string;
   keyName: string;
   regionLabel: IndicatorRegion;
   rows: PctRow[];
-  canEdit: boolean;
   onChange: (rows: PctRow[]) => void;
 }) {
   const threshold = THRESHOLDS[keyName];
@@ -163,7 +161,6 @@ function PctTable({
   const totalPct = sumTotal > 0 ? Math.max(0, ((sumTotal - sumFp) / sumTotal) * 100) : null;
 
   function update(idx: number, patch: Partial<PctRow>) {
-    if (!canEdit) return;
     const next = rows.map((r, i) => (i === idx ? { ...r, ...patch } : r));
     onChange(next);
   }
@@ -185,34 +182,18 @@ function PctTable({
                 <td className="py-1.5 pr-2 font-medium">{row.area}</td>
                 <td className="py-1.5 px-2">
                   <button
-                    type="button"
-                    disabled={!canEdit}
                     onClick={() => update(idx, { override_color: cycleOverride(row.override_color) })}
-                    className={`w-full rounded px-2 py-1 font-bold text-center cursor-pointer disabled:cursor-not-allowed ${cellClass(row.override_color, pct !== null && pct < threshold)}`}
-                    title={canEdit ? 'Clique para alternar cor' : undefined}
+                    className={`w-full rounded px-2 py-1 font-bold text-center ${cellClass(row.override_color, pct !== null && pct < threshold)}`}
+                    title="Clique para alternar cor"
                   >
                     {pct === null ? '-' : `${pct.toFixed(2)}%`}
                   </button>
                 </td>
                 <td className="py-1.5 px-2">
-                  <input
-                    type="number"
-                    min={0}
-                    disabled={!canEdit}
-                    value={row.total}
-                    onChange={(e) => update(idx, { total: Math.max(0, Number(e.target.value)) })}
-                    className="w-20 h-8 px-2 rounded bg-white/[0.03] border border-white/10 text-sm disabled:opacity-60"
-                  />
+                  <input type="number" value={row.total} onChange={(e) => update(idx, { total: Number(e.target.value) })} className="w-20 h-8 px-2 rounded bg-white/[0.03] border border-white/10 text-sm" />
                 </td>
                 <td className="py-1.5 px-2">
-                  <input
-                    type="number"
-                    min={0}
-                    disabled={!canEdit}
-                    value={row.fp}
-                    onChange={(e) => update(idx, { fp: Math.max(0, Number(e.target.value)) })}
-                    className="w-20 h-8 px-2 rounded bg-white/[0.03] border border-white/10 text-sm disabled:opacity-60"
-                  />
+                  <input type="number" value={row.fp} onChange={(e) => update(idx, { fp: Number(e.target.value) })} className="w-20 h-8 px-2 rounded bg-white/[0.03] border border-white/10 text-sm" />
                 </td>
               </tr>
             );
@@ -229,22 +210,9 @@ function PctTable({
   );
 }
 
-function TimeTable({
-  title,
-  keyName,
-  rows,
-  canEdit,
-  onChange,
-}: {
-  title: string;
-  keyName: string;
-  rows: TimeRow[];
-  canEdit: boolean;
-  onChange: (rows: TimeRow[]) => void;
-}) {
+function TimeTable({ title, keyName, rows, onChange }: { title: string; keyName: string; rows: TimeRow[]; onChange: (rows: TimeRow[]) => void }) {
   const threshold = THRESHOLDS[keyName];
   function update(idx: number, patch: Partial<TimeRow>) {
-    if (!canEdit) return;
     onChange(rows.map((r, i) => (i === idx ? { ...r, ...patch } : r)));
   }
   return (
@@ -264,26 +232,12 @@ function TimeTable({
               <tr key={row.area} className="border-b border-white/5 last:border-0">
                 <td className="py-1.5 pr-2 font-medium">{row.area}</td>
                 <td className="py-1.5 px-2">
-                  <div className="inline-flex items-center gap-1.5">
-                    <input
-                      type="text"
-                      disabled={!canEdit}
-                      value={row.time}
-                      onChange={(e) => update(idx, { time: e.target.value })}
-                      className={`w-24 h-8 px-2 rounded border border-white/10 text-sm text-center disabled:opacity-60 ${cellClass(row.override_color, above)}`}
-                    />
-                    {canEdit && (
-                      <button
-                        type="button"
-                        onClick={() => update(idx, { override_color: cycleOverride(row.override_color) })}
-                        title="Alternar cor do status"
-                        aria-label={`Alternar cor de ${row.area}`}
-                        className={`w-7 h-8 rounded border border-white/10 flex items-center justify-center cursor-pointer hover:border-white/25 transition-colors ${cellClass(row.override_color, above) || 'bg-white/[0.03] text-neutral-400'}`}
-                      >
-                        <Palette className="w-3.5 h-3.5" />
-                      </button>
-                    )}
-                  </div>
+                  <input
+                    value={row.time}
+                    onClick={() => update(idx, { override_color: cycleOverride(row.override_color) })}
+                    onChange={(e) => update(idx, { time: e.target.value })}
+                    className={`w-24 h-8 px-2 rounded border border-white/10 text-sm text-center cursor-pointer ${cellClass(row.override_color, above)}`}
+                  />
                 </td>
               </tr>
             );
@@ -302,7 +256,8 @@ export default function IndicatorsPage() {
   const [data, setData] = useState<IndicatorData>(() => defaultData('Interior'));
   const [status, setStatus] = useState('');
   const [isSavingJustificativa, setIsSavingJustificativa] = useState(false);
-  const [justificativaFeedback, setJustificativaFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [justificativaFeedback, setJustificativaFeedback] = useState<string | null>(null);
+  const [isSyncingRal, setIsSyncingRal] = useState(false);
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const dbMonthKey = region === 'Capital' ? `cap-${month}` : month;
@@ -356,7 +311,6 @@ export default function IndicatorsPage() {
 
 
   async function handleSaveJustificativa() {
-    if (!canEdit) return;
     setIsSavingJustificativa(true);
     setJustificativaFeedback(null);
     try {
@@ -369,11 +323,11 @@ export default function IndicatorsPage() {
         }),
       ]);
       const nowTime = new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
-      setJustificativaFeedback({ type: 'success', text: `Justificativa salva para ${region} (${month.toUpperCase()}).` });
+      setJustificativaFeedback(`Justificativa salva com sucesso para ${region} (${month.toUpperCase()})!`);
       setStatus(`Justificativa salva às ${nowTime}`);
       setTimeout(() => setJustificativaFeedback(null), 4000);
     } catch (err: any) {
-      setJustificativaFeedback({ type: 'error', text: err?.message || 'Erro ao salvar justificativa.' });
+      alert(err?.message || 'Erro ao salvar justificativa.');
     } finally {
       setIsSavingJustificativa(false);
     }
@@ -480,76 +434,110 @@ export default function IndicatorsPage() {
               <span>Exportar CSV</span>
             </Button>
             {canEdit && (
-              <Button
-                variant="outline"
-                onClick={openImport}
-                title="Importar indicadores via planilha ou texto CSV"
-              >
-                <Upload className="w-4 h-4 text-[var(--color-accent)]" />
-                <span>Importar CSV</span>
-              </Button>
+              <>
+                <Button
+                  variant="outline"
+                  onClick={async () => {
+                    setIsSyncingRal(true);
+                    setStatus('Calculando RAL...');
+                    try {
+                      const syncRes = await api.post<{ success: boolean; updated_months: number }>('/api/indicators/sync-ral', { all_months: true });
+                      const fresh = await api.get<{ month: string; data: IndicatorData | null }>('/api/indicators', { month: dbMonthKey, region });
+                      setData(normalizeRegionData(fresh.data, region));
+                      setStatus(`RAL atualizado (${syncRes.updated_months} tabela(s))`);
+                    } catch (err) {
+                      setStatus(err instanceof ApiError ? err.message : 'Erro ao atualizar RAL');
+                    } finally {
+                      setIsSyncingRal(false);
+                    }
+                  }}
+                  disabled={isSyncingRal}
+                  title="Calcular e atualizar RAL a partir da aba Analítico da base RAL"
+                >
+                  <RefreshCw className={`w-4 h-4 text-emerald-400 ${isSyncingRal ? 'animate-spin' : ''}`} />
+                  <span>{isSyncingRal ? 'Atualizando...' : 'Atualizar RAL'}</span>
+                </Button>
+                <Button
+                  variant="outline"
+                  onClick={openImport}
+                  title="Importar indicadores via planilha ou texto CSV"
+                >
+                  <Upload className="w-4 h-4 text-[var(--color-accent)]" />
+                  <span>Importar CSV</span>
+                </Button>
+              </>
             )}
           </div>
         }
       />
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
-        <PctTable title="RAL" keyName="ral" regionLabel={region} rows={data.ral} canEdit={canEdit} onChange={(rows) => updateField('ral', rows)} />
-        <PctTable title="REC" keyName="rec" regionLabel={region} rows={data.rec} canEdit={canEdit} onChange={(rows) => updateField('rec', rows)} />
-        <PctTable title="HFC" keyName="hfc" regionLabel={region} rows={data.hfc} canEdit={canEdit} onChange={(rows) => updateField('hfc', rows)} />
-        <PctTable title="GPON" keyName="gpon" regionLabel={region} rows={data.gpon} canEdit={canEdit} onChange={(rows) => updateField('gpon', rows)} />
-        <PctTable title="ME11" keyName="me11" regionLabel={region} rows={data.me11} canEdit={canEdit} onChange={(rows) => updateField('me11', rows)} />
-        <TimeTable title="ME3 - HFC" keyName="me3_hfc" rows={data.me3_hfc} canEdit={canEdit} onChange={(rows) => updateField('me3_hfc', rows)} />
-        <TimeTable title="ME3 - GPON" keyName="me3_gpon" rows={data.me3_gpon} canEdit={canEdit} onChange={(rows) => updateField('me3_gpon', rows)} />
+        <PctTable title="RAL" keyName="ral" regionLabel={region} rows={data.ral} onChange={(rows) => updateField('ral', rows)} />
+        <PctTable title="REC" keyName="rec" regionLabel={region} rows={data.rec} onChange={(rows) => updateField('rec', rows)} />
+        <PctTable title="HFC" keyName="hfc" regionLabel={region} rows={data.hfc} onChange={(rows) => updateField('hfc', rows)} />
+        <PctTable title="GPON" keyName="gpon" regionLabel={region} rows={data.gpon} onChange={(rows) => updateField('gpon', rows)} />
+        <PctTable title="ME11" keyName="me11" regionLabel={region} rows={data.me11} onChange={(rows) => updateField('me11', rows)} />
+        <TimeTable title="ME3 - HFC" keyName="me3_hfc" rows={data.me3_hfc} onChange={(rows) => updateField('me3_hfc', rows)} />
+        <TimeTable title="ME3 - GPON" keyName="me3_gpon" rows={data.me3_gpon} onChange={(rows) => updateField('me3_gpon', rows)} />
       </div>
 
-      <Card className="p-5 space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <h3 className="font-bold text-base text-white flex items-center gap-2">
-            <span>Justificativas ({region})</span>
-            <span className="px-2.5 py-0.5 rounded-lg text-xs font-mono font-bold bg-white/10 text-[var(--color-primary)]">
-              {month.toUpperCase()}
-            </span>
-          </h3>
+      <Card className="p-5 border border-white/10 shadow-xl relative">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-3">
+          <div>
+            <h3 className="font-bold text-base text-white flex items-center gap-2">
+              <span>Justificativas ({region})</span>
+              <span className="px-2.5 py-0.5 rounded-full text-xs font-mono font-bold bg-white/10 text-[var(--color-primary)]">
+                {month.toUpperCase()}
+              </span>
+            </h3>
+            <p className="text-xs text-[var(--color-text-faint)] mt-0.5">
+              Análise operacional e justificativas de metas para {region} referente a {month.toUpperCase()}.
+            </p>
+          </div>
           {justificativaFeedback && (
-            <StatusNotice
-              type={justificativaFeedback.type}
-              message={justificativaFeedback.text}
-              onDismiss={() => setJustificativaFeedback(null)}
-            />
+            <div className="text-xs font-semibold px-3.5 py-1.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 flex items-center gap-2 animate-in fade-in">
+              <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+              <span>{justificativaFeedback}</span>
+            </div>
           )}
         </div>
 
         <Textarea
           rows={5}
-          disabled={!canEdit}
           value={data.justificativas}
           onChange={(e) => updateField('justificativas', e.target.value)}
-          placeholder={`Descreva as justificativas dos indicadores de ${region} para ${month.toUpperCase()}...`}
-          className="w-full text-sm leading-relaxed p-4 disabled:opacity-60"
+          placeholder={`Descreva aqui as justificativas dos indicadores de ${region} para o mês de ${month.toUpperCase()} (ex: impactos climáticos, rompimentos de terceiros, planos de mitigação operacional)...`}
+          className="w-full text-sm leading-relaxed p-4 bg-white/[0.02] border-white/10 rounded-xl focus:border-[var(--color-primary)]/50 focus:bg-white/[0.04]"
         />
 
-        {canEdit && (
-          <div className="flex justify-end pt-2 border-t border-white/5">
-            <Button
-              variant="primary"
-              onClick={handleSaveJustificativa}
-              disabled={isSavingJustificativa}
-            >
-              {isSavingJustificativa ? (
-                <>
-                  <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                  <span>Salvando...</span>
-                </>
-              ) : (
-                <>
-                  <Save className="w-4 h-4" />
-                  <span>Salvar Justificativa</span>
-                </>
-              )}
-            </Button>
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 mt-4 pt-3 border-t border-white/5">
+          <div className="text-xs text-[var(--color-text-muted)] flex items-center gap-2">
+            <span>Período ativo:</span>
+            <span className="font-bold text-white uppercase">{month}</span>
+            <span>•</span>
+            <span>Regional:</span>
+            <span className="font-bold text-white uppercase">{region}</span>
           </div>
-        )}
+
+          <Button
+            variant="primary"
+            onClick={handleSaveJustificativa}
+            disabled={isSavingJustificativa}
+            className="!bg-[#e20613] !border-[#e20613] !text-white hover:!bg-[#c20511] font-bold px-6 h-10 shadow-lg shadow-[#e20613]/25 gap-2"
+          >
+            {isSavingJustificativa ? (
+              <>
+                <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                <span>Salvando Justificativa...</span>
+              </>
+            ) : (
+              <>
+                <Save className="w-4 h-4" />
+                <span>Salvar Justificativa ({month.toUpperCase()})</span>
+              </>
+            )}
+          </Button>
+        </div>
       </Card>
 
       {/* MODAL DE IMPORTAÇÃO CSV */}
@@ -570,14 +558,16 @@ export default function IndicatorsPage() {
         }
       >
         {importError && (
-          <div className="mb-4">
-            <StatusNotice type="error" message={importError} onDismiss={() => setImportError(null)} />
+          <div className="mb-4 rounded-xl border border-[var(--color-danger)]/30 bg-[var(--color-danger-dim)] px-4 py-3 text-sm text-[var(--color-danger)] flex items-start gap-2">
+            <AlertCircle className="w-5 h-5 shrink-0 mt-0.5" />
+            <span>{importError}</span>
           </div>
         )}
 
         {importSuccess && (
-          <div className="mb-4">
-            <StatusNotice type="success" message={importSuccess} />
+          <div className="mb-4 rounded-xl border border-[var(--color-success)]/30 bg-[var(--color-success)]/10 px-4 py-3 text-sm text-[var(--color-success)] flex items-start gap-2">
+            <CheckCircle2 className="w-5 h-5 shrink-0 mt-0.5" />
+            <span>{importSuccess}</span>
           </div>
         )}
 

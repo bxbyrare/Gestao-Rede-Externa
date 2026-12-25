@@ -3824,7 +3824,7 @@ def _resolve_required_permission(path, method):
         return 'formularios.edit'
 
     # Monthly Indicators
-    if p in ('/api/indicators', '/api/indicators/import', '/api/indicators/justificativa') and method == 'POST':
+    if p in ('/api/indicators', '/api/indicators/import', '/api/indicators/justificativa', '/api/indicators/sync-ral') and method == 'POST':
         return 'indicadores.edit'
 
     # Schedules / Escala
@@ -10177,7 +10177,7 @@ def _ind_compute_ral_counts_from_bytes(raw_bytes, filename):
     return counts
 
 
-def _sync_indicators_ral_from_base(cur=None, raw_bytes=None, filename=None, only_current_month=True):
+def _sync_indicators_ral_from_base(cur=None, raw_bytes=None, filename=None, only_current_month=True, force_all_months=False):
     """Atualiza Indicadores -> RAL usando a aba Analítico de relatorio_ral (Mês Fecom e SLA CABO2 = FORA SLA)."""
     own_conn = None
     own_cur = None
@@ -10190,7 +10190,7 @@ def _sync_indicators_ral_from_base(cur=None, raw_bytes=None, filename=None, only
         # Se o backfill inicial ainda não foi feito, atualiza todos os meses na primeira execução
         cur.execute("SELECT id FROM monthly_indicators WHERE reference_month = '__meta_ral_backfill_v1__' LIMIT 1;")
         backfill_done = bool(cur.fetchone())
-        effective_only_current = bool(only_current_month and backfill_done)
+        effective_only_current = False if force_all_months else bool(only_current_month and backfill_done)
 
         if not raw_bytes:
             raw_bytes, filename = _sgo_read_base_slot_bytes('relatorio_ral')
@@ -10277,6 +10277,30 @@ def _sync_indicators_ral_from_base(cur=None, raw_bytes=None, filename=None, only
         if own_conn:
             try: own_conn.close()
             except Exception: pass
+
+
+@app.route('/api/indicators/sync-ral', methods=['POST'], strict_slashes=False)
+@login_required
+def api_sync_indicators_ral():
+    body = request.get_json(silent=True) or {}
+    all_months = bool(body.get('all_months', False))
+    try:
+        updated = _sync_indicators_ral_from_base(
+            only_current_month=(not all_months),
+            force_all_months=all_months,
+        )
+        if updated == 0:
+            return jsonify({"error": "Base RAL não encontrada ou sem registros válidos na aba Analítico."}), 400
+        log_action(
+            session['user_id'],
+            session['username'],
+            f"Atualizou Indicadores RAL ({'todos os meses' if all_months else 'mês corrente'}): {updated} tabela(s) atualizada(s)"
+        )
+        return jsonify({"success": True, "updated_months": updated}), 200
+    except Exception as e:
+        print("Error syncing RAL indicators:", e)
+        traceback.print_exc()
+        return jsonify({"error": "Erro ao atualizar indicadores RAL."}), 500
 
 @app.route('/api/indicators/export', methods=['GET'], strict_slashes=False)
 @login_required
