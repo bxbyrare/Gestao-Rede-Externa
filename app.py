@@ -24258,6 +24258,7 @@ def _build_base_de_dados_slots():
         'wfc_wfep_2': {'category': 'wfc_wfep', 'label': 'WFC + WFEP (Arquivo 2)', 'year': None, 'month': None},
         'volume_empresarial_rede_externa': {'category': 'volume_empresarial', 'label': 'Volume Empresarial Rede Externa', 'year': None, 'month': None},
         'gded_naps_ftth': {'category': 'gded', 'label': 'GDED (NAPs FTTH)', 'year': None, 'month': None},
+        'node_x_rota': {'category': 'gded', 'label': 'Node x Rota', 'year': None, 'month': None},
     }
     for yr in _BASE_DE_DADOS_YEARS:
         yy = str(yr)[-2:]

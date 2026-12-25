@@ -77,6 +77,11 @@ const GDED_SLOTS = [
     label: 'GDED (NAPs FTTH)',
     subtitle: 'Planilha única com todos os endereços de NAPs do FTTH',
   },
+  {
+    slotKey: 'node_x_rota',
+    label: 'Node x Rota',
+    subtitle: 'Planilha única de relacionamento Node x Rota',
+  },
 ] as const;
 
 const SLA_YEARS = [2027, 2026, 2025] as const;
@@ -913,15 +918,15 @@ export default function BaseDeDadosPage() {
             </div>
             <div>
               <h2 className="text-base sm:text-lg font-bold text-white">
-                GDED
+                GDED &amp; Node x Rota
               </h2>
               <p className="text-xs text-neutral-400">
-                Planilha única com todos os endereços de NAPs do FTTH.
+                Planilhas únicas com todos os endereços de NAPs do FTTH (GDED) e Node x Rota.
               </p>
             </div>
           </div>
           <span className="text-xs font-semibold px-2.5 py-1 rounded-full bg-white/[0.05] border border-white/10 text-neutral-300">
-            {GDED_SLOTS.filter((s) => !!filesMap[s.slotKey]).length}/{GDED_SLOTS.length} carregada
+            {GDED_SLOTS.filter((s) => !!filesMap[s.slotKey]).length}/{GDED_SLOTS.length} carregadas
           </span>
         </div>
 
