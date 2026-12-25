@@ -3918,7 +3918,7 @@ def _resolve_required_permission(path, method):
         return 'ral_qualidade.delete'
 
     # Grafana (COP REDE - RAL / REC / RAL de Qualidade)
-    if p in ('/api/grafana/sync', '/api/grafana/manual-upload') and method == 'POST':
+    if p in ('/api/grafana/sync', '/api/grafana/manual-upload', '/api/grafana/plan-x-port') and method == 'POST':
         return 'grafana.edit'
     if p.startswith('/api/grafana/tickets/') and p.endswith('/notes') and method == 'POST':
         return 'grafana.create'
@@ -27461,6 +27461,281 @@ def api_export_relatorio_bfm():
     except Exception as e:
         print("Error exporting BFM report:", e)
         return jsonify({"error": "Erro ao exportar relatório BFM."}), 500
+
+
+def _map_plan_x_port_status(raw_status):
+    import unicodedata as _ud
+    s = " ".join(str(raw_status or "").split()).strip()
+    if not s:
+        return None
+    norm = "".join(ch for ch in _ud.normalize("NFKD", s.lower()) if not _ud.combining(ch))
+    if "acionado" in norm or "tratando" in norm or "deslocamento" in norm or "no local" in norm:
+        return "Equipe acionada"
+    if "transferir" in norm:
+        return "Transferir"
+    if "area de risco" in norm or "risco" in norm:
+        return "Área de Risco"
+    if "indisp" in norm:
+        return "Indisp. Técnica"
+    if "pend" in norm or "encerramento" in norm or "sem intervenc" in norm:
+        return "Pend. Encerramento"
+    if "acesso" in norm:
+        return "Acesso"
+    if "validac" in norm:
+        return "Validação"
+    if "conjunta" in norm:
+        return "Conjunta"
+    if "concorrente" in norm:
+        return "Falha concorrente"
+    if "capex" in norm:
+        return "Capex"
+    return None
+
+
+def _is_plan_x_port_status_token(line):
+    return _map_plan_x_port_status(line) is not None
+
+
+def _parse_plan_x_port_txt(raw_text):
+    """Faz parse de texto colado da planilha Plan x Port (TSV por tab ou blocos multi-linha)."""
+    lines = [ln.replace("\xa0", " ").strip() for ln in str(raw_text or "").splitlines()]
+    lines = [ln for ln in lines if ln]
+    if not lines:
+        return []
+
+    date_only_re = re.compile(r"^\d{2}/\d{2}/\d{4}$")
+    abertura_re = re.compile(r"^\d{2}/\d{2}/\d{4}\s*[-–]?\s*\d{2}:\d{2}")
+    ticket_re = re.compile(r"^(RAL|REC)\s*[-–:]\s*(\d{3,10}/\d{4})$", re.IGNORECASE)
+
+    # 1) Suporte a colagem direta em TSV (linhas com TAB)
+    tab_lines = [ln for ln in lines if "\t" in ln and len(ln.split("\t")) >= 6]
+    if tab_lines:
+        parsed_tsv = []
+        for ln in tab_lines:
+            cols = [c.strip() for c in ln.split("\t")]
+            if cols[0].upper() == "DATA" or (len(cols) > 2 and cols[2].upper() == "OCORRENCIA"):
+                continue
+            tipo = ""
+            ocorr = ""
+            for c in cols[:4]:
+                m = ticket_re.match(c)
+                if m:
+                    tipo = m.group(1).upper()
+                    ocorr = m.group(2)
+                    break
+            if not tipo or not ocorr:
+                continue
+            equipe = cols[6] if len(cols) > 6 else ""
+            status_raw = cols[7] if len(cols) > 7 else ""
+            obs = cols[8] if len(cols) > 8 else ""
+            if _is_plan_x_port_status_token(equipe) and not _is_plan_x_port_status_token(status_raw):
+                obs = " | ".join(x for x in (status_raw, obs) if x)
+                status_raw = equipe
+                equipe = ""
+            canon = _grafana_canonical_ticket_number(ocorr, tipo)
+            if canon:
+                parsed_tsv.append({
+                    "ticket_type": tipo,
+                    "ticket_number": canon,
+                    "ticket_key": f"{tipo}:{canon}",
+                    "equipe": equipe[:150],
+                    "status_raw": status_raw,
+                    "status_mapped": _map_plan_x_port_status(status_raw),
+                    "obs": obs,
+                })
+        if parsed_tsv:
+            return parsed_tsv
+
+    # 2) Suporte a colagem multi-linha (1 coluna por linha, iniciando em DATA DD/MM/YYYY)
+    blocks = []
+    current = []
+    for ln in lines:
+        if ln.upper() in ("DATA", "TIPO", "OCORRENCIA", "CLIENTE", "DESIGNAÇÃO", "DESIGNACAO", "ABERTURA", "EQUIPE", "STATUS", "OBS", "DIA ENCERRAMENTO"):
+            continue
+        if date_only_re.match(ln):
+            if current:
+                blocks.append(current)
+            current = [ln]
+        else:
+            current.append(ln)
+    if current:
+        blocks.append(current)
+
+    parsed = []
+    for blk in blocks:
+        tipo = ""
+        ocorr = ""
+        abertura_idx = -1
+        for idx, ln in enumerate(blk):
+            if ln.upper() in ("RAL", "REC", "HFC"):
+                tipo = ln.upper()
+            m = ticket_re.match(ln)
+            if m:
+                tipo = m.group(1).upper()
+                ocorr = m.group(2)
+            if abertura_re.match(ln):
+                abertura_idx = idx
+
+        if tipo not in ("RAL", "REC") or not ocorr:
+            continue
+
+        tail = blk[abertura_idx + 1:] if abertura_idx >= 0 else []
+        equipe = ""
+        status_raw = ""
+        obs_lines = []
+
+        if len(tail) == 1:
+            if _is_plan_x_port_status_token(tail[0]):
+                status_raw = tail[0]
+            else:
+                equipe = tail[0]
+        elif len(tail) >= 2:
+            if _is_plan_x_port_status_token(tail[0]) and not _is_plan_x_port_status_token(tail[1]):
+                status_raw = tail[0]
+                obs_lines = tail[1:]
+            else:
+                equipe = tail[0]
+                status_raw = tail[1]
+                obs_lines = tail[2:]
+
+        obs = " | ".join(obs_lines).strip()
+        canon = _grafana_canonical_ticket_number(ocorr, tipo)
+        if not canon:
+            continue
+
+        parsed.append({
+            "ticket_type": tipo,
+            "ticket_number": canon,
+            "ticket_key": f"{tipo}:{canon}",
+            "equipe": equipe[:150],
+            "status_raw": status_raw,
+            "status_mapped": _map_plan_x_port_status(status_raw),
+            "obs": obs,
+        })
+
+    return parsed
+
+
+@app.route('/api/grafana/plan-x-port', methods=['POST'], strict_slashes=False)
+@login_required
+def api_grafana_plan_x_port():
+    """Atualiza Equipe, Status e Observação (nota) somente para tickets da Baixada (CF BX1) a partir de TXT colado."""
+    body = request.get_json(silent=True) or {}
+    raw_text = body.get('text') or ''
+    items = _parse_plan_x_port_txt(raw_text)
+    if not items:
+        return jsonify({"error": "Nenhuma RAL ou REC válida encontrada no texto colado."}), 400
+
+    actor_id = session.get('user_id')
+    actor_name = str(session.get('user_name') or session.get('username') or 'Operador')[:150]
+    now_brt = _grafana_now_brt()
+
+    # Deduplica pelo último registro caso o mesmo ticket apareça mais de uma vez no TXT
+    by_key = {}
+    for it in items:
+        by_key[it["ticket_key"]] = it
+
+    keys = list(by_key.keys())
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        cur.execute("""
+            SELECT id, ticket_key, ticket_number, cf, status_andamento, responsible_name
+            FROM grafana_tickets
+            WHERE ticket_key = ANY(%s);
+        """, (keys,))
+        found_rows = cur.fetchall() or []
+        found_by_key = {r["ticket_key"]: r for r in found_rows}
+
+        updated_count = 0
+        notes_added = 0
+        skipped_other_cf = []
+        not_found = []
+        updated_tickets = []
+
+        for tkey, it in by_key.items():
+            row = found_by_key.get(tkey)
+            if not row:
+                not_found.append(tkey)
+                continue
+            if str(row.get("cf") or "").upper() != "BX1":
+                skipped_other_cf.append({"ticket_key": tkey, "cf": row.get("cf")})
+                continue
+
+            new_equipe = it["equipe"] or (row.get("responsible_name") or "")
+            new_status = it["status_mapped"] or (row.get("status_andamento") or "Sem classificação")
+            resp_items = (
+                [{"name": new_equipe, "user_id": None, "tech_id": None}]
+                if new_equipe
+                else []
+            )
+
+            cur.execute("""
+                UPDATE grafana_tickets
+                SET responsible_name = %s,
+                    responsible_items = %s::jsonb,
+                    status_andamento = %s,
+                    updated_at = %s
+                WHERE id = %s AND cf = 'BX1';
+            """, (
+                new_equipe,
+                json.dumps(resp_items, ensure_ascii=False),
+                new_status,
+                now_brt,
+                row["id"],
+            ))
+            updated_count += 1
+
+            # Monta nota com Equipe + Observação
+            note_parts = []
+            if it["equipe"]:
+                note_parts.append(f"Equipe: {it['equipe']}")
+            if it["obs"]:
+                note_parts.append(f"Obs: {it['obs']}")
+            if note_parts:
+                note_content = "[Plan x Port] " + " | ".join(note_parts)
+                cur.execute("""
+                    SELECT 1 FROM grafana_ticket_notes
+                    WHERE ticket_key = %s AND content = %s
+                    LIMIT 1;
+                """, (tkey, note_content))
+                if not cur.fetchone():
+                    cur.execute("""
+                        INSERT INTO grafana_ticket_notes (ticket_key, content, author_user_id, author_name, created_at, updated_at)
+                        VALUES (%s, %s, %s, %s, %s, %s);
+                    """, (tkey, note_content, actor_id, actor_name, now_brt, now_brt))
+                    notes_added += 1
+
+            updated_tickets.append({
+                "ticket_key": tkey,
+                "equipe": new_equipe,
+                "status": new_status,
+                "obs": it["obs"],
+            })
+
+        if updated_count > 0:
+            cur.execute("""
+                UPDATE grafana_sync_meta
+                SET last_sync_at = %s
+                WHERE id = 1;
+            """, (now_brt,))
+
+        conn.commit()
+        cur.close()
+        log_action(actor_id, actor_name, f"Plan x Port (Baixada BX1): {updated_count} ticket(s) atualizado(s), {notes_added} nota(s)")
+        return jsonify({
+            "ok": True,
+            "parsed_count": len(by_key),
+            "updated_count": updated_count,
+            "notes_added": notes_added,
+            "skipped_other_cf": skipped_other_cf,
+            "not_found": not_found,
+            "updated_tickets": updated_tickets,
+        }), 200
+    except Exception as e:
+        print("Error applying Plan x Port:", e)
+        traceback.print_exc()
+        return jsonify({"error": "Erro ao aplicar Plan x Port na Baixada."}), 500
 
 
 if __name__ == '__main__':

@@ -504,6 +504,19 @@ export default function GrafanaPage() {
     manual_updated_at?: string;
   } | null>(null);
 
+  // Plan x Port (Baixada BX1)
+  const [showPlanPort, setShowPlanPort] = useState(false);
+  const [planPortText, setPlanPortText] = useState('');
+  const [planPortLoading, setPlanPortLoading] = useState(false);
+  const [planPortError, setPlanPortError] = useState<string | null>(null);
+  const [planPortResult, setPlanPortResult] = useState<{
+    parsed_count: number;
+    updated_count: number;
+    notes_added: number;
+    skipped_other_cf: { ticket_key: string; cf: string }[];
+    not_found: string[];
+  } | null>(null);
+
   const isExcludedBsRec = useCallback((item: { ticket_type?: string; cf_exec_raw?: string }) => {
     if (item.ticket_type && item.ticket_type !== 'REC') return false;
     const raw = (item.cf_exec_raw || '').trim().toUpperCase().replace(/[\s/]+$/, '');
@@ -752,6 +765,41 @@ export default function GrafanaPage() {
     setManualRalFile(null);
     setManualRecFile(null);
     setShowManualUpload(true);
+  }
+
+  async function handlePlanPortSubmit() {
+    if (!planPortText.trim()) {
+      setPlanPortError('Cole os dados TXT da planilha para processar.');
+      return;
+    }
+    setPlanPortLoading(true);
+    setPlanPortError(null);
+    setPlanPortResult(null);
+    try {
+      const res = await api.post<{
+        ok: boolean;
+        parsed_count: number;
+        updated_count: number;
+        notes_added: number;
+        skipped_other_cf: { ticket_key: string; cf: string }[];
+        not_found: string[];
+      }>('/api/grafana/plan-x-port', { text: planPortText });
+      setPlanPortResult({
+        parsed_count: res.parsed_count || 0,
+        updated_count: res.updated_count || 0,
+        notes_added: res.notes_added || 0,
+        skipped_other_cf: res.skipped_other_cf || [],
+        not_found: res.not_found || [],
+      });
+      await fetchDashboard(true);
+      if (selectedCf) {
+        await fetchTickets(selectedCf, selectedQueue);
+      }
+    } catch (err: any) {
+      setPlanPortError(err?.message || 'Erro ao aplicar Plan x Port na Baixada.');
+    } finally {
+      setPlanPortLoading(false);
+    }
   }
 
   async function handleManualUploadSubmit() {
@@ -1709,14 +1757,28 @@ export default function GrafanaPage() {
           </button>
 
           {canUploadBase && (
-            <button
-              onClick={openManualUploadModal}
-              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/40 text-amber-200 transition"
-              title="Subir manualmente as bases RAL (separa RAL e QUA) e/ou REC"
-            >
-              <Upload className="w-3.5 h-3.5" />
-              Atualizar Base Manual
-            </button>
+            <>
+              <button
+                onClick={openManualUploadModal}
+                className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/40 text-amber-200 transition"
+                title="Subir manualmente as bases RAL (separa RAL e QUA) e/ou REC"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                Atualizar Base Manual
+              </button>
+              <button
+                onClick={() => {
+                  setPlanPortError(null);
+                  setPlanPortResult(null);
+                  setShowPlanPort(true);
+                }}
+                className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold bg-purple-500/15 hover:bg-purple-500/25 border border-purple-400/40 text-purple-200 transition cursor-pointer"
+                title="Colar TXT da planilha para atualizar Equipe, Status e Observação (somente Baixada - BX1)"
+              >
+                <ClipboardList className="w-3.5 h-3.5" />
+                Plan x Port
+              </button>
+            </>
           )}
 
           <button
@@ -4996,6 +5058,85 @@ export default function GrafanaPage() {
               >
                 <Upload className="w-3.5 h-3.5" />
                 {manualUploading ? 'Processando...' : 'Aplicar Base Manual'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Plan x Port (Atuação exclusiva Baixada - BX1) */}
+      {showPlanPort && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
+          <div className="w-full max-w-2xl rounded-2xl border border-white/15 bg-[#0F1422] shadow-2xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-white/10 flex items-center justify-between bg-white/[0.02]">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-purple-500/15 border border-purple-400/30 flex items-center justify-center text-purple-300">
+                  <ClipboardList className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold text-white">Plan x Port — Somente Baixada (BX1)</h3>
+                  <p className="text-[11px] text-slate-400">
+                    Cole os dados TXT da planilha para atualizar Equipe, Status e Observação (nota) das RALs e RECs da Baixada.
+                  </p>
+                </div>
+              </div>
+              <button
+                onClick={() => setShowPlanPort(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 transition cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4">
+              <textarea
+                rows={10}
+                value={planPortText}
+                onChange={(e) => setPlanPortText(e.target.value)}
+                placeholder="Cole aqui o TXT da planilha (DATA, Tipo, OCORRENCIA RAL-/REC-, CLIENTE, DESIGNAÇÃO, Abertura, Equipe, STATUS, OBS)..."
+                className="w-full rounded-xl bg-[#090D16] border border-white/15 p-3 text-xs text-slate-200 placeholder:text-slate-500 font-mono focus:outline-none focus:border-purple-400/60"
+              />
+
+              {planPortError && (
+                <div className="rounded-xl border border-red-500/40 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-200">
+                  {planPortError}
+                </div>
+              )}
+
+              {planPortResult && (
+                <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-3.5 py-3 text-xs text-emerald-100 space-y-1.5">
+                  <div className="font-bold text-emerald-300">
+                    Plan x Port aplicado na Baixada (BX1): {planPortResult.updated_count} ticket(s) atualizado(s) · {planPortResult.notes_added} nota(s) inserida(s) (de {planPortResult.parsed_count} identificado(s)).
+                  </div>
+                  {planPortResult.skipped_other_cf.length > 0 && (
+                    <div className="text-[11px] text-amber-200">
+                      Ignorado(s) por pertencerem a outra área (não-BX1):{' '}
+                      {planPortResult.skipped_other_cf.map((s) => `${s.ticket_key} (${s.cf})`).join(', ')}
+                    </div>
+                  )}
+                  {planPortResult.not_found.length > 0 && (
+                    <div className="text-[11px] text-slate-300">
+                      Não encontrado(s) no painel ativo: {planPortResult.not_found.join(', ')}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className="px-5 py-3.5 border-t border-white/10 bg-white/[0.02] flex items-center justify-end gap-2">
+              <button
+                onClick={() => setShowPlanPort(false)}
+                className="px-3.5 py-2 rounded-xl text-xs font-semibold text-slate-300 hover:bg-white/10 transition cursor-pointer"
+              >
+                Fechar
+              </button>
+              <button
+                onClick={handlePlanPortSubmit}
+                disabled={planPortLoading || !planPortText.trim()}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold bg-purple-600 hover:bg-purple-500 text-white transition disabled:opacity-50 cursor-pointer"
+              >
+                <Check className="w-3.5 h-3.5" />
+                {planPortLoading ? 'Processando...' : 'Aplicar na Baixada (BX1)'}
               </button>
             </div>
           </div>
