@@ -358,23 +358,9 @@ export default function GrafanaPage() {
   const myAreasActiveKey = useMemo(() => `${myAreasStorageKey}_active`, [myAreasStorageKey]);
 
   const [myAreas, setMyAreas] = useState<string[]>([]);
-  const [headerCollapsed, setHeaderCollapsed] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem('grafana_header_collapsed') === '1';
-    } catch {
-      return false;
-    }
-  });
+  const [headerCollapsed, setHeaderCollapsed] = useState<boolean>(true);
   function toggleHeaderCollapsed() {
-    setHeaderCollapsed((prev) => {
-      const next = !prev;
-      try {
-        localStorage.setItem('grafana_header_collapsed', next ? '1' : '0');
-      } catch {
-        // ignore
-      }
-      return next;
-    });
+    setHeaderCollapsed((prev) => !prev);
   }
   const [myAreasActive, setMyAreasActive] = useState<boolean>(false);
   const [showMyAreasModal, setShowMyAreasModal] = useState<boolean>(false);
