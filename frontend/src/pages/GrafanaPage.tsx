@@ -1807,16 +1807,6 @@ export default function GrafanaPage() {
             Extensão Coletor (.zip)
           </a>
 
-          <a
-            href="/api/grafana/sir-robot.zip"
-            download="sir-collector-robot.zip"
-            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/40 text-sky-200 transition"
-            title="Baixar Robô Contínuo SIR para rodar em segundo plano em qualquer computador mesmo com o navegador fechado"
-          >
-            <Download className="w-3.5 h-3.5" />
-            Robô Contínuo (.zip)
-          </a>
-
           <button
             onClick={() => setShowClassSummary(true)}
             className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold bg-white/5 hover:bg-white/10 border border-white/10 text-slate-200 transition"
