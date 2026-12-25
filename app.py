@@ -19989,8 +19989,9 @@ def api_grafana_dashboard():
             sla = _grafana_compute_sla(ttype, r.get("abertura_dt"), now_brt)
 
             if cf in cf_map:
-                st_lbl = st_val or "Sem classificação"
-                cf_map[cf]["status_counts"][st_lbl] = cf_map[cf]["status_counts"].get(st_lbl, 0) + 1
+                if not (ttype == "RAL" and is_qual):
+                    st_lbl = st_val or "Sem classificação"
+                    cf_map[cf]["status_counts"][st_lbl] = cf_map[cf]["status_counts"].get(st_lbl, 0) + 1
                 if ttype == "RAL":
                     if is_qual:
                         cf_map[cf]["qualidade"] += 1

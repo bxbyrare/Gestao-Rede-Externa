@@ -2678,10 +2678,14 @@ export default function GrafanaPage() {
               </div>
             </div>
 
-            {/* Resumo do status dentro da área */}
+            {/* Resumo do status dentro da área (desconsiderando RALs de Qualidade) */}
             {filteredTickets.length > 0 && (() => {
+              const nonQualTickets = filteredTickets.filter(
+                (tk) => !tk.is_qualidade && (tk.tipo_ral || '').trim().toUpperCase() !== 'QUALIDADE',
+              );
+              if (nonQualTickets.length === 0) return null;
               const counts: Record<string, number> = {};
-              for (const tk of filteredTickets) {
+              for (const tk of nonQualTickets) {
                 const st = (tk.status_andamento || '').trim() || 'Sem classificação';
                 counts[st] = (counts[st] || 0) + 1;
               }
