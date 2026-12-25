@@ -441,7 +441,7 @@ export default function IndicatorsPage() {
                     setIsSyncingRal(true);
                     setStatus('Calculando RAL...');
                     try {
-                      const syncRes = await api.post<{ success: boolean; updated_months: number }>('/api/indicators/sync-ral', { all_months: true });
+                      const syncRes = await api.post<{ success: boolean; updated_months: number }>('/api/indicators/sync-ral', { all_months: false });
                       const fresh = await api.get<{ month: string; data: IndicatorData | null }>('/api/indicators', { month: dbMonthKey, region });
                       setData(normalizeRegionData(fresh.data, region));
                       setStatus(`RAL atualizado (${syncRes.updated_months} tabela(s))`);
@@ -452,7 +452,7 @@ export default function IndicatorsPage() {
                     }
                   }}
                   disabled={isSyncingRal}
-                  title="Calcular e atualizar RAL a partir da aba Analítico da base RAL"
+                  title="Calcular e atualizar RAL do mês corrente a partir da aba Analítico da base RAL"
                 >
                   <RefreshCw className={`w-4 h-4 text-emerald-400 ${isSyncingRal ? 'animate-spin' : ''}`} />
                   <span>{isSyncingRal ? 'Atualizando...' : 'Atualizar RAL'}</span>

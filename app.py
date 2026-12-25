@@ -10254,7 +10254,7 @@ def _sync_indicators_ral_from_base(cur=None, raw_bytes=None, filename=None, only
             """, (db_key, json.dumps(payload, ensure_ascii=False)))
             updated_months += 1
 
-        if not backfill_done:
+        if not backfill_done and updated_months > 0:
             cur.execute("""
                 INSERT INTO monthly_indicators (reference_month, data, updated_at)
                 VALUES ('__meta_ral_backfill_v1__', %s, CURRENT_TIMESTAMP)
