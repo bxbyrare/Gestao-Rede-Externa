@@ -9846,6 +9846,19 @@ def api_get_monthly_indicators():
     try:
         conn = get_db()
         cur = conn.cursor()
+        # Garante backfill único de todos os meses a partir da base RAL (Analítico -> Mês Fecom / SLA CABO2)
+        try:
+            cur.execute("SELECT id FROM monthly_indicators WHERE reference_month = '__meta_ral_backfill_v1__' LIMIT 1;")
+            if not cur.fetchone():
+                _sync_indicators_ral_from_base(cur=cur, only_current_month=False)
+                conn.commit()
+        except Exception as sync_exc:
+            print("[INDICATORS RAL BACKFILL WARNING]", sync_exc)
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+
         cur.execute("SELECT * FROM monthly_indicators WHERE reference_month = %s;", (month,))
         row = cur.fetchone()
         cur.close()
@@ -9979,6 +9992,291 @@ def get_default_indicators_dict(region='Interior'):
         'me3_gpon': time_rows({'Baixada': '48.53', 'Metropolitana': '5.97', 'Norte Fluminense': '17.15', 'Serra Fluminense': '0', 'Sul Fluminense': '1.58', 'Lagos': '0'}),
         'justificativas': ''
     }
+
+
+_IND_RAL_MONTH_NAMES = [
+    'janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho',
+    'julho', 'agosto', 'setembro', 'outubro', 'novembro', 'dezembro',
+]
+
+_IND_RAL_AREA_MAP = {
+    'BXD': ('Interior', 'Baixada'),
+    'BAIXADA': ('Interior', 'Baixada'),
+    'MTP': ('Interior', 'Metropolitana'),
+    'NOF': ('Interior', 'Norte Fluminense'),
+    'SEF': ('Interior', 'Serra Fluminense'),
+    'SUF': ('Interior', 'Sul Fluminense'),
+    'LGS': ('Interior', 'Lagos'),
+    'CZS': ('Capital', 'Centro ZS'),
+    'CENTRO ZS': ('Capital', 'Centro ZS'),
+    'CENTRO ZONA SUL': ('Capital', 'Centro ZS'),
+    'NO1': ('Capital', 'Norte 1'),
+    'NO2': ('Capital', 'Norte 2'),
+    'NO3': ('Capital', 'Norte 3'),
+    'OE1': ('Capital', 'Zona Oeste'),
+    'ZONA OESTE': ('Capital', 'Zona Oeste'),
+    'SUL2': ('Capital', 'Sul 2'),
+}
+
+
+def _ind_parse_fecom_month_key(raw_val):
+    if raw_val is None:
+        return None
+    if isinstance(raw_val, datetime.datetime):
+        return f"{_IND_RAL_MONTH_NAMES[raw_val.month - 1]}-{str(raw_val.year)[-2:]}"
+    if isinstance(raw_val, datetime.date):
+        return f"{_IND_RAL_MONTH_NAMES[raw_val.month - 1]}-{str(raw_val.year)[-2:]}"
+
+    s = str(raw_val or '').strip()
+    if not s or _dim_is_na(s):
+        return None
+    s_date = s.split(' ')[0].split('T')[0].strip()
+
+    m_iso = re.match(r'^(\d{4})[-/](\d{1,2})(?:[-/]\d{1,2})?$', s_date)
+    if m_iso:
+        yr, mo = int(m_iso.group(1)), int(m_iso.group(2))
+        if 1 <= mo <= 12 and 2000 <= yr <= 2100:
+            return f"{_IND_RAL_MONTH_NAMES[mo - 1]}-{str(yr)[-2:]}"
+
+    m_br = re.match(r'^(?:\d{1,2}[-/])?(\d{1,2})[-/](\d{2,4})$', s_date)
+    if m_br:
+        mo = int(m_br.group(1))
+        yr_raw = int(m_br.group(2))
+        yr = 2000 + yr_raw if yr_raw < 100 else yr_raw
+        if 1 <= mo <= 12 and 2000 <= yr <= 2100:
+            return f"{_IND_RAL_MONTH_NAMES[mo - 1]}-{str(yr)[-2:]}"
+
+    n = _dim_norm(s)
+    m_txt = re.match(r'^([a-z]+)\s*[-/\s]\s*(\d{2,4})$', n)
+    if m_txt and m_txt.group(1) in _DIM_MONTH_NAME_MAP:
+        mo = _DIM_MONTH_NAME_MAP[m_txt.group(1)]
+        yr_raw = int(m_txt.group(2))
+        yr = 2000 + yr_raw if yr_raw < 100 else yr_raw
+        if 2000 <= yr <= 2100:
+            return f"{_IND_RAL_MONTH_NAMES[mo - 1]}-{str(yr)[-2:]}"
+    return None
+
+
+def _ind_map_subcluster_to_area(raw_area):
+    code = _dim_canonical_code(raw_area)
+    if code in _IND_RAL_AREA_MAP:
+        return _IND_RAL_AREA_MAP[code]
+    n_up = _dim_norm(raw_area).upper()
+    return _IND_RAL_AREA_MAP.get(n_up)
+
+
+def _ind_compute_ral_counts_from_bytes(raw_bytes, filename):
+    """Lê aba 'Analítico' da base RAL e retorna {(region, month_key): {area_name: {'total': N, 'fp': F}}}."""
+    fname = str(filename or '').lower()
+    counts = {}
+
+    def _accumulate(area_raw, mes_raw, sla_raw):
+        mapped = _ind_map_subcluster_to_area(area_raw)
+        if not mapped:
+            return
+        m_key = _ind_parse_fecom_month_key(mes_raw)
+        if not m_key:
+            return
+        region, area_name = mapped
+        bucket = counts.setdefault((region, m_key), {}).setdefault(area_name, {'total': 0, 'fp': 0})
+        bucket['total'] += 1
+        sla_norm = _dim_norm(sla_raw).upper()
+        if 'FORA SLA' in sla_norm or 'FORA DO SLA' in sla_norm:
+            bucket['fp'] += 1
+
+    def _find_cols(headers):
+        idx_area = _dim_find_col(headers, ('SubCluster', 'Sub Cluster', 'Sub_Cluster'))
+        idx_mes = _dim_find_col(headers, ('Mês Fecom', 'Mes Fecom', 'Fecom'))
+        idx_sla = _dim_find_col(headers, ('SLA CABO2', 'SLA CABO 2', 'SLA_CABO2', 'SLACABO2'))
+        return idx_area, idx_mes, idx_sla
+
+    if fname.endswith('.csv') or fname.endswith('.txt') or fname.endswith('.tsv'):
+        text = _decode_wfc_csv_bytes(raw_bytes)
+        lines = [ln for ln in text.splitlines() if ln.strip()]
+        if not lines:
+            return counts
+        sample = "\n".join(lines[:5])
+        delim = '\t' if fname.endswith('.tsv') else (';' if sample.count(';') >= sample.count(',') else ',')
+        reader = csv.reader(io.StringIO(text), delimiter=delim)
+        idx_area = idx_mes = idx_sla = None
+        for r_i, row in enumerate(reader):
+            if not row or not any(str(c or '').strip() for c in row):
+                continue
+            if idx_area is None:
+                if r_i > 20:
+                    return counts
+                headers = [str(h or '').strip() for h in row]
+                ia, im, is_ = _find_cols(headers)
+                if ia is not None and im is not None and is_ is not None:
+                    idx_area, idx_mes, idx_sla = ia, im, is_
+                continue
+            rlen = len(row)
+            _accumulate(
+                row[idx_area] if idx_area < rlen else '',
+                row[idx_mes] if idx_mes < rlen else '',
+                row[idx_sla] if idx_sla < rlen else '',
+            )
+        return counts
+
+    if fname.endswith(('.xlsx', '.xlsm')):
+        import openpyxl
+        wb = openpyxl.load_workbook(io.BytesIO(raw_bytes), read_only=True, data_only=True)
+        try:
+            ws = wb.active
+            for sname in wb.sheetnames:
+                if 'analitico' in _dim_norm(sname):
+                    ws = wb[sname]
+                    break
+            idx_area = idx_mes = idx_sla = None
+            for r_i, row in enumerate(ws.iter_rows(values_only=True)):
+                if idx_area is None:
+                    if r_i > 20:
+                        return counts
+                    vals = [str(c).strip() if c is not None else '' for c in row]
+                    if any(vals):
+                        ia, im, is_ = _find_cols(vals)
+                        if ia is not None and im is not None and is_ is not None:
+                            idx_area, idx_mes, idx_sla = ia, im, is_
+                    continue
+                rlen = len(row)
+                _accumulate(
+                    row[idx_area] if idx_area < rlen else '',
+                    row[idx_mes] if idx_mes < rlen else '',
+                    row[idx_sla] if idx_sla < rlen else '',
+                )
+        finally:
+            wb.close()
+        return counts
+
+    if fname.endswith('.xls'):
+        import xlrd
+        book = xlrd.open_workbook(file_contents=raw_bytes)
+        sheet = book.sheet_by_index(0)
+        for sname in book.sheet_names():
+            if 'analitico' in _dim_norm(sname):
+                sheet = book.sheet_by_name(sname)
+                break
+        idx_area = idx_mes = idx_sla = None
+        for r_i in range(sheet.nrows):
+            row = [sheet.cell_value(r_i, c_i) for c_i in range(sheet.ncols)]
+            if idx_area is None:
+                if r_i > 20:
+                    return counts
+                vals = [str(c).strip() if c is not None else '' for c in row]
+                if any(vals):
+                    ia, im, is_ = _find_cols(vals)
+                    if ia is not None and im is not None and is_ is not None:
+                        idx_area, idx_mes, idx_sla = ia, im, is_
+                continue
+            rlen = len(row)
+            _accumulate(
+                row[idx_area] if idx_area < rlen else '',
+                row[idx_mes] if idx_mes < rlen else '',
+                row[idx_sla] if idx_sla < rlen else '',
+            )
+    return counts
+
+
+def _sync_indicators_ral_from_base(cur=None, raw_bytes=None, filename=None, only_current_month=True):
+    """Atualiza Indicadores -> RAL usando a aba Analítico de relatorio_ral (Mês Fecom e SLA CABO2 = FORA SLA)."""
+    own_conn = None
+    own_cur = None
+    try:
+        if cur is None:
+            own_conn = get_db()
+            own_cur = own_conn.cursor()
+            cur = own_cur
+
+        # Se o backfill inicial ainda não foi feito, atualiza todos os meses na primeira execução
+        cur.execute("SELECT id FROM monthly_indicators WHERE reference_month = '__meta_ral_backfill_v1__' LIMIT 1;")
+        backfill_done = bool(cur.fetchone())
+        effective_only_current = bool(only_current_month and backfill_done)
+
+        if not raw_bytes:
+            raw_bytes, filename = _sgo_read_base_slot_bytes('relatorio_ral')
+        if not raw_bytes:
+            return 0
+
+        counts = _ind_compute_ral_counts_from_bytes(raw_bytes, filename)
+        if not counts:
+            return 0
+
+        now_brt = _grafana_now_brt().date()
+        current_month_key = f"{_IND_RAL_MONTH_NAMES[now_brt.month - 1]}-{str(now_brt.year)[-2:]}"
+
+        updated_months = 0
+        for (region, m_key), area_map in counts.items():
+            if effective_only_current and m_key != current_month_key:
+                continue
+
+            db_key = f"cap-{m_key}" if region == 'Capital' else m_key
+            cur.execute("SELECT id, data FROM monthly_indicators WHERE reference_month = %s;", (db_key,))
+            row = cur.fetchone()
+
+            if row and row.get('data'):
+                if isinstance(row['data'], str):
+                    try:
+                        payload = json.loads(row['data'])
+                    except Exception:
+                        payload = {}
+                elif isinstance(row['data'], dict):
+                    payload = dict(row['data'])
+                else:
+                    payload = {}
+            else:
+                payload = get_default_indicators_dict(region)
+                # Zera defaults de exemplo caso seja mês criado do zero
+                for k_tbl in ('ral', 'rec', 'hfc', 'gpon', 'me11'):
+                    payload[k_tbl] = [{'area': a, 'total': 0, 'fp': 0, 'override_color': ''} for a in (INDICATORS_AREAS_CAPITAL if region == 'Capital' else INDICATORS_AREAS_INTERIOR)]
+                for k_tm in ('me3_hfc', 'me3_gpon'):
+                    payload[k_tm] = [{'area': a, 'time': '-', 'override_color': ''} for a in (INDICATORS_AREAS_CAPITAL if region == 'Capital' else INDICATORS_AREAS_INTERIOR)]
+
+            existing_ral = {r.get('area'): r for r in (payload.get('ral') or []) if isinstance(r, dict)}
+            areas_order = INDICATORS_AREAS_CAPITAL if region == 'Capital' else INDICATORS_AREAS_INTERIOR
+            new_ral = []
+            for a_name in areas_order:
+                c_info = area_map.get(a_name, {'total': 0, 'fp': 0})
+                prev = existing_ral.get(a_name, {})
+                new_ral.append({
+                    'area': a_name,
+                    'total': int(c_info.get('total', 0)),
+                    'fp': int(c_info.get('fp', 0)),
+                    'override_color': prev.get('override_color', ''),
+                })
+            payload['ral'] = new_ral
+
+            cur.execute("""
+                INSERT INTO monthly_indicators (reference_month, data, updated_at)
+                VALUES (%s, %s, CURRENT_TIMESTAMP)
+                ON CONFLICT (reference_month) DO UPDATE SET
+                    data = EXCLUDED.data,
+                    updated_at = CURRENT_TIMESTAMP;
+            """, (db_key, json.dumps(payload, ensure_ascii=False)))
+            updated_months += 1
+
+        if not backfill_done:
+            cur.execute("""
+                INSERT INTO monthly_indicators (reference_month, data, updated_at)
+                VALUES ('__meta_ral_backfill_v1__', %s, CURRENT_TIMESTAMP)
+                ON CONFLICT (reference_month) DO UPDATE SET
+                    data = EXCLUDED.data,
+                    updated_at = CURRENT_TIMESTAMP;
+            """, (json.dumps({'synced_at': datetime.datetime.now().isoformat(), 'months': updated_months}),))
+
+        if own_conn is not None:
+            own_conn.commit()
+        return updated_months
+    except Exception as exc:
+        print("[INDICATORS RAL SYNC ERROR]", exc)
+        traceback.print_exc()
+        return 0
+    finally:
+        if own_cur:
+            try: own_cur.close()
+            except Exception: pass
+        if own_conn:
+            try: own_conn.close()
+            except Exception: pass
 
 @app.route('/api/indicators/export', methods=['GET'], strict_slashes=False)
 @login_required
@@ -24766,6 +25064,8 @@ def _save_base_de_dados_payload(slot_key, raw_bytes, raw_name, content_type):
                 _sync_buscador_topic_from_file(c_cur, buscador_topic, tmp_path, safe_name, uploader_name)
             _ensure_dimensionamento_tables(c_cur)
             _dim_aggregate_from_db(c_cur)
+            if slot_key == 'relatorio_ral':
+                _sync_indicators_ral_from_base(cur=c_cur, raw_bytes=sync_bytes, filename=safe_name, only_current_month=True)
             c_conn.commit()
         except Exception as bg_err:
             print(f"Warning background sync [{slot_key}]:", bg_err)
@@ -25030,6 +25330,13 @@ def api_upload_base_de_dados_finalize():
             global _NODE_X_ROTA_CACHE
             _NODE_X_ROTA_CACHE = None
             threading.Thread(target=_sgo_backfill_addresses_from_node_x_rota, daemon=True).start()
+
+        if slot_key == 'relatorio_ral':
+            threading.Thread(
+                target=_sync_indicators_ral_from_base,
+                kwargs={'only_current_month': True},
+                daemon=True,
+            ).start()
 
         log_action(
             uploader_user_id,
