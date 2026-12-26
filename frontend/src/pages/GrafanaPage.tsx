@@ -2082,6 +2082,19 @@ export default function GrafanaPage() {
                               🗺 {item.endereco || '-'} {item.referencia ? `· REF: ${item.referencia}` : ''}
                             </div>
                           )}
+                          <TicketPhotosSection
+                            source="grafana"
+                            isCleared
+                            ticketId={item.id}
+                            photos={item.photos || []}
+                            onPhotosChange={(nextPhotos) =>
+                              setGlobalClearedResults((prev) =>
+                                prev
+                                  ? prev.map((c) => (c.id === item.id ? { ...c, photos: nextPhotos } : c))
+                                  : prev
+                              )
+                            }
+                          />
                         </div>
                       ))}
                     </div>

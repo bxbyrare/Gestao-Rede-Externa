@@ -2023,6 +2023,24 @@ export default function SgoPage() {
                             🗺 {item.endereco || '-'} {item.referencia ? `· Nº / Ref: ${item.referencia}` : ''}
                           </div>
                         )}
+                        <TicketPhotosSection
+                          source="sgo"
+                          isCleared
+                          ticketId={item.id}
+                          photos={item.photos || []}
+                          onPhotosChange={(nextPhotos) =>
+                            setGlobalResult((prev) =>
+                              prev
+                                ? {
+                                    ...prev,
+                                    cleared: prev.cleared.map((c) =>
+                                      c.id === item.id ? { ...c, photos: nextPhotos } : c
+                                    ),
+                                  }
+                                : prev
+                            )
+                          }
+                        />
                       </div>
                     ))}
                   </div>

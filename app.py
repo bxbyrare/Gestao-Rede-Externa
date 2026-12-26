@@ -23564,6 +23564,11 @@ def api_sgo_search():
                 LIMIT 30;
             """, (lk,))
             rows = cur.fetchall()
+            photos_by_key = _fetch_ticket_photos_map(
+                cur,
+                "sgo",
+                [r["ticket_key"] for r in rows if r.get("ticket_key")],
+            )
             cur.close()
             items = [
                 {
@@ -23584,6 +23589,7 @@ def api_sgo_search():
                     "referencia": r["referencia"] or "",
                     "endereco": r["endereco"] or "",
                     "notes": r.get("notes_snapshot") or [],
+                    "photos": photos_by_key.get(r.get("ticket_key"), []),
                     "cleared_at": r["cleared_at"].strftime("%d/%m/%Y %H:%M") if r.get("cleared_at") else "",
                 }
                 for r in rows
