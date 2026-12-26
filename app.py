@@ -21271,6 +21271,8 @@ def api_grafana_cleared():
             LIMIT %s;
         """, tuple(params + [limit]))
         rows = cur.fetchall()
+        cleared_keys = [r["ticket_key"] for r in rows if r.get("ticket_key")]
+        photos_by_key = _fetch_ticket_photos_map(cur, 'grafana', cleared_keys)
         cur.close()
 
         items = []
@@ -21292,6 +21294,7 @@ def api_grafana_cleared():
                 "referencia": r.get("referencia") or "",
                 "endereco": r.get("endereco") or "",
                 "notes": r.get("notes_snapshot") or [],
+                "photos": photos_by_key.get(r.get("ticket_key"), []),
                 "cleared_at": r["cleared_at"].strftime("%d/%m/%Y %H:%M") if r.get("cleared_at") else "",
             })
         return jsonify({"cleared": items})
@@ -23719,6 +23722,8 @@ def api_sgo_cleared():
             LIMIT %s;
         """, tuple(params + [limit]))
         rows = cur.fetchall()
+        cleared_keys = [r["ticket_key"] for r in rows if r.get("ticket_key")]
+        photos_by_key = _fetch_ticket_photos_map(cur, 'sgo', cleared_keys)
         cur.close()
 
         items = []
@@ -23741,6 +23746,7 @@ def api_sgo_cleared():
                 "referencia": r["referencia"] or "",
                 "endereco": r["endereco"] or "",
                 "notes": r.get("notes_snapshot") or [],
+                "photos": photos_by_key.get(r.get("ticket_key"), []),
                 "cleared_at": r["cleared_at"].strftime("%d/%m/%Y %H:%M") if r.get("cleared_at") else "",
             })
         return jsonify({"cleared": items})
@@ -29506,8 +29512,11 @@ def _fetch_ticket_photos_map(cur, source, keys):
     return out
 
 
-def _upload_ticket_photos_for_source(source, ticket_id):
-    table_name = "grafana_tickets" if source == "grafana" else "sgo_tickets"
+def _upload_ticket_photos_for_source(source, ticket_id, cleared=False):
+    if source == "grafana":
+        table_name = "grafana_cleared_tickets" if cleared else "grafana_tickets"
+    else:
+        table_name = "sgo_cleared_tickets" if cleared else "sgo_tickets"
     files = request.files.getlist("photos") or request.files.getlist("file") or []
     files = [f for f in files if f and (f.filename or "").strip()]
     if not files:
@@ -29586,7 +29595,19 @@ def api_grafana_ticket_photos_upload(ticket_id):
 @app.route('/api/sgo/tickets/<int:ticket_id>/photos', methods=['POST'], strict_slashes=False)
 @login_required
 def api_sgo_ticket_photos_upload(ticket_id):
-    return _upload_ticket_photos_for_source('sgo', ticket_id)
+    return _upload_ticket_photos_for_source('sgo', ticket_id, cleared=False)
+
+
+@app.route('/api/grafana/cleared/<int:ticket_id>/photos', methods=['POST'], strict_slashes=False)
+@login_required
+def api_grafana_cleared_photos_upload(ticket_id):
+    return _upload_ticket_photos_for_source('grafana', ticket_id, cleared=True)
+
+
+@app.route('/api/sgo/cleared/<int:ticket_id>/photos', methods=['POST'], strict_slashes=False)
+@login_required
+def api_sgo_cleared_photos_upload(ticket_id):
+    return _upload_ticket_photos_for_source('sgo', ticket_id, cleared=True)
 
 
 @app.route('/api/ticket-photos/<int:photo_id>', methods=['GET'], strict_slashes=False)

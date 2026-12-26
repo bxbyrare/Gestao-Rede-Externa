@@ -137,6 +137,7 @@ interface SgoClearedTicket {
   referencia: string;
   endereco: string;
   notes: TicketNote[];
+  photos?: TicketPhoto[];
   cleared_at: string;
 }
 
@@ -4652,6 +4653,18 @@ export default function SgoPage() {
                           )}
                         </div>
                       </div>
+
+                      <TicketPhotosSection
+                        source="sgo"
+                        isCleared
+                        ticketId={item.id}
+                        photos={item.photos || []}
+                        onPhotosChange={(nextPhotos) => {
+                          setClearedList((prev) =>
+                            prev.map((c) => (c.id === item.id ? { ...c, photos: nextPhotos } : c)),
+                          );
+                        }}
+                      />
 
                       {item.notes && item.notes.length > 0 && (
                         <div className="space-y-1 pt-1">

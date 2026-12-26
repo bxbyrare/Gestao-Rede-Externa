@@ -155,6 +155,7 @@ interface ClearedTicket {
   distancia?: string;
   referencia?: string;
   endereco?: string;
+  photos?: TicketPhoto[];
   notes: TicketNote[];
   cleared_at: string;
 }
@@ -4871,6 +4872,20 @@ export default function GrafanaPage() {
                           </span>
                         )}
                       </div>
+                    </div>
+
+                    <div className="pt-2">
+                      <TicketPhotosSection
+                        source="grafana"
+                        isCleared
+                        ticketId={item.id}
+                        photos={item.photos || []}
+                        onPhotosChange={(nextPhotos) => {
+                          setClearedList((prev) =>
+                            prev.map((c) => (c.id === item.id ? { ...c, photos: nextPhotos } : c)),
+                          );
+                        }}
+                      />
                     </div>
                   </div>
                 ))

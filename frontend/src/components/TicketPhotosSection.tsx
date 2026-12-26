@@ -13,6 +13,7 @@ export interface TicketPhoto {
 interface TicketPhotosSectionProps {
   source: 'grafana' | 'sgo';
   ticketId: number;
+  isCleared?: boolean;
   photos: TicketPhoto[];
   onPhotosChange: (nextPhotos: TicketPhoto[]) => void;
 }
@@ -22,6 +23,7 @@ const MAX_PHOTOS = 5;
 export default function TicketPhotosSection({
   source,
   ticketId,
+  isCleared = false,
   photos,
   onPhotosChange,
 }: TicketPhotosSectionProps) {
@@ -54,10 +56,7 @@ export default function TicketPhotosSection({
       for (const f of toUpload) {
         fd.append('photos', f);
       }
-      const endpoint =
-        source === 'grafana'
-          ? `/api/grafana/tickets/${ticketId}/photos`
-          : `/api/sgo/tickets/${ticketId}/photos`;
+      const endpoint = `/api/${source}/${isCleared ? 'cleared' : 'tickets'}/${ticketId}/photos`;
       const res = await api.postFormData<{ ok: boolean; photos: TicketPhoto[] }>(endpoint, fd, {
         timeoutMs: 120000,
       });
