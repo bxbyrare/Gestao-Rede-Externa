@@ -26,29 +26,11 @@ import {
   CheckCircle2,
   AlertTriangle,
   Zap,
-  Play,
+  Play
 } from 'lucide-react';
 import { api, ApiError } from '../api/client';
-import type {
-  RouteFile,
-  RouteFolder,
-  RouteItem,
-  RouteKmzFile,
-  RouteKmzPath,
-  RouteKmzPoint,
-  RouteLine,
-} from '../api/types';
-import {
-  Button,
-  Card,
-  Field,
-  Input,
-  PageHeader,
-  SegmentedControl,
-  Select,
-  StatusNotice,
-  Textarea,
-} from '../components/ui';
+import type { RouteFile, RouteFolder, RouteItem, RouteKmzFile, RouteKmzPath, RouteKmzPoint, RouteLine } from '../api/types';
+import { Button, Card, Field, Input, PageHeader, Select, Textarea } from '../components/ui';
 import Modal from '../components/Modal';
 import { hasPermission, useAuth } from '../state/AuthContext';
 
@@ -146,7 +128,7 @@ function RouteKmzMap({
 
   return (
     <div
-      className={`${className} w-full rounded-xl overflow-hidden border border-white/12 bg-[#06080D] relative z-0`}
+      className={`${className} w-full rounded-xl overflow-hidden border border-white/15 bg-[#090D16] relative z-0`}
       style={{ height: mapHeight, minHeight }}
     >
       <MapContainer
@@ -195,132 +177,12 @@ function RouteKmzMap({
         ))}
       </MapContainer>
       {!hasGeo && (
-        <div className="pointer-events-none absolute bottom-2 left-2 z-[400] px-2.5 py-1 rounded-lg bg-[#090C13]/90 border border-white/15 text-[10px] text-neutral-300 flex items-center gap-1">
+        <div className="pointer-events-none absolute bottom-2 left-2 z-[400] px-2.5 py-1 rounded-lg bg-[#090D16]/85 border border-white/15 text-[10px] text-slate-300 flex items-center gap-1">
           <Compass className="w-3 h-3 text-red-400" />
           <span>KMZ anexado</span>
         </div>
       )}
     </div>
-  );
-}
-
-interface OtdrResultData {
-  filename?: string;
-  summary?: {
-    wavelength?: string;
-    total_distance?: string;
-    total_loss?: string;
-    avg_attenuation?: string;
-  };
-  attenuation_issues?: string[];
-  cable_change_points?: string[];
-  measurements?: Array<{
-    evento: string | number;
-    distancia: string;
-    tipo: string;
-    perda_db: string;
-    refletancia_db: string;
-    atenuacao_db_km: string;
-    status: string;
-  }>;
-}
-
-function OtdrResultModal({
-  open,
-  onClose,
-  result,
-}: {
-  open: boolean;
-  onClose: () => void;
-  result: OtdrResultData | null;
-}) {
-  return (
-    <Modal
-      open={open}
-      onClose={onClose}
-      maxWidth="max-w-4xl"
-      title={`Análise da Curva OTDR — ${result?.filename || ''}`}
-      footer={
-        <Button variant="outline" onClick={onClose}>
-          Fechar
-        </Button>
-      }
-    >
-      {result && (
-        <div className="space-y-4 text-xs text-neutral-200 max-h-[70vh] overflow-y-auto pr-1">
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-            <div className="bg-white/[0.04] border border-white/10 rounded-xl p-3">
-              <div className="text-[10px] text-neutral-400 uppercase">Comprimento</div>
-              <div className="font-bold text-white mt-0.5 font-mono">{result.summary?.wavelength || '—'}</div>
-            </div>
-            <div className="bg-white/[0.04] border border-white/10 rounded-xl p-3">
-              <div className="text-[10px] text-neutral-400 uppercase">Distância Total</div>
-              <div className="font-bold text-white mt-0.5 font-mono">{result.summary?.total_distance || '—'}</div>
-            </div>
-            <div className="bg-white/[0.04] border border-white/10 rounded-xl p-3">
-              <div className="text-[10px] text-neutral-400 uppercase">Perda Total</div>
-              <div className="font-bold text-white mt-0.5 font-mono">{result.summary?.total_loss || '—'}</div>
-            </div>
-            <div className="bg-white/[0.04] border border-white/10 rounded-xl p-3">
-              <div className="text-[10px] text-neutral-400 uppercase">Atenuação Média</div>
-              <div className="font-bold text-white mt-0.5 font-mono">{result.summary?.avg_attenuation || '—'}</div>
-            </div>
-          </div>
-
-          <div className="bg-amber-500/10 border border-amber-500/25 rounded-xl p-3 space-y-1.5">
-            <div className="font-bold text-amber-300 uppercase text-[11px]">Possíveis Problemas de Atenuação</div>
-            {(result.attenuation_issues || []).map((msg, i) => (
-              <div key={i} className="text-amber-100">• {msg}</div>
-            ))}
-          </div>
-
-          <div className="bg-sky-500/10 border border-sky-500/25 rounded-xl p-3 space-y-1.5">
-            <div className="font-bold text-sky-300 uppercase text-[11px]">Pontos de Troca de Cabos</div>
-            {(result.cable_change_points || []).map((msg, i) => (
-              <div key={i} className="text-sky-100">• {msg}</div>
-            ))}
-          </div>
-
-          <div>
-            <div className="font-bold text-neutral-300 uppercase text-[11px] mb-2">
-              Tabela com as Medições do Anexo ({result.measurements?.length || 0} eventos)
-            </div>
-            {result.measurements && result.measurements.length > 0 ? (
-              <div className="overflow-x-auto border border-white/10 rounded-xl">
-                <table className="w-full text-left border-collapse text-[11px]">
-                  <thead>
-                    <tr className="bg-white/[0.05] text-neutral-300 border-b border-white/10">
-                      <th className="py-2 px-2.5">Evento</th>
-                      <th className="py-2 px-2.5">Distância</th>
-                      <th className="py-2 px-2.5">Tipo</th>
-                      <th className="py-2 px-2.5">Perda</th>
-                      <th className="py-2 px-2.5">Refletância</th>
-                      <th className="py-2 px-2.5">Atenuação</th>
-                      <th className="py-2 px-2.5">Status</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {result.measurements.map((row, idx) => (
-                      <tr key={idx} className="border-b border-white/[0.05] hover:bg-white/[0.03]">
-                        <td className="py-1.5 px-2.5 font-mono">#{row.evento}</td>
-                        <td className="py-1.5 px-2.5 font-mono">{row.distancia}</td>
-                        <td className="py-1.5 px-2.5">{row.tipo}</td>
-                        <td className="py-1.5 px-2.5 font-mono">{row.perda_db}</td>
-                        <td className="py-1.5 px-2.5 font-mono">{row.refletancia_db}</td>
-                        <td className="py-1.5 px-2.5 font-mono">{row.atenuacao_db_km}</td>
-                        <td className="py-1.5 px-2.5 font-semibold">{row.status}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            ) : (
-              <div className="text-neutral-400 italic">Nenhuma linha numérica de eventos encontrada no PDF.</div>
-            )}
-          </div>
-        </div>
-      )}
-    </Modal>
   );
 }
 
@@ -332,7 +194,7 @@ const emptyLineForm = {
   notes: '',
   address: '',
   event_type: 'RAL',
-  measurement: '',
+  measurement: ''
 };
 
 interface Crumb {
@@ -350,36 +212,36 @@ function formatBytes(n?: number | null) {
 
 function getEventBadge(type?: string | null) {
   const t = (type || '').trim().toUpperCase();
-  if (t === 'OUTAGE') {
+  if (t === 'RAL') {
     return (
-      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md text-[11px] font-bold tracking-wide uppercase bg-red-500/12 text-red-300 border border-red-500/25">
-        <Zap className="w-3 h-3 text-red-400" /> OUTAGE
+      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold tracking-wide uppercase bg-red-500/10 text-red-400 border border-red-500/30">
+        <AlertTriangle className="w-3 h-3 text-red-400" /> RAL
       </span>
     );
   }
   if (t === 'REC') {
     return (
-      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md text-[11px] font-bold tracking-wide uppercase bg-sky-500/12 text-sky-300 border border-sky-500/25">
+      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold tracking-wide uppercase bg-sky-500/10 text-sky-400 border border-sky-500/30">
         <Activity className="w-3 h-3 text-sky-400" /> REC
       </span>
     );
   }
-  if (t === 'RAL') {
+  if (t === 'OUTAGE') {
     return (
-      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md text-[11px] font-bold tracking-wide uppercase bg-amber-500/12 text-amber-300 border border-amber-500/25">
-        <AlertTriangle className="w-3 h-3 text-amber-400" /> RAL
+      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold tracking-wide uppercase bg-purple-500/10 text-purple-400 border border-purple-500/30">
+        <Zap className="w-3 h-3 text-purple-400" /> OUTAGE
       </span>
     );
   }
   if (t === 'PREVENTIVA') {
     return (
-      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md text-[11px] font-bold tracking-wide uppercase bg-white/[0.06] text-neutral-200 border border-white/15">
-        <CheckCircle2 className="w-3 h-3 text-neutral-300" /> PREVENTIVA
+      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold tracking-wide uppercase bg-amber-500/10 text-amber-400 border border-amber-500/30">
+        <CheckCircle2 className="w-3 h-3 text-amber-400" /> PREVENTIVA
       </span>
     );
   }
   return (
-    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md text-[11px] font-semibold tracking-wide uppercase bg-emerald-500/12 text-emerald-300 border border-emerald-500/25">
+    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold tracking-wide uppercase bg-emerald-500/10 text-emerald-400 border border-emerald-500/30">
       <CheckCircle2 className="w-3 h-3 text-emerald-400" /> {t || 'NORMAL'}
     </span>
   );
@@ -394,7 +256,6 @@ export default function RotasPage() {
   const [typeFilter, setTypeFilter] = useState('');
   const [search, setSearch] = useState('');
   const [selectedRoute, setSelectedRoute] = useState<RouteItem | null>(null);
-  const [notice, setNotice] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
   const [routeModalOpen, setRouteModalOpen] = useState(false);
   const [viewingRoute, setViewingRoute] = useState<RouteItem | null>(null);
@@ -406,23 +267,77 @@ export default function RotasPage() {
   const cardKmzInputRef = useRef<HTMLInputElement>(null);
   const uploadTargetRouteIdRef = useRef<number | null>(null);
   const otdrInputRef = useRef<HTMLInputElement | null>(null);
+  const [otdrFile, setOtdrFile] = useState<File | null>(null);
   const [otdrLoading, setOtdrLoading] = useState(false);
-  const [otdrResult, setOtdrResult] = useState<OtdrResultData | null>(null);
+  const [otdrResult, setOtdrResult] = useState<any>(null);
   const [showOtdrModal, setShowOtdrModal] = useState(false);
+  const [copiedOtdrKey, setCopiedOtdrKey] = useState<'issues' | 'table' | null>(null);
 
-  function showNotice(message: string, type: 'success' | 'error' = 'success') {
-    setNotice({ type, message });
-    setTimeout(() => {
-      setNotice((prev) => (prev?.message === message ? null : prev));
-    }, 4500);
+  function copyOtdrClipboard(key: 'issues' | 'table', text: string) {
+    if (!text) return;
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(text).catch(() => {});
+    } else {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try { document.execCommand('copy'); } catch { /* ignore */ }
+      document.body.removeChild(ta);
+    }
+    setCopiedOtdrKey(key);
+    setTimeout(() => setCopiedOtdrKey((curr) => (curr === key ? null : curr)), 2000);
   }
 
-  async function analyzeOtdr(file: File | null) {
-    if (!file) return;
+  function handleCopyOtdrIssues() {
+    if (!otdrResult) return;
+    const issues: string[] = otdrResult.attenuation_issues || [];
+    const header = `Análise OTDR — ${otdrResult.filename || ''}`;
+    const summaryLine = [
+      otdrResult.summary?.wavelength ? `Comprimento: ${otdrResult.summary.wavelength}` : '',
+      otdrResult.summary?.total_distance ? `Distância: ${otdrResult.summary.total_distance}` : '',
+      otdrResult.summary?.total_loss ? `Perda: ${otdrResult.summary.total_loss}` : '',
+      otdrResult.summary?.avg_attenuation ? `Atenuação: ${otdrResult.summary.avg_attenuation}` : '',
+    ].filter(Boolean).join(' · ');
+    const lines = [
+      header,
+      summaryLine,
+      '',
+      'Possíveis Problemas de Atenuação:',
+      ...(issues.length ? issues.map((m) => `• ${m}`) : ['• Nenhum problema identificado.']),
+    ];
+    copyOtdrClipboard('issues', lines.filter((l, i) => i !== 1 || l !== '').join('\n'));
+  }
+
+  function handleCopyOtdrTable() {
+    const rows: any[] = otdrResult?.measurements || [];
+    if (!rows.length) return;
+    const header = ['Evento', 'Distância', 'Tipo', 'Perda', 'Refletância', 'Atenuação', 'Status'].join('\t');
+    const body = rows.map((row) =>
+      [
+        `#${row.evento ?? ''}`,
+        row.distancia ?? '',
+        row.tipo ?? '',
+        row.perda_db ?? '',
+        row.refletancia_db ?? '',
+        row.atenuacao_db_km ?? '',
+        row.status ?? '',
+      ].join('\t')
+    );
+    copyOtdrClipboard('table', [header, ...body].join('\n'));
+  }
+
+  async function handleAnalyzeOtdr() {
+    if (!otdrFile) {
+      otdrInputRef.current?.click();
+      return;
+    }
     setOtdrLoading(true);
     try {
       const fd = new FormData();
-      fd.append('file', file);
+      fd.append('file', otdrFile);
       const res = await fetch('/api/rotas/analyze-otdr', {
         method: 'POST',
         body: fd,
@@ -430,13 +345,13 @@ export default function RotasPage() {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        showNotice(data?.error || 'Erro ao analisar curva OTDR.', 'error');
+        alert(data?.error || 'Erro ao analisar curva OTDR.');
         return;
       }
       setOtdrResult(data);
       setShowOtdrModal(true);
     } catch (err: any) {
-      showNotice(err?.message || 'Falha ao enviar curva OTDR.', 'error');
+      alert(err?.message || 'Falha ao enviar curva OTDR.');
     } finally {
       setOtdrLoading(false);
     }
@@ -449,9 +364,9 @@ export default function RotasPage() {
         setRoutes((prev) =>
           prev
             ? prev.map((item) =>
-                item.id === routeId ? { ...item, visit_count: res.visit_count } : item,
+                item.id === routeId ? { ...item, visit_count: res.visit_count } : item
               )
-            : prev,
+            : prev
         );
       })
       .catch(() => {});
@@ -484,9 +399,8 @@ export default function RotasPage() {
       setKmzIndexByRoute((prev) => ({ ...prev, [r.id]: 0 }));
       setExpandedKmzIdx(0);
       loadRoutes();
-      showNotice('Arquivo KMZ removido da rota.');
     } catch (err) {
-      showNotice(err instanceof ApiError ? err.message : 'Erro ao remover KMZ.', 'error');
+      alert(err instanceof ApiError ? err.message : 'Erro ao remover KMZ.');
     }
   }
 
@@ -506,15 +420,10 @@ export default function RotasPage() {
     try {
       const fd = new FormData();
       fd.append('kmz_file', file);
-      await api.postFormData<{ success: boolean; route: RouteItem }>(
-        `/api/routes/${routeId}/kmz`,
-        fd,
-        { timeoutMs: 300000 },
-      );
+      await api.postFormData<{ success: boolean; route: RouteItem }>(`/api/routes/${routeId}/kmz`, fd, { timeoutMs: 300000 });
       loadRoutes();
-      showNotice('Arquivo KMZ anexado à rota.');
     } catch (err) {
-      showNotice(err instanceof ApiError ? err.message : 'Erro ao enviar arquivo KMZ.', 'error');
+      alert(err instanceof ApiError ? err.message : 'Erro ao enviar arquivo KMZ.');
     } finally {
       setUploadingCardId(null);
       uploadTargetRouteIdRef.current = null;
@@ -524,7 +433,7 @@ export default function RotasPage() {
   function copyRouteDesc(r: RouteItem) {
     const text = `*ROTA: ${r.name}* (${r.type})\n\n${r.description || 'Sem descrição.'}`;
     navigator.clipboard.writeText(text);
-    showNotice('Descrição copiada para a área de transferência!');
+    alert('Descrição copiada para a área de transferência!');
   }
 
   const [editingRoute, setEditingRoute] = useState<RouteItem | null>(null);
@@ -593,22 +502,13 @@ export default function RotasPage() {
     try {
       await api.delete(`/api/routes/${r.id}`);
       loadRoutes();
-      showNotice(`Rota "${r.name}" removida.`);
     } catch (err) {
-      showNotice(err instanceof ApiError ? err.message : 'Erro ao excluir rota.', 'error');
+      alert(err instanceof ApiError ? err.message : 'Erro ao excluir rota.');
     }
   }
 
   if (selectedRoute) {
-    return (
-      <RouteDetail
-        route={selectedRoute}
-        onBack={() => {
-          setSelectedRoute(null);
-          loadRoutes();
-        }}
-      />
-    );
+    return <RouteDetail route={selectedRoute} onBack={() => { setSelectedRoute(null); loadRoutes(); }} />;
   }
 
   const filteredRoutes = (routes || [])
@@ -629,7 +529,7 @@ export default function RotasPage() {
     });
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-6">
       <input
         ref={cardKmzInputRef}
         type="file"
@@ -637,7 +537,6 @@ export default function RotasPage() {
         className="hidden"
         onChange={(e) => handleCardKmzSelected(e.target.files?.[0] || null)}
       />
-
       <PageHeader
         title="Gestão de Rotas"
         subtitle="Catalogação técnica de trechos ópticos, medições de campo e histórico de ocorrências"
@@ -648,292 +547,397 @@ export default function RotasPage() {
               type="file"
               accept=".pdf,application/pdf"
               className="hidden"
-              onChange={(e) => {
-                const file = e.target.files?.[0] || null;
-                e.target.value = '';
-                analyzeOtdr(file);
-              }}
+              onChange={(e) => setOtdrFile(e.target.files?.[0] || null)}
             />
             <Button
               variant="outline"
               onClick={() => otdrInputRef.current?.click()}
-              disabled={otdrLoading}
-              title="Selecionar curva OTDR (.pdf) para análise imediata"
+              className="border-white/10 hover:border-emerald-500/40 text-slate-200"
+              title="Selecionar curva OTDR em .pdf"
             >
-              {otdrLoading ? (
-                <>
-                  <Loader2 className="w-4 h-4 animate-spin text-emerald-400" />
-                  <span>Analisando OTDR...</span>
-                </>
-              ) : (
-                <>
-                  <Play className="w-4 h-4 text-emerald-400" />
-                  <span>Analisar OTDR (.pdf)</span>
-                </>
-              )}
+              <Upload className="w-4 h-4 text-emerald-400 mr-1.5" />
+              {otdrFile ? otdrFile.name.slice(0, 18) : 'Curva OTDR (.pdf)'}
             </Button>
-
+            <Button
+              onClick={handleAnalyzeOtdr}
+              disabled={otdrLoading}
+              className="bg-emerald-600 hover:bg-emerald-500 text-white font-semibold shadow-lg shadow-emerald-600/20"
+              title="Analisar curva de OTDR, identificar atenuações, pontos de troca de cabos e tabela de medições"
+            >
+              <Play className="w-4 h-4 mr-1.5 fill-current" />
+              {otdrLoading ? 'Analisando...' : 'Play OTDR'}
+            </Button>
             <Button
               variant="outline"
-              onClick={() => {
-                window.location.href = '/api/routes/export';
-              }}
+              onClick={() => { window.location.href = '/api/routes/export'; }}
+              className="border-white/10 hover:border-red-500/40 text-slate-200"
             >
-              <Download className="w-4 h-4 text-emerald-400" /> Exportar Todas (CSV)
+              <Download className="w-4 h-4 text-red-500 mr-1.5" /> Exportar Todas as Rotas (CSV)
             </Button>
-
             {canCreate && (
-              <Button onClick={openCreateRoute}>
-                <Plus className="w-4 h-4" /> Nova Rota
+              <Button
+                onClick={openCreateRoute}
+                className="bg-red-600 hover:bg-red-500 text-white font-semibold shadow-lg shadow-red-600/20"
+              >
+                <Plus className="w-4 h-4 mr-1.5" /> Nova Rota
               </Button>
             )}
           </div>
         }
       />
 
-      {notice && (
-        <StatusNotice type={notice.type} message={notice.message} onDismiss={() => setNotice(null)} />
-      )}
-
-      <OtdrResultModal
+      {/* Modal Análise OTDR */}
+      <Modal
         open={showOtdrModal}
         onClose={() => setShowOtdrModal(false)}
-        result={otdrResult}
-      />
+        title={`Análise da Curva OTDR — ${otdrResult?.filename || ''}`}
+        footer={
+          <Button onClick={() => setShowOtdrModal(false)} className="bg-emerald-600 hover:bg-emerald-500 text-white font-semibold">
+            Fechar
+          </Button>
+        }
+      >
+        {otdrResult && (
+          <div className="space-y-4 text-xs text-slate-200 max-h-[70vh] overflow-y-auto pr-1">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              <div className="bg-white/[0.04] border border-white/10 rounded-xl p-2.5">
+                <div className="text-[10px] text-slate-400 uppercase">Comprimento</div>
+                <div className="font-bold text-white mt-0.5">{otdrResult.summary?.wavelength}</div>
+              </div>
+              <div className="bg-white/[0.04] border border-white/10 rounded-xl p-2.5">
+                <div className="text-[10px] text-slate-400 uppercase">Distância Total</div>
+                <div className="font-bold text-white mt-0.5">{otdrResult.summary?.total_distance}</div>
+              </div>
+              <div className="bg-white/[0.04] border border-white/10 rounded-xl p-2.5">
+                <div className="text-[10px] text-slate-400 uppercase">Perda Total</div>
+                <div className="font-bold text-white mt-0.5">{otdrResult.summary?.total_loss}</div>
+              </div>
+              <div className="bg-white/[0.04] border border-white/10 rounded-xl p-2.5">
+                <div className="text-[10px] text-slate-400 uppercase">Atenuação Média</div>
+                <div className="font-bold text-white mt-0.5">{otdrResult.summary?.avg_attenuation}</div>
+              </div>
+            </div>
 
-      <Card className="p-4 flex flex-col sm:flex-row gap-3 items-stretch sm:items-center justify-between">
+            <div className="bg-amber-500/10 border border-amber-500/30 rounded-xl p-3 space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="font-bold text-amber-300 uppercase text-[11px]">Possíveis Problemas de Atenuação</div>
+                <button
+                  type="button"
+                  onClick={handleCopyOtdrIssues}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-amber-200 text-[11px] font-bold transition cursor-pointer"
+                  title="Copiar possíveis problemas de atenuação"
+                >
+                  {copiedOtdrKey === 'issues' ? <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                  {copiedOtdrKey === 'issues' ? 'Copiado!' : 'Copiar Problemas'}
+                </button>
+              </div>
+              {(otdrResult.attenuation_issues || []).map((msg: string, i: number) => (
+                <div key={i} className="text-amber-100">• {msg}</div>
+              ))}
+            </div>
+
+            <div className="bg-sky-500/10 border border-sky-500/30 rounded-xl p-3 space-y-1.5">
+              <div className="font-bold text-sky-300 uppercase text-[11px]">Pontos de Troca de Cabos</div>
+              {(otdrResult.cable_change_points || []).map((msg: string, i: number) => (
+                <div key={i} className="text-sky-100">• {msg}</div>
+              ))}
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between gap-2 mb-2">
+                <div className="font-bold text-slate-300 uppercase text-[11px]">
+                  Tabela com as Medições do Anexo ({otdrResult.measurements?.length || 0} eventos)
+                </div>
+                {otdrResult.measurements?.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleCopyOtdrTable}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/40 text-emerald-300 text-[11px] font-bold transition cursor-pointer"
+                    title="Copiar tabela de medições para colar no Excel/planilha"
+                  >
+                    {copiedOtdrKey === 'table' ? <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                    {copiedOtdrKey === 'table' ? 'Planilha copiada!' : 'Copiar Planilha'}
+                  </button>
+                )}
+              </div>
+              {otdrResult.measurements?.length > 0 ? (
+                <div className="overflow-x-auto border border-white/10 rounded-xl">
+                  <table className="w-full text-left border-collapse text-[11px]">
+                    <thead>
+                      <tr className="bg-white/[0.05] text-slate-300 border-b border-white/10">
+                        <th className="py-2 px-2.5">Evento</th>
+                        <th className="py-2 px-2.5">Distância</th>
+                        <th className="py-2 px-2.5">Tipo</th>
+                        <th className="py-2 px-2.5">Perda</th>
+                        <th className="py-2 px-2.5">Refletância</th>
+                        <th className="py-2 px-2.5">Atenuação</th>
+                        <th className="py-2 px-2.5">Status</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {otdrResult.measurements.map((row: any, idx: number) => (
+                        <tr key={idx} className="border-b border-white/5 hover:bg-white/[0.03]">
+                          <td className="py-1.5 px-2.5 font-mono">#{row.evento}</td>
+                          <td className="py-1.5 px-2.5 font-mono">{row.distancia}</td>
+                          <td className="py-1.5 px-2.5">{row.tipo}</td>
+                          <td className="py-1.5 px-2.5 font-mono">{row.perda_db}</td>
+                          <td className="py-1.5 px-2.5 font-mono">{row.refletancia_db}</td>
+                          <td className="py-1.5 px-2.5 font-mono">{row.atenuacao_db_km}</td>
+                          <td className="py-1.5 px-2.5 font-semibold">{row.status}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <div className="text-slate-400 italic">Nenhuma linha numérica de eventos encontrada no PDF.</div>
+              )}
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      <div className="flex flex-col sm:flex-row gap-3 items-stretch sm:items-center justify-between">
         <div className="relative flex-1 max-w-md">
-          <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-neutral-400 pointer-events-none" />
+          <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
           <Input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Buscar rota por nome, trecho ou observação..."
-            className="pl-10"
+            className="pl-10 bg-[#0F1422] border-white/10 focus:border-red-500/50 rounded-xl text-slate-100"
           />
         </div>
-        <SegmentedControl
-          value={typeFilter}
-          onChange={setTypeFilter}
-          options={[
-            { id: '', label: 'Todas as Redes' },
-            { id: 'Empresarial', label: 'Empresarial' },
-            { id: 'Residencial', label: 'Residencial' },
-          ]}
-        />
-      </Card>
+        <div className="flex gap-2 p-1 bg-[#0F1422] border border-white/10 rounded-xl">
+          {['', 'Empresarial', 'Residencial'].map((t) => (
+            <button
+              key={t || 'all'}
+              onClick={() => setTypeFilter(t)}
+              className={`px-4 py-1.5 rounded-lg text-xs font-bold transition-all ${
+                typeFilter === t
+                  ? 'bg-red-500/15 text-red-400 border border-red-500/30 shadow-sm'
+                  : 'text-slate-400 hover:text-slate-200 hover:bg-white/[0.04]'
+              }`}
+            >
+              {t || 'Todas as Redes'}
+            </button>
+          ))}
+        </div>
+      </div>
 
       {routes === null ? (
-        <div className="p-12 text-center text-sm text-neutral-400 flex items-center justify-center gap-2">
+        <div className="p-12 text-center text-sm text-slate-400 flex items-center justify-center gap-2">
           <div className="w-4 h-4 border-2 border-red-500 border-t-transparent rounded-full animate-spin" />
           Carregando catálogo de rotas...
         </div>
       ) : filteredRoutes.length === 0 ? (
-        <Card className="p-12 text-center text-sm text-neutral-400">
-          <RouteIcon className="w-10 h-10 mx-auto text-neutral-500 mb-3" />
-          <div className="font-semibold text-neutral-200">
+        <Card className="p-12 text-center text-sm text-slate-400 bg-[#0F1422]/60 border-white/10">
+          <RouteIcon className="w-10 h-10 mx-auto text-slate-600 mb-3" />
+          <div className="font-semibold text-slate-300">
             {search ? 'Nenhuma rota encontrada para o termo pesquisado.' : 'Nenhuma rota cadastrada no momento.'}
           </div>
-          <p className="text-xs text-neutral-500 mt-1">Clique em &ldquo;Nova Rota&rdquo; acima para iniciar o mapeamento.</p>
+          <p className="text-xs text-slate-500 mt-1">Clique em "Nova Rota" acima para iniciar o mapeamento.</p>
         </Card>
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-          {filteredRoutes.map((r) => {
-            const kmzList = getRouteKmzList(r);
-            const rawIdx = kmzIndexByRoute[r.id] ?? 0;
-            const activeIdx = kmzList.length > 0 ? Math.min(rawIdx, kmzList.length - 1) : 0;
-            const activeKmz = kmzList[activeIdx] || null;
-
-            return (
-              <Card
-                key={r.id}
-                className="p-4 flex flex-col gap-3 cursor-pointer hover:border-white/25 transition-colors group"
-                onClick={() => setSelectedRoute(r)}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[10px] font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-md bg-white/[0.06] text-neutral-300 border border-white/10">
-                    {r.type}
-                  </span>
-                  <div className="flex items-center gap-1">
+          {filteredRoutes.map((r) => (
+            <Card
+              key={r.id}
+              className="p-5 flex flex-col gap-3 cursor-pointer bg-[#0F1422] border-white/10 hover:border-red-500/40 hover:shadow-lg hover:shadow-red-500/5 transition-all group"
+              onClick={() => setSelectedRoute(r)}
+            >
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] font-bold uppercase tracking-wider px-2.5 py-1 rounded-full bg-slate-800 text-slate-300 border border-white/5">
+                  {r.type}
+                </span>
+                <div className="flex items-center gap-1 opacity-80 group-hover:opacity-100 transition-opacity">
+                  <button
+                    onClick={(e) => openViewRoute(r, e)}
+                    aria-label="Visualizar ficha técnica"
+                    title="Visualizar ficha técnica"
+                    className="w-8 h-8 rounded-lg flex items-center justify-center text-sky-400 bg-sky-500/10 border border-sky-500/20 hover:bg-sky-500/20 transition-colors"
+                  >
+                    <Eye className="w-3.5 h-3.5" />
+                  </button>
+                  {canEdit && (
                     <button
-                      type="button"
-                      onClick={(e) => openViewRoute(r, e)}
-                      aria-label="Visualizar ficha técnica"
-                      title="Visualizar ficha técnica"
-                      className="w-8 h-8 rounded-lg flex items-center justify-center text-neutral-400 hover:text-white hover:bg-white/[0.08] transition-colors cursor-pointer"
+                      onClick={(e) => openEditRoute(r, e)}
+                      aria-label="Editar rota"
+                      title="Editar rota"
+                      className="w-8 h-8 rounded-lg flex items-center justify-center text-slate-400 hover:text-slate-200 hover:bg-white/[0.07] border border-transparent transition-colors"
                     >
-                      <Eye className="w-3.5 h-3.5" />
+                      <Pencil className="w-3.5 h-3.5" />
                     </button>
-                    {canEdit && (
-                      <button
-                        type="button"
-                        onClick={(e) => openEditRoute(r, e)}
-                        aria-label="Editar rota"
-                        title="Editar rota"
-                        className="w-8 h-8 rounded-lg flex items-center justify-center text-neutral-400 hover:text-white hover:bg-white/[0.08] transition-colors cursor-pointer"
-                      >
-                        <Pencil className="w-3.5 h-3.5" />
-                      </button>
-                    )}
-                    {canDelete && (
-                      <button
-                        type="button"
-                        onClick={(e) => deleteRoute(r, e)}
-                        aria-label="Excluir rota"
-                        title="Excluir rota"
-                        className="w-8 h-8 rounded-lg flex items-center justify-center text-neutral-400 hover:text-red-400 hover:bg-red-500/12 transition-colors cursor-pointer"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    )}
-                  </div>
-                </div>
-
-                <div>
-                  <h4 className="font-bold text-base text-white flex items-center gap-2 group-hover:text-red-400 transition-colors">
-                    <RouteIcon className="w-4 h-4 text-red-400 shrink-0" />
-                    <span className="truncate">{r.name}</span>
-                  </h4>
-                  {r.description && (
-                    <p className="text-xs text-neutral-400 line-clamp-2 mt-1.5 leading-relaxed">
-                      {r.description}
-                    </p>
+                  )}
+                  {canDelete && (
+                    <button
+                      onClick={(e) => deleteRoute(r, e)}
+                      aria-label="Excluir rota"
+                      title="Excluir rota"
+                      className="w-8 h-8 rounded-lg flex items-center justify-center text-slate-400 hover:text-red-400 hover:bg-red-500/10 border border-transparent transition-colors"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
                   )}
                 </div>
+              </div>
 
-                <div className="text-[11px] text-neutral-400 pt-2.5 border-t border-white/[0.06] flex items-center justify-between gap-2 flex-wrap">
-                  <div className="flex items-center gap-3">
-                    <span className="font-medium text-neutral-200">{r.lines_count} medição(ões)</span>
-                    <span className="inline-flex items-center gap-1 text-sky-300">
-                      <FolderOpen className="w-3 h-3 text-sky-400" />
-                      {r.folders_count ?? 0} {(r.folders_count ?? 0) === 1 ? 'pasta' : 'pastas'}
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-2.5">
-                    <span className="inline-flex items-center gap-1 text-neutral-400" title="Visualizações">
-                      <Eye className="w-3 h-3" /> {r.visit_count ?? 0}
-                    </span>
-                    <span className="font-mono">{r.created_at_fmt}</span>
-                  </div>
+              <div>
+                <h4 className="font-bold text-base text-slate-100 flex items-center gap-2 group-hover:text-red-400 transition-colors">
+                  <RouteIcon className="w-4 h-4 text-red-500 shrink-0" />
+                  <span className="truncate">{r.name}</span>
+                </h4>
+                {r.description && (
+                  <p className="text-xs text-slate-400 line-clamp-2 mt-1.5 leading-relaxed">
+                    {r.description}
+                  </p>
+                )}
+              </div>
+
+              <div className="flex items-center gap-1.5 text-[11px] font-medium text-sky-300">
+                <FolderOpen className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                <span>
+                  {r.folders_count ?? 0} {(r.folders_count ?? 0) === 1 ? 'pasta' : 'pastas'}
+                </span>
+              </div>
+
+              <div className="text-[11px] text-slate-400 pt-3 border-t border-white/5 flex items-center justify-between gap-2">
+                <span className="font-medium text-slate-300">{r.lines_count} medição(ões) técnica(s)</span>
+                <div className="flex items-center gap-2.5">
+                  <span className="inline-flex items-center gap-1 text-slate-400" title="Visualizações">
+                    <Eye className="w-3 h-3" /> {r.visit_count ?? 0}
+                  </span>
+                  <span>{r.created_at_fmt}</span>
                 </div>
+              </div>
 
-                {activeKmz ? (
-                  <div
-                    className="pt-2.5 border-t border-white/[0.08] space-y-2"
-                    onClick={(e) => e.stopPropagation()}
-                  >
-                    <div className="relative">
-                      <RouteKmzMap
-                        paths={activeKmz.kmz_paths || []}
-                        points={activeKmz.kmz_points || []}
-                        interactive={false}
-                        className="h-36 w-full"
-                      />
-                      {kmzList.length > 1 && (
-                        <div className="absolute top-2 right-2 z-[400] flex items-center gap-1 bg-[#090C13]/90 border border-white/15 rounded-lg px-1.5 py-0.5">
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setKmzIndexByRoute((prev) => ({
-                                ...prev,
-                                [r.id]: (activeIdx - 1 + kmzList.length) % kmzList.length,
-                              }));
-                            }}
-                            className="p-0.5 text-neutral-300 hover:text-white cursor-pointer"
-                            title="Mapa anterior"
-                          >
-                            <ChevronLeft className="w-3.5 h-3.5" />
-                          </button>
-                          <span className="text-[10px] font-mono font-bold text-white px-1">
-                            {activeIdx + 1}/{kmzList.length}
+              {/* Parte debaixo do card: Mapa KMZ (mostra o mais recente, setas para passar, até 5 por rota, ampliar, baixar e apagar) */}
+              {(() => {
+                const kmzList = getRouteKmzList(r);
+                const rawIdx = kmzIndexByRoute[r.id] ?? 0;
+                const activeIdx = kmzList.length > 0 ? Math.min(rawIdx, kmzList.length - 1) : 0;
+                const activeKmz = kmzList[activeIdx] || null;
+
+                if (activeKmz) {
+                  return (
+                    <div
+                      className="mt-1 pt-3 border-t border-white/10 space-y-2"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <div className="relative">
+                        <RouteKmzMap
+                          paths={activeKmz.kmz_paths || []}
+                          points={activeKmz.kmz_points || []}
+                          interactive={false}
+                          className="h-36 w-full"
+                        />
+                        {kmzList.length > 1 && (
+                          <div className="absolute top-2 right-2 z-[400] flex items-center gap-1 bg-[#090D16]/85 border border-white/15 rounded-lg px-1.5 py-0.5 shadow-lg">
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setKmzIndexByRoute((prev) => ({
+                                  ...prev,
+                                  [r.id]: (activeIdx - 1 + kmzList.length) % kmzList.length,
+                                }));
+                              }}
+                              className="p-0.5 text-slate-300 hover:text-white cursor-pointer"
+                              title="Mapa anterior"
+                            >
+                              <ChevronLeft className="w-3.5 h-3.5" />
+                            </button>
+                            <span className="text-[10px] font-mono font-bold text-slate-200 px-1">
+                              {activeIdx + 1}/{kmzList.length}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setKmzIndexByRoute((prev) => ({
+                                  ...prev,
+                                  [r.id]: (activeIdx + 1) % kmzList.length,
+                                }));
+                              }}
+                              className="p-0.5 text-slate-300 hover:text-white cursor-pointer"
+                              title="Próximo mapa"
+                            >
+                              <ChevronRight className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <div className="min-w-0 flex items-center gap-1.5 text-[11px] text-slate-300">
+                          <MapPin className="w-3.5 h-3.5 text-red-400 shrink-0" />
+                          <span className="truncate font-medium" title={activeKmz.kmz_filename || 'Rota KMZ'}>
+                            {activeKmz.kmz_filename || 'Arquivo KMZ'}
                           </span>
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setKmzIndexByRoute((prev) => ({
-                                ...prev,
-                                [r.id]: (activeIdx + 1) % kmzList.length,
-                              }));
-                            }}
-                            className="p-0.5 text-neutral-300 hover:text-white cursor-pointer"
-                            title="Próximo mapa"
-                          >
-                            <ChevronRight className="w-3.5 h-3.5" />
-                          </button>
+                          {Number(activeKmz.kmz_distance_km || 0) > 0 && (
+                            <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 font-mono text-[10px] shrink-0">
+                              {Number(activeKmz.kmz_distance_km).toFixed(2)} km
+                            </span>
+                          )}
                         </div>
-                      )}
-                    </div>
-
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="min-w-0 flex items-center gap-1.5 text-[11px] text-neutral-300">
-                        <MapPin className="w-3.5 h-3.5 text-red-400 shrink-0" />
-                        <span className="truncate font-medium" title={activeKmz.kmz_filename || 'Rota KMZ'}>
-                          {activeKmz.kmz_filename || 'Arquivo KMZ'}
-                        </span>
-                        {Number(activeKmz.kmz_distance_km || 0) > 0 && (
-                          <span className="px-1.5 py-0.5 rounded bg-emerald-500/12 text-emerald-300 font-mono text-[10px] shrink-0">
-                            {Number(activeKmz.kmz_distance_km).toFixed(2)} km
-                          </span>
-                        )}
-                      </div>
-
-                      <div className="flex items-center gap-1 shrink-0">
-                        <button
-                          type="button"
-                          onClick={(e) => openExpandKmz(r, e, activeIdx)}
-                          className="w-7 h-7 rounded-lg bg-white/[0.04] hover:bg-white/[0.1] text-sky-300 border border-white/10 inline-flex items-center justify-center transition-colors cursor-pointer"
-                          title="Ampliar mapa KMZ"
-                        >
-                          <Maximize2 className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={(e) => downloadRouteKmz(r, e, activeKmz.id)}
-                          className="w-7 h-7 rounded-lg bg-white/[0.04] hover:bg-white/[0.1] text-emerald-300 border border-white/10 inline-flex items-center justify-center transition-colors cursor-pointer"
-                          title="Baixar arquivo KMZ"
-                        >
-                          <Download className="w-3.5 h-3.5" />
-                        </button>
-                        {canEdit && kmzList.length < 5 && (
+                        <div className="flex items-center gap-1 shrink-0">
                           <button
                             type="button"
-                            onClick={(e) => triggerCardKmzUpload(r.id, e)}
-                            disabled={uploadingCardId === r.id}
-                            className="w-7 h-7 rounded-lg bg-white/[0.04] hover:bg-white/[0.1] text-neutral-300 border border-white/10 inline-flex items-center justify-center transition-colors cursor-pointer"
-                            title={`Adicionar outro KMZ (${kmzList.length}/5)`}
+                            onClick={(e) => openExpandKmz(r, e, activeIdx)}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-500/30 text-[11px] font-bold transition cursor-pointer"
+                            title="Aumentar visualização do mapa KMZ"
                           >
-                            {uploadingCardId === r.id ? (
-                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                            ) : (
-                              <FileUp className="w-3.5 h-3.5" />
-                            )}
+                            <Maximize2 className="w-3 h-3" /> Ampliar
                           </button>
-                        )}
-                        {(canEdit || canDelete) && (
                           <button
                             type="button"
-                            onClick={(e) => deleteRouteKmz(r, activeKmz.id, e)}
-                            className="w-7 h-7 rounded-lg bg-white/[0.04] hover:bg-red-500/15 text-neutral-400 hover:text-red-400 border border-white/10 inline-flex items-center justify-center transition-colors cursor-pointer"
-                            title="Apagar este KMZ"
+                            onClick={(e) => downloadRouteKmz(r, e, activeKmz.id)}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 text-[11px] font-bold transition cursor-pointer"
+                            title="Baixar arquivo KMZ"
                           >
-                            <Trash2 className="w-3.5 h-3.5" />
+                            <Download className="w-3 h-3" /> Baixar
                           </button>
-                        )}
+                          {canEdit && kmzList.length < 5 && (
+                            <button
+                              type="button"
+                              onClick={(e) => triggerCardKmzUpload(r.id, e)}
+                              disabled={uploadingCardId === r.id}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white/5 hover:bg-white/10 text-slate-300 border border-white/10 text-[11px] font-semibold transition cursor-pointer"
+                              title={`Adicionar outro KMZ (${kmzList.length}/5)`}
+                            >
+                              {uploadingCardId === r.id ? (
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                              ) : (
+                                <FileUp className="w-3 h-3" />
+                              )}
+                            </button>
+                          )}
+                          {(canEdit || canDelete) && (
+                            <button
+                              type="button"
+                              onClick={(e) => deleteRouteKmz(r, activeKmz.id, e)}
+                              className="inline-flex items-center justify-center p-1 rounded-lg bg-red-500/10 hover:bg-red-500/20 text-red-400 border border-red-500/20 transition cursor-pointer"
+                              title="Apagar este KMZ"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          )}
+                        </div>
                       </div>
                     </div>
-                  </div>
-                ) : (canEdit || canCreate) ? (
+                  );
+                }
+
+                return (canEdit || canCreate) ? (
                   <div
-                    className="pt-2.5 border-t border-white/[0.06] flex items-center justify-between gap-2"
+                    className="mt-1 pt-2.5 border-t border-white/5 flex items-center justify-between gap-2"
                     onClick={(e) => e.stopPropagation()}
                   >
-                    <span className="text-[11px] text-neutral-500">Sem KMZ anexado (0/5)</span>
+                    <span className="text-[11px] text-slate-500">Sem KMZ anexado (0/5)</span>
                     <button
                       type="button"
                       onClick={(e) => triggerCardKmzUpload(r.id, e)}
                       disabled={uploadingCardId === r.id}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] text-neutral-300 hover:text-white border border-white/10 text-[11px] font-semibold transition-colors cursor-pointer"
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/[0.04] hover:bg-red-500/15 text-slate-300 hover:text-red-300 border border-white/10 hover:border-red-500/30 text-[11px] font-semibold transition cursor-pointer"
                     >
                       {uploadingCardId === r.id ? (
                         <>
@@ -946,10 +950,10 @@ export default function RotasPage() {
                       )}
                     </button>
                   </div>
-                ) : null}
-              </Card>
-            );
-          })}
+                ) : null;
+              })()}
+            </Card>
+          ))}
         </div>
       )}
 
@@ -961,11 +965,11 @@ export default function RotasPage() {
         footer={
           <div className="flex items-center justify-between w-full">
             {viewingRoute && (
-              <Button variant="outline" onClick={() => copyRouteDesc(viewingRoute)}>
-                <Copy className="w-4 h-4" /> Copiar Descrição
+              <Button variant="outline" onClick={() => copyRouteDesc(viewingRoute)} className="border-white/10 text-slate-200">
+                <Copy className="w-4 h-4 mr-1.5" /> Copiar Descrição
               </Button>
             )}
-            <Button variant="ghost" onClick={() => setViewingRoute(null)}>
+            <Button onClick={() => setViewingRoute(null)} className="bg-slate-700 hover:bg-slate-600 text-white">
               Fechar
             </Button>
           </div>
@@ -974,20 +978,20 @@ export default function RotasPage() {
         {viewingRoute && (
           <div className="space-y-4">
             <div className="flex items-center gap-2 flex-wrap">
-              <span className="text-xs font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-md bg-white/[0.06] text-neutral-200 border border-white/10">
+              <span className="text-xs font-bold uppercase tracking-wider px-3 py-1 rounded-full bg-slate-800 text-slate-300 border border-white/10">
                 {viewingRoute.type}
               </span>
-              <span className="text-xs text-neutral-400">{viewingRoute.lines_count} medição(ões) cadastradas</span>
+              <span className="text-xs text-slate-400">{viewingRoute.lines_count} medição(ões) cadastradas</span>
               <span className="text-xs text-sky-300 inline-flex items-center gap-1">
                 <FolderOpen className="w-3.5 h-3.5 text-sky-400" />
                 {viewingRoute.folders_count ?? 0} {(viewingRoute.folders_count ?? 0) === 1 ? 'pasta' : 'pastas'}
               </span>
             </div>
             <div>
-              <label className="text-xs font-bold uppercase tracking-wider text-neutral-400 block mb-2">
+              <label className="text-xs font-bold uppercase tracking-wider text-slate-400 block mb-2">
                 Especificação da Rota / Trecho
               </label>
-              <div className="p-4 rounded-xl bg-white/[0.03] border border-white/10 text-neutral-200 text-sm leading-relaxed whitespace-pre-wrap font-medium">
+              <div className="p-4 rounded-xl bg-[#090D16] border border-white/10 text-slate-100 text-sm leading-relaxed whitespace-pre-wrap font-medium">
                 {viewingRoute.description || 'Nenhuma descrição técnica detalhada informada.'}
               </div>
             </div>
@@ -1002,18 +1006,22 @@ export default function RotasPage() {
         title={editingRoute ? 'Editar Rota' : 'Nova Rota'}
         footer={
           <>
-            <Button variant="ghost" onClick={() => setRouteModalOpen(false)}>
+            <Button variant="ghost" onClick={() => setRouteModalOpen(false)} className="text-slate-400">
               Cancelar
             </Button>
-            <Button onClick={submitRoute} disabled={isSaving}>
+            <Button
+              onClick={submitRoute}
+              disabled={isSaving}
+              className="bg-red-600 hover:bg-red-500 text-white font-semibold"
+            >
               {isSaving ? 'Salvando...' : 'Salvar Rota'}
             </Button>
           </>
         }
       >
         {error && (
-          <div className="mb-4">
-            <StatusNotice type="error" message={error} onDismiss={() => setError(null)} />
+          <div className="mb-4 rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-400">
+            {error}
           </div>
         )}
         <div className="space-y-4">
@@ -1022,12 +1030,14 @@ export default function RotasPage() {
               value={routeForm.name}
               onChange={(e) => setRouteForm((f) => ({ ...f, name: e.target.value }))}
               placeholder="Ex: ROTA_FIBRA_CENTRO_SUL_01"
+              className="bg-[#090D16] border-white/10 text-slate-100"
             />
           </Field>
           <Field label="Tipo da Rede">
             <Select
               value={routeForm.type}
               onChange={(e) => setRouteForm((f) => ({ ...f, type: e.target.value }))}
+              className="bg-[#090D16] border-white/10 text-slate-100"
             >
               <option value="Empresarial">Empresarial</option>
               <option value="Residencial">Residencial</option>
@@ -1039,6 +1049,7 @@ export default function RotasPage() {
               value={routeForm.description}
               onChange={(e) => setRouteForm((f) => ({ ...f, description: e.target.value }))}
               placeholder="Descreva POPs de origem/destino, anéis de fibra, bandejas e observações de infraestrutura..."
+              className="bg-[#090D16] border-white/10 text-slate-100"
             />
           </Field>
           <Field label="Arquivo KMZ / KML / CSV da Rota (Opcional)">
@@ -1047,7 +1058,7 @@ export default function RotasPage() {
                 type="file"
                 accept=".kmz,.kml,.csv"
                 onChange={(e) => setRouteKmzFile(e.target.files?.[0] || null)}
-                className="block w-full text-xs text-neutral-300 file:mr-3 file:py-2 file:px-3 file:rounded-lg file:border file:border-white/10 file:text-xs file:font-semibold file:bg-white/[0.06] file:text-neutral-200 hover:file:bg-white/[0.12] cursor-pointer"
+                className="block w-full text-xs text-slate-300 file:mr-3 file:py-2 file:px-3 file:rounded-lg file:border file:border-white/10 file:text-xs file:font-semibold file:bg-white/[0.06] file:text-slate-200 hover:file:bg-white/[0.12] cursor-pointer"
               />
             </div>
             {editingRoute?.has_kmz && !routeKmzFile && (
@@ -1073,13 +1084,13 @@ export default function RotasPage() {
             footer={
               expandedKmzRoute && modalActiveKmz ? (
                 <div className="flex items-center justify-between w-full gap-2 flex-wrap">
-                  <div className="text-xs text-neutral-400 flex items-center gap-2 flex-wrap">
+                  <div className="text-xs text-slate-400 flex items-center gap-2 flex-wrap">
                     <MapPin className="w-4 h-4 text-red-400" />
-                    <span className="font-semibold text-neutral-200">
+                    <span className="font-semibold text-slate-200">
                       {modalActiveKmz.kmz_filename || 'Arquivo KMZ'}
                     </span>
                     {Number(modalActiveKmz.kmz_distance_km || 0) > 0 && (
-                      <span className="px-2 py-0.5 rounded bg-emerald-500/12 text-emerald-300 font-mono text-[11px]">
+                      <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 font-mono text-[11px]">
                         {Number(modalActiveKmz.kmz_distance_km).toFixed(2)} km
                       </span>
                     )}
@@ -1090,7 +1101,7 @@ export default function RotasPage() {
                           onClick={() =>
                             setExpandedKmzIdx((modalActiveIdx - 1 + modalKmzList.length) % modalKmzList.length)
                           }
-                          className="p-0.5 text-neutral-300 hover:text-white cursor-pointer"
+                          className="p-0.5 text-slate-300 hover:text-white cursor-pointer"
                         >
                           <ChevronLeft className="w-4 h-4" />
                         </button>
@@ -1100,7 +1111,7 @@ export default function RotasPage() {
                         <button
                           type="button"
                           onClick={() => setExpandedKmzIdx((modalActiveIdx + 1) % modalKmzList.length)}
-                          className="p-0.5 text-neutral-300 hover:text-white cursor-pointer"
+                          className="p-0.5 text-slate-300 hover:text-white cursor-pointer"
                         >
                           <ChevronRight className="w-4 h-4" />
                         </button>
@@ -1111,10 +1122,14 @@ export default function RotasPage() {
                     <Button
                       variant="outline"
                       onClick={(e) => downloadRouteKmz(expandedKmzRoute, e, modalActiveKmz.id)}
+                      className="border-emerald-500/30 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300"
                     >
-                      <Download className="w-4 h-4 text-emerald-400" /> Baixar KMZ
+                      <Download className="w-4 h-4 mr-1.5" /> Baixar KMZ
                     </Button>
-                    <Button variant="ghost" onClick={() => setExpandedKmzRoute(null)}>
+                    <Button
+                      onClick={() => setExpandedKmzRoute(null)}
+                      className="bg-slate-700 hover:bg-slate-600 text-white"
+                    >
                       Fechar
                     </Button>
                   </div>
@@ -1144,7 +1159,6 @@ function RouteDetail({ route, onBack }: { route: RouteItem; onBack: () => void }
   const canDelete = hasPermission(user, 'rotas.delete');
   const [tab, setTab] = useState<'medicoes' | 'arquivos'>('medicoes');
   const [lines, setLines] = useState<RouteLine[] | null>(null);
-  const [notice, setNotice] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
   const [lineModalOpen, setLineModalOpen] = useState(false);
   const [editingLine, setEditingLine] = useState<RouteLine | null>(null);
@@ -1162,17 +1176,6 @@ function RouteDetail({ route, onBack }: { route: RouteItem; onBack: () => void }
   const [folderName, setFolderName] = useState('');
   const currentFolderId = crumbs[crumbs.length - 1]?.id ?? null;
 
-  const [subOtdrLoadingId, setSubOtdrLoadingId] = useState<number | null>(null);
-  const [subOtdrResult, setSubOtdrResult] = useState<OtdrResultData | null>(null);
-  const [showSubOtdrModal, setShowSubOtdrModal] = useState(false);
-
-  function showNotice(message: string, type: 'success' | 'error' = 'success') {
-    setNotice({ type, message });
-    setTimeout(() => {
-      setNotice((prev) => (prev?.message === message ? null : prev));
-    }, 4500);
-  }
-
   function loadLines() {
     api
       .get<{ route: RouteItem; lines: RouteLine[] }>(`/api/routes/${route.id}`)
@@ -1184,7 +1187,7 @@ function RouteDetail({ route, onBack }: { route: RouteItem; onBack: () => void }
     setLoadingContents(true);
     api
       .get<{ folders?: RouteFolder[]; files?: RouteFile[] }>(`/api/routes/${route.id}/contents`, {
-        folder_id: currentFolderId ?? undefined,
+        folder_id: currentFolderId ?? undefined
       })
       .then((res) => {
         setFolders(Array.isArray(res?.folders) ? res.folders : []);
@@ -1224,7 +1227,7 @@ function RouteDetail({ route, onBack }: { route: RouteItem; onBack: () => void }
       notes: l.notes || '',
       address: l.address || '',
       event_type: l.event_type || 'RAL',
-      measurement: l.measurement || '',
+      measurement: l.measurement || l.cable_type || ''
     });
     setError(null);
     setLineModalOpen(true);
@@ -1254,9 +1257,8 @@ function RouteDetail({ route, onBack }: { route: RouteItem; onBack: () => void }
     try {
       await api.delete(`/api/routes/lines/${l.id}`);
       loadLines();
-      showNotice('Medição excluída.');
     } catch (err) {
-      showNotice(err instanceof ApiError ? err.message : 'Erro ao excluir medição.', 'error');
+      alert(err instanceof ApiError ? err.message : 'Erro ao excluir medição.');
     }
   }
 
@@ -1269,10 +1271,10 @@ function RouteDetail({ route, onBack }: { route: RouteItem; onBack: () => void }
     setIsSaving(true);
     try {
       const res = await api.post<{ imported: number }>(`/api/routes/${route.id}/bulk`, { csv_data: csvText });
+      alert(`${res.imported} medição(ões) importada(s) com sucesso!`);
       setImportModalOpen(false);
       setCsvText('');
       loadLines();
-      showNotice(`${res.imported} medição(ões) importada(s) com sucesso!`);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Erro ao importar medições.');
     } finally {
@@ -1283,11 +1285,9 @@ function RouteDetail({ route, onBack }: { route: RouteItem; onBack: () => void }
   function enterFolder(f: RouteFolder) {
     setCrumbs((c) => [...c, { id: f.id, name: f.name }]);
   }
-
   function goToCrumb(idx: number) {
     setCrumbs((c) => c.slice(0, idx + 1));
   }
-
   async function submitFolder() {
     if (!folderName.trim()) return;
     try {
@@ -1296,19 +1296,21 @@ function RouteDetail({ route, onBack }: { route: RouteItem; onBack: () => void }
       setFolderName('');
       loadContents();
     } catch (err) {
-      showNotice(err instanceof ApiError ? err.message : 'Erro ao criar pasta.', 'error');
+      alert(err instanceof ApiError ? err.message : 'Erro ao criar pasta.');
     }
   }
-
   async function deleteFolder(f: RouteFolder) {
     if (!confirm(`Excluir a pasta "${f.name}"?`)) return;
     try {
       await api.delete(`/api/routes/folders/${f.id}`);
       loadContents();
     } catch (err) {
-      showNotice(err instanceof ApiError ? err.message : 'Erro ao excluir pasta.', 'error');
+      alert(err instanceof ApiError ? err.message : 'Erro ao excluir pasta.');
     }
   }
+  const [subOtdrLoadingId, setSubOtdrLoadingId] = useState<number | null>(null);
+  const [subOtdrResult, setSubOtdrResult] = useState<any>(null);
+  const [showSubOtdrModal, setShowSubOtdrModal] = useState(false);
 
   async function analyzeRoutePdf(f: RouteFile) {
     setSubOtdrLoadingId(f.id);
@@ -1325,13 +1327,13 @@ function RouteDetail({ route, onBack }: { route: RouteItem; onBack: () => void }
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        showNotice(data?.error || 'Erro ao analisar curva OTDR.', 'error');
+        alert(data?.error || 'Erro ao analisar curva OTDR.');
         return;
       }
       setSubOtdrResult(data);
       setShowSubOtdrModal(true);
     } catch (err: any) {
-      showNotice(err?.message || 'Falha ao analisar curva OTDR.', 'error');
+      alert(err?.message || 'Falha ao analisar curva OTDR.');
     } finally {
       setSubOtdrLoadingId(null);
     }
@@ -1343,10 +1345,9 @@ function RouteDetail({ route, onBack }: { route: RouteItem; onBack: () => void }
       await api.delete(`/api/routes/files/${f.id}`);
       loadContents();
     } catch (err) {
-      showNotice(err instanceof ApiError ? err.message : 'Erro ao excluir arquivo.', 'error');
+      alert(err instanceof ApiError ? err.message : 'Erro ao excluir arquivo.');
     }
   }
-
   async function handleFileUpload(fileList: FileList | null) {
     if (!fileList || fileList.length === 0) return;
     const fd = new FormData();
@@ -1355,22 +1356,20 @@ function RouteDetail({ route, onBack }: { route: RouteItem; onBack: () => void }
     try {
       await api.postFormData(`/api/routes/${route.id}/upload`, fd);
       loadContents();
-      showNotice('Arquivo(s) enviados com sucesso.');
     } catch (err) {
-      showNotice(err instanceof ApiError ? err.message : 'Erro ao enviar arquivos.', 'error');
+      alert(err instanceof ApiError ? err.message : 'Erro ao enviar arquivos.');
     }
   }
 
   const totalMedicoes = useMemo(() => lines?.length || 0, [lines]);
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-6">
       <button
-        type="button"
         onClick={onBack}
-        className="text-sm font-semibold text-neutral-400 hover:text-white flex items-center gap-1.5 transition-colors cursor-pointer"
+        className="text-sm font-semibold text-slate-400 hover:text-slate-200 flex items-center gap-1.5 transition-colors"
       >
-        <ChevronLeft className="w-4 h-4" /> Voltar para o Catálogo de Rotas
+        <ChevronRight className="w-4 h-4 rotate-180" /> Voltar para o Catálogo de Rotas
       </button>
 
       <PageHeader
@@ -1382,37 +1381,40 @@ function RouteDetail({ route, onBack }: { route: RouteItem; onBack: () => void }
               {canCreate && (
                 <Button
                   variant="outline"
-                  onClick={() => {
-                    setCsvText('');
-                    setError(null);
-                    setImportModalOpen(true);
-                  }}
+                  onClick={() => { setCsvText(''); setError(null); setImportModalOpen(true); }}
+                  className="border-white/10 text-slate-200 hover:border-slate-500"
                 >
-                  <Upload className="w-4 h-4" /> Importar CSV
+                  <Upload className="w-4 h-4 mr-1.5" /> Importar CSV
                 </Button>
               )}
               <Button
                 variant="outline"
-                onClick={() => {
-                  window.location.href = `/api/routes/${route.id}/export`;
-                }}
+                onClick={() => { window.location.href = `/api/routes/${route.id}/export`; }}
+                className="border-white/10 text-slate-200 hover:border-red-500/40"
               >
-                <Download className="w-4 h-4 text-emerald-400" /> Exportar Rota (CSV)
+                <Download className="w-4 h-4 text-red-500 mr-1.5" /> Exportar Esta Rota (CSV)
               </Button>
               {canCreate && (
-                <Button onClick={openCreateLine}>
-                  <Plus className="w-4 h-4" /> Nova Medição
+                <Button
+                  onClick={openCreateLine}
+                  className="bg-red-600 hover:bg-red-500 text-white font-semibold shadow-lg shadow-red-600/20"
+                >
+                  <Plus className="w-4 h-4 mr-1.5" /> Nova Medição
                 </Button>
               )}
             </div>
           ) : (
             <div className="flex gap-2 flex-wrap">
-              <Button variant="outline" onClick={() => setFolderModalOpen(true)}>
-                <FolderPlus className="w-4 h-4 text-sky-400" /> Nova Pasta
+              <Button
+                variant="outline"
+                onClick={() => setFolderModalOpen(true)}
+                className="border-white/10 text-slate-200"
+              >
+                <FolderPlus className="w-4 h-4 mr-1.5 text-sky-400" /> Nova Pasta
               </Button>
               <label className="inline-flex">
                 <input type="file" multiple className="hidden" onChange={(e) => handleFileUpload(e.target.files)} />
-                <span className="h-10 px-4 rounded-xl bg-[#e20613] hover:bg-[#c80510] text-white text-sm font-semibold flex items-center gap-2 cursor-pointer transition-colors">
+                <span className="h-10 px-5 rounded-xl bg-red-600 hover:bg-red-500 text-white text-sm font-semibold flex items-center gap-2 cursor-pointer shadow-lg shadow-red-600/20 transition-all">
                   <Upload className="w-4 h-4" /> Enviar Arquivos
                 </span>
               </label>
@@ -1421,125 +1423,127 @@ function RouteDetail({ route, onBack }: { route: RouteItem; onBack: () => void }
         }
       />
 
-      {notice && (
-        <StatusNotice type={notice.type} message={notice.message} onDismiss={() => setNotice(null)} />
-      )}
-
-      <div className="border-b border-white/[0.08] pb-3">
-        <SegmentedControl
-          value={tab}
-          onChange={setTab}
-          options={[
-            { id: 'medicoes', label: 'Medições Técnicas', count: totalMedicoes },
-            { id: 'arquivos', label: 'Arquivos & Documentos' },
-          ]}
-        />
+      {/* Tabs */}
+      <div className="flex gap-2 border-b border-white/10 pb-3">
+        <button
+          onClick={() => setTab('medicoes')}
+          className={`px-5 py-2 rounded-xl text-sm font-bold transition-all ${
+            tab === 'medicoes'
+              ? 'bg-red-500/15 text-red-400 border border-red-500/30'
+              : 'text-slate-400 hover:text-slate-200 hover:bg-white/[0.04]'
+          }`}
+        >
+          Medições Técnicas ({totalMedicoes})
+        </button>
+        <button
+          onClick={() => setTab('arquivos')}
+          className={`px-5 py-2 rounded-xl text-sm font-bold transition-all ${
+            tab === 'arquivos'
+              ? 'bg-red-500/15 text-red-400 border border-red-500/30'
+              : 'text-slate-400 hover:text-slate-200 hover:bg-white/[0.04]'
+          }`}
+        >
+          Arquivos & Documentos
+        </button>
       </div>
 
       {tab === 'medicoes' ? (
         lines === null ? (
-          <div className="p-12 text-center text-sm text-neutral-400 flex items-center justify-center gap-2">
+          <div className="p-12 text-center text-sm text-slate-400 flex items-center justify-center gap-2">
             <div className="w-4 h-4 border-2 border-red-500 border-t-transparent rounded-full animate-spin" />
             Carregando medições...
           </div>
         ) : lines.length === 0 ? (
-          <Card className="p-12 text-center text-sm text-neutral-400">
-            <Activity className="w-10 h-10 mx-auto text-neutral-500 mb-3" />
-            <div className="font-semibold text-neutral-200">Nenhuma medição cadastrada para esta rota.</div>
-            <p className="text-xs text-neutral-500 mt-1">
-              Utilize os botões acima para cadastrar manualmente ou importar CSV.
-            </p>
+          <Card className="p-12 text-center text-sm text-slate-400 bg-[#0F1422]/60 border-white/10">
+            <Activity className="w-10 h-10 mx-auto text-slate-600 mb-3" />
+            <div className="font-semibold text-slate-300">Nenhuma medição cadastrada para esta rota.</div>
+            <p className="text-xs text-slate-500 mt-1">Utilize os botões acima para cadastrar manualmente ou importar CSV.</p>
           </Card>
         ) : (
-          <Card className="p-0 overflow-hidden">
-            <div className="overflow-x-auto">
-              <table className="w-full text-sm text-left">
-                <thead>
-                  <tr className="text-[10px] uppercase tracking-wider text-neutral-400 border-b border-white/[0.08] bg-white/[0.02]">
-                    <th className="px-4 py-3 font-bold">Data / Trecho</th>
-                    <th className="px-4 py-3 font-bold">Tipo Evento</th>
-                    <th className="px-4 py-3 font-bold">Caixa POP</th>
-                    <th className="px-4 py-3 font-bold">Tipo Cabo</th>
-                    <th className="px-4 py-3 font-bold">Medição</th>
-                    <th className="px-4 py-3 font-bold">Endereço / Referência</th>
-                    <th className="px-4 py-3 font-bold">Observações</th>
-                    <th className="px-4 py-3 text-right font-bold">Ações</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-white/[0.06]">
-                  {lines.map((l) => (
-                    <tr key={l.id} className="hover:bg-white/[0.03] transition-colors">
-                      <td className="px-4 py-3 font-semibold text-white whitespace-nowrap">
-                        {l.stretch_name}
-                      </td>
-                      <td className="px-4 py-3 whitespace-nowrap">
-                        {getEventBadge(l.event_type)}
-                      </td>
-                      <td className="px-4 py-3 text-neutral-300 whitespace-nowrap">
-                        <span className="px-2 py-0.5 rounded bg-white/[0.05] text-xs font-mono border border-white/10">
-                          {l.pop_box || '-'}
+          <Card className="overflow-x-auto bg-[#0F1422] border-white/10 rounded-2xl shadow-xl">
+            <table className="w-full text-sm text-left">
+              <thead>
+                <tr className="text-[10px] uppercase tracking-wider text-slate-400 border-b border-white/10 bg-white/[0.02]">
+                  <th className="px-4 py-3.5 font-bold">Data / Trecho</th>
+                  <th className="px-4 py-3.5 font-bold">Tipo Evento</th>
+                  <th className="px-4 py-3.5 font-bold">Caixa POP</th>
+                  <th className="px-4 py-3.5 font-bold">Tipo Cabo</th>
+                  <th className="px-4 py-3.5 font-bold">Medição</th>
+                  <th className="px-4 py-3.5 font-bold">Endereço / Referência</th>
+                  <th className="px-4 py-3.5 font-bold">Observações</th>
+                  <th className="px-4 py-3.5 text-right font-bold">Ações</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-white/5">
+                {lines.map((l) => (
+                  <tr key={l.id} className="hover:bg-white/[0.03] transition-colors group">
+                    <td className="px-4 py-3 font-semibold text-slate-100 whitespace-nowrap">
+                      {l.stretch_name}
+                    </td>
+                    <td className="px-4 py-3 whitespace-nowrap">
+                      {getEventBadge(l.event_type)}
+                    </td>
+                    <td className="px-4 py-3 text-slate-300 whitespace-nowrap">
+                      <span className="px-2 py-0.5 rounded bg-slate-800 text-xs font-mono border border-white/5">
+                        {l.pop_box || '-'}
+                      </span>
+                    </td>
+                    <td className="px-4 py-3 text-slate-300 whitespace-nowrap text-xs">
+                      {l.cable_type || '-'}
+                    </td>
+                    <td className="px-4 py-3 text-slate-200 font-mono font-medium text-xs whitespace-nowrap">
+                      {l.measurement || l.cable_type || '-'}
+                    </td>
+                    <td className="px-4 py-3 text-slate-400 text-xs max-w-xs truncate" title={l.address || ''}>
+                      {l.address ? (
+                        <span className="flex items-center gap-1">
+                          <MapPin className="w-3 h-3 text-slate-500 shrink-0" /> {l.address}
                         </span>
-                      </td>
-                      <td className="px-4 py-3 text-neutral-300 whitespace-nowrap text-xs">
-                        {l.cable_type || '-'}
-                      </td>
-                      <td className="px-4 py-3 text-neutral-200 font-mono font-medium text-xs whitespace-nowrap">
-                        {l.measurement || '-'}
-                      </td>
-                      <td className="px-4 py-3 text-neutral-400 text-xs max-w-xs truncate" title={l.address || ''}>
-                        {l.address ? (
-                          <span className="flex items-center gap-1">
-                            <MapPin className="w-3 h-3 text-neutral-500 shrink-0" /> {l.address}
-                          </span>
-                        ) : (
-                          '-'
+                      ) : '-'}
+                    </td>
+                    <td className="px-4 py-3 text-slate-400 text-xs max-w-xs truncate" title={l.notes || ''}>
+                      {l.notes || '-'}
+                    </td>
+                    <td className="px-4 py-3 text-right">
+                      <div className="flex items-center justify-end gap-1 opacity-80 group-hover:opacity-100 transition-opacity">
+                        {canEdit && (
+                          <button
+                            onClick={() => openEditLine(l)}
+                            title="Editar medição"
+                            className="w-8 h-8 rounded-lg flex items-center justify-center text-slate-400 hover:text-slate-200 hover:bg-white/[0.08] transition-colors"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
                         )}
-                      </td>
-                      <td className="px-4 py-3 text-neutral-400 text-xs max-w-xs truncate" title={l.notes || ''}>
-                        {l.notes || '-'}
-                      </td>
-                      <td className="px-4 py-3 text-right">
-                        <div className="flex items-center justify-end gap-1">
-                          {canEdit && (
-                            <button
-                              type="button"
-                              onClick={() => openEditLine(l)}
-                              title="Editar medição"
-                              className="w-8 h-8 rounded-lg flex items-center justify-center text-neutral-400 hover:text-white hover:bg-white/[0.08] transition-colors cursor-pointer"
-                            >
-                              <Pencil className="w-3.5 h-3.5" />
-                            </button>
-                          )}
-                          {canDelete && (
-                            <button
-                              type="button"
-                              onClick={() => deleteLine(l)}
-                              title="Excluir medição"
-                              className="w-8 h-8 rounded-lg flex items-center justify-center text-neutral-400 hover:text-red-400 hover:bg-red-500/12 transition-colors cursor-pointer"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                        {canDelete && (
+                          <button
+                            onClick={() => deleteLine(l)}
+                            title="Excluir medição"
+                            className="w-8 h-8 rounded-lg flex items-center justify-center text-slate-400 hover:text-red-400 hover:bg-red-500/10 transition-colors"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </Card>
         )
       ) : (
         <>
-          <div className="flex items-center gap-1.5 text-sm flex-wrap">
+          <div className="flex items-center gap-1.5 mb-4 text-sm flex-wrap p-2.5 bg-[#0F1422] rounded-xl border border-white/5">
             {crumbs.map((c, idx) => (
               <span key={idx} className="flex items-center gap-1.5">
-                {idx > 0 && <ChevronRight className="w-3.5 h-3.5 text-neutral-500" />}
+                {idx > 0 && <ChevronRight className="w-3.5 h-3.5 text-slate-500" />}
                 <button
-                  type="button"
                   onClick={() => goToCrumb(idx)}
-                  className={`flex items-center gap-1 transition-colors cursor-pointer ${
-                    idx === crumbs.length - 1 ? 'font-bold text-white' : 'text-neutral-400 hover:text-white'
+                  className={`flex items-center gap-1 transition-colors ${
+                    idx === crumbs.length - 1
+                      ? 'font-bold text-red-400'
+                      : 'text-slate-400 hover:text-slate-200'
                   }`}
                 >
                   {idx === 0 && <Home className="w-3.5 h-3.5" />} {c.name}
@@ -1549,40 +1553,35 @@ function RouteDetail({ route, onBack }: { route: RouteItem; onBack: () => void }
           </div>
 
           {loadingContents ? (
-            <Card className="p-12 text-center text-sm text-neutral-400 flex items-center justify-center gap-2">
-              <Loader2 className="w-4 h-4 animate-spin text-red-400" />
-              <span>Carregando estrutura de pastas e arquivos...</span>
+            <Card className="p-12 text-center text-sm text-slate-400 animate-pulse bg-[#0F1422]/60 border-white/10">
+              Carregando estrutura de pastas e arquivos...
             </Card>
           ) : folders.length === 0 && files.length === 0 ? (
-            <Card className="p-12 text-center text-sm text-neutral-400">
-              <FolderOpen className="w-10 h-10 mx-auto text-neutral-500 mb-3" />
-              <div className="font-semibold text-neutral-200">Pasta vazia.</div>
-              <p className="text-xs text-neutral-500 mt-1">
-                Crie pastas ou envie arquivos KMZ, relatórios e croquis desta rota.
-              </p>
+            <Card className="p-12 text-center text-sm text-slate-400 bg-[#0F1422]/60 border-white/10">
+              <FolderOpen className="w-10 h-10 mx-auto text-slate-600 mb-3" />
+              <div className="font-semibold text-slate-300">Pasta vazia.</div>
+              <p className="text-xs text-slate-500 mt-1">Crie pastas ou envie arquivos KMZ, relatórios e croquis desta rota.</p>
             </Card>
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
               {folders.map((f) => (
-                <Card key={`f-${f.id}`} className="p-4 flex items-center gap-3 group">
-                  <button
-                    type="button"
-                    onClick={() => enterFolder(f)}
-                    className="flex items-center gap-3 flex-1 min-w-0 text-left cursor-pointer"
-                  >
-                    <FolderOpen className="w-7 h-7 text-sky-400 shrink-0" />
+                <Card
+                  key={`f-${f.id}`}
+                  className="p-4 flex items-center gap-3 bg-[#0F1422] border-white/10 hover:border-red-500/40 transition-all group"
+                >
+                  <button onClick={() => enterFolder(f)} className="flex items-center gap-3 flex-1 min-w-0 text-left">
+                    <FolderOpen className="w-8 h-8 text-sky-400 shrink-0" />
                     <div className="min-w-0">
-                      <div className="font-semibold text-sm text-white group-hover:text-red-400 transition-colors truncate">
+                      <div className="font-semibold text-sm text-slate-200 group-hover:text-red-400 transition-colors truncate">
                         {f.name}
                       </div>
-                      <div className="text-[11px] text-neutral-500">Pasta técnica</div>
+                      <div className="text-[11px] text-slate-500">Pasta técnica</div>
                     </div>
                   </button>
                   <button
-                    type="button"
                     onClick={() => deleteFolder(f)}
                     title="Excluir pasta"
-                    className="w-8 h-8 rounded-lg flex items-center justify-center text-neutral-400 hover:text-red-400 hover:bg-red-500/12 opacity-65 sm:opacity-35 sm:group-hover:opacity-100 transition-opacity cursor-pointer"
+                    className="w-8 h-8 rounded-lg flex items-center justify-center text-slate-400 hover:text-red-400 hover:bg-red-500/10 opacity-0 group-hover:opacity-100 transition-opacity"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
@@ -1590,11 +1589,14 @@ function RouteDetail({ route, onBack }: { route: RouteItem; onBack: () => void }
               ))}
 
               {files.map((f) => (
-                <Card key={`file-${f.id}`} className="p-4 flex items-center gap-3">
-                  <File className="w-7 h-7 text-neutral-400 shrink-0" />
+                <Card
+                  key={`file-${f.id}`}
+                  className="p-4 flex items-center gap-3 bg-[#0F1422] border-white/10 hover:border-white/20 transition-all group"
+                >
+                  <File className="w-8 h-8 text-slate-400 shrink-0" />
                   <div className="min-w-0 flex-1">
-                    <div className="font-semibold text-sm text-white truncate">{f.filename}</div>
-                    <div className="text-[11px] text-neutral-400">
+                    <div className="font-semibold text-sm text-slate-200 truncate">{f.filename}</div>
+                    <div className="text-[11px] text-slate-400">
                       {formatBytes(f.filesize)} · {f.uploaded_at || ''}
                     </div>
                   </div>
@@ -1603,30 +1605,25 @@ function RouteDetail({ route, onBack }: { route: RouteItem; onBack: () => void }
                       type="button"
                       disabled={subOtdrLoadingId === f.id}
                       onClick={() => analyzeRoutePdf(f)}
-                      title="Analisar curva OTDR"
-                      className="w-8 h-8 rounded-lg flex items-center justify-center text-emerald-400 hover:text-emerald-300 hover:bg-emerald-500/15 transition-colors disabled:opacity-50 cursor-pointer"
+                      title="Analisar curva OTDR com Play"
+                      className="w-8 h-8 rounded-lg flex items-center justify-center text-emerald-400 hover:text-emerald-300 hover:bg-emerald-500/15 transition-colors disabled:opacity-50"
                     >
-                      {subOtdrLoadingId === f.id ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      ) : (
-                        <Play className="w-3.5 h-3.5 fill-current" />
-                      )}
+                      <Play className="w-3.5 h-3.5 fill-current" />
                     </button>
                   )}
                   <a
                     href={`/uploads/${f.filepath}`}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="w-8 h-8 rounded-lg flex items-center justify-center text-neutral-400 hover:text-white hover:bg-white/[0.08] transition-colors"
+                    className="w-8 h-8 rounded-lg flex items-center justify-center text-slate-400 hover:text-slate-100 hover:bg-white/[0.08] transition-colors"
                     title="Baixar arquivo"
                   >
                     <Download className="w-3.5 h-3.5" />
                   </a>
                   <button
-                    type="button"
                     onClick={() => deleteFile(f)}
                     title="Excluir arquivo"
-                    className="w-8 h-8 rounded-lg flex items-center justify-center text-neutral-400 hover:text-red-400 hover:bg-red-500/12 transition-colors cursor-pointer"
+                    className="w-8 h-8 rounded-lg flex items-center justify-center text-slate-400 hover:text-red-400 hover:bg-red-500/10 transition-colors"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
@@ -1644,18 +1641,22 @@ function RouteDetail({ route, onBack }: { route: RouteItem; onBack: () => void }
         title={editingLine ? 'Editar Medição Técnica' : 'Nova Medição Técnica'}
         footer={
           <>
-            <Button variant="ghost" onClick={() => setLineModalOpen(false)}>
+            <Button variant="ghost" onClick={() => setLineModalOpen(false)} className="text-slate-400">
               Cancelar
             </Button>
-            <Button onClick={submitLine} disabled={isSaving}>
+            <Button
+              onClick={submitLine}
+              disabled={isSaving}
+              className="bg-red-600 hover:bg-red-500 text-white font-semibold"
+            >
               {isSaving ? 'Salvando...' : 'Salvar Medição'}
             </Button>
           </>
         }
       >
         {error && (
-          <div className="mb-4">
-            <StatusNotice type="error" message={error} onDismiss={() => setError(null)} />
+          <div className="mb-4 rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-400">
+            {error}
           </div>
         )}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -1664,12 +1665,14 @@ function RouteDetail({ route, onBack }: { route: RouteItem; onBack: () => void }
               value={lineForm.stretch_name}
               onChange={(e) => setLineForm((f) => ({ ...f, stretch_name: e.target.value }))}
               placeholder="Ex: 20/10/2026 - Trecho A"
+              className="bg-[#090D16] border-white/10 text-slate-100"
             />
           </Field>
           <Field label="Tipo de Evento / Ocorrência">
             <Select
               value={lineForm.event_type}
               onChange={(e) => setLineForm((f) => ({ ...f, event_type: e.target.value }))}
+              className="bg-[#090D16] border-white/10 text-slate-100"
             >
               <option value="RAL">RAL</option>
               <option value="REC">REC</option>
@@ -1683,6 +1686,7 @@ function RouteDetail({ route, onBack }: { route: RouteItem; onBack: () => void }
               value={lineForm.pop_box}
               onChange={(e) => setLineForm((f) => ({ ...f, pop_box: e.target.value }))}
               placeholder="Ex: CX-04 / POP_CENTRO"
+              className="bg-[#090D16] border-white/10 text-slate-100"
             />
           </Field>
           <Field label="Tipo de Cabo / Tecnologia">
@@ -1690,6 +1694,7 @@ function RouteDetail({ route, onBack }: { route: RouteItem; onBack: () => void }
               value={lineForm.cable_type}
               onChange={(e) => setLineForm((f) => ({ ...f, cable_type: e.target.value }))}
               placeholder="Ex: Fibra 72 FO / HFC / Drop"
+              className="bg-[#090D16] border-white/10 text-slate-100"
             />
           </Field>
           <div className="sm:col-span-2">
@@ -1698,6 +1703,7 @@ function RouteDetail({ route, onBack }: { route: RouteItem; onBack: () => void }
                 value={lineForm.measurement}
                 onChange={(e) => setLineForm((f) => ({ ...f, measurement: e.target.value }))}
                 placeholder="Ex: 145 metros / -18.4 dBm / 1.8 km"
+                className="bg-[#090D16] border-white/10 text-slate-100"
               />
             </Field>
           </div>
@@ -1707,6 +1713,7 @@ function RouteDetail({ route, onBack }: { route: RouteItem; onBack: () => void }
                 value={lineForm.address}
                 onChange={(e) => setLineForm((f) => ({ ...f, address: e.target.value }))}
                 placeholder="Ex: Av. Presidente Vargas, 1200 - Posto Shell"
+                className="bg-[#090D16] border-white/10 text-slate-100"
               />
             </Field>
           </div>
@@ -1717,6 +1724,7 @@ function RouteDetail({ route, onBack }: { route: RouteItem; onBack: () => void }
                 value={lineForm.notes}
                 onChange={(e) => setLineForm((f) => ({ ...f, notes: e.target.value }))}
                 placeholder="Detalhes de emenda, atenuação, fibra rompida ou intervenção realizada..."
+                className="bg-[#090D16] border-white/10 text-slate-100"
               />
             </Field>
           </div>
@@ -1730,24 +1738,28 @@ function RouteDetail({ route, onBack }: { route: RouteItem; onBack: () => void }
         title="Importar Medições em Lote (CSV)"
         footer={
           <>
-            <Button variant="ghost" onClick={() => setImportModalOpen(false)}>
+            <Button variant="ghost" onClick={() => setImportModalOpen(false)} className="text-slate-400">
               Cancelar
             </Button>
-            <Button onClick={submitImport} disabled={isSaving}>
+            <Button
+              onClick={submitImport}
+              disabled={isSaving}
+              className="bg-red-600 hover:bg-red-500 text-white font-semibold"
+            >
               {isSaving ? 'Processando Importação...' : 'Importar Dados'}
             </Button>
           </>
         }
       >
         {error && (
-          <div className="mb-4">
-            <StatusNotice type="error" message={error} onDismiss={() => setError(null)} />
+          <div className="mb-4 rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-400">
+            {error}
           </div>
         )}
         <div className="space-y-3">
-          <div className="p-3 bg-red-500/10 border border-red-500/20 rounded-xl text-xs text-neutral-300">
+          <div className="p-3 bg-red-500/10 border border-red-500/20 rounded-xl text-xs text-slate-300">
             <div className="font-bold text-red-400 mb-1">Estrutura das Colunas (separadas por ponto-e-vírgula):</div>
-            <code className="text-neutral-200 block font-mono">
+            <code className="text-slate-200 block font-mono">
               Data/Trecho;Caixa POP;Tipo de Cabo;Observações;Endereço;Tipo Evento;Medição
             </code>
           </div>
@@ -1757,7 +1769,7 @@ function RouteDetail({ route, onBack }: { route: RouteItem; onBack: () => void }
               value={csvText}
               onChange={(e) => setCsvText(e.target.value)}
               placeholder="20/10/2026;POP-01;Fibra 72 FO;Medição nominal;Av. Brasil, 500;RAL;180m&#10;20/10/2026;POP-02;Fibra 36 FO;Atenuação corrigida;Rua das Flores, 80;REC;-19.2 dBm"
-              className="font-mono text-xs"
+              className="bg-[#090D16] border-white/10 text-slate-100 font-mono text-xs"
             />
           </Field>
         </div>
@@ -1770,10 +1782,10 @@ function RouteDetail({ route, onBack }: { route: RouteItem; onBack: () => void }
         title="Criar Nova Pasta Técnica"
         footer={
           <>
-            <Button variant="ghost" onClick={() => setFolderModalOpen(false)}>
+            <Button variant="ghost" onClick={() => setFolderModalOpen(false)} className="text-slate-400">
               Cancelar
             </Button>
-            <Button onClick={submitFolder}>
+            <Button onClick={submitFolder} className="bg-red-600 hover:bg-red-500 text-white font-semibold">
               Criar Pasta
             </Button>
           </>
@@ -1784,15 +1796,96 @@ function RouteDetail({ route, onBack }: { route: RouteItem; onBack: () => void }
             value={folderName}
             onChange={(e) => setFolderName(e.target.value)}
             placeholder="Ex: Croquis_KMZ / Relatorios_OTDR"
+            className="bg-[#090D16] border-white/10 text-slate-100"
           />
         </Field>
       </Modal>
 
-      <OtdrResultModal
+      <Modal
         open={showSubOtdrModal}
         onClose={() => setShowSubOtdrModal(false)}
-        result={subOtdrResult}
-      />
+        title={`Análise da Curva OTDR — ${subOtdrResult?.filename || ''}`}
+        footer={
+          <Button onClick={() => setShowSubOtdrModal(false)} className="bg-emerald-600 hover:bg-emerald-500 text-white font-semibold">
+            Fechar
+          </Button>
+        }
+      >
+        {subOtdrResult && (
+          <div className="space-y-4 text-xs text-slate-200 max-h-[70vh] overflow-y-auto pr-1">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              <div className="bg-white/[0.04] border border-white/10 rounded-xl p-2.5">
+                <div className="text-[10px] text-slate-400 uppercase">Comprimento</div>
+                <div className="font-bold text-white mt-0.5">{subOtdrResult.summary?.wavelength}</div>
+              </div>
+              <div className="bg-white/[0.04] border border-white/10 rounded-xl p-2.5">
+                <div className="text-[10px] text-slate-400 uppercase">Distância Total</div>
+                <div className="font-bold text-white mt-0.5">{subOtdrResult.summary?.total_distance}</div>
+              </div>
+              <div className="bg-white/[0.04] border border-white/10 rounded-xl p-2.5">
+                <div className="text-[10px] text-slate-400 uppercase">Perda Total</div>
+                <div className="font-bold text-white mt-0.5">{subOtdrResult.summary?.total_loss}</div>
+              </div>
+              <div className="bg-white/[0.04] border border-white/10 rounded-xl p-2.5">
+                <div className="text-[10px] text-slate-400 uppercase">Atenuação Média</div>
+                <div className="font-bold text-white mt-0.5">{subOtdrResult.summary?.avg_attenuation}</div>
+              </div>
+            </div>
+
+            <div className="bg-amber-500/10 border border-amber-500/30 rounded-xl p-3 space-y-1.5">
+              <div className="font-bold text-amber-300 uppercase text-[11px]">Possíveis Problemas de Atenuação</div>
+              {(subOtdrResult.attenuation_issues || []).map((msg: string, i: number) => (
+                <div key={i} className="text-amber-100">• {msg}</div>
+              ))}
+            </div>
+
+            <div className="bg-sky-500/10 border border-sky-500/30 rounded-xl p-3 space-y-1.5">
+              <div className="font-bold text-sky-300 uppercase text-[11px]">Pontos de Troca de Cabos</div>
+              {(subOtdrResult.cable_change_points || []).map((msg: string, i: number) => (
+                <div key={i} className="text-sky-100">• {msg}</div>
+              ))}
+            </div>
+
+            <div>
+              <div className="font-bold text-slate-300 uppercase text-[11px] mb-2">
+                Tabela com as Medições do Anexo ({subOtdrResult.measurements?.length || 0} eventos)
+              </div>
+              {subOtdrResult.measurements?.length > 0 ? (
+                <div className="overflow-x-auto border border-white/10 rounded-xl">
+                  <table className="w-full text-left border-collapse text-[11px]">
+                    <thead>
+                      <tr className="bg-white/[0.05] text-slate-300 border-b border-white/10">
+                        <th className="py-2 px-2.5">Evento</th>
+                        <th className="py-2 px-2.5">Distância</th>
+                        <th className="py-2 px-2.5">Tipo</th>
+                        <th className="py-2 px-2.5">Perda</th>
+                        <th className="py-2 px-2.5">Refletância</th>
+                        <th className="py-2 px-2.5">Atenuação</th>
+                        <th className="py-2 px-2.5">Status</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {subOtdrResult.measurements.map((row: any, idx: number) => (
+                        <tr key={idx} className="border-b border-white/5 hover:bg-white/[0.03]">
+                          <td className="py-1.5 px-2.5 font-mono">#{row.evento}</td>
+                          <td className="py-1.5 px-2.5 font-mono">{row.distancia}</td>
+                          <td className="py-1.5 px-2.5">{row.tipo}</td>
+                          <td className="py-1.5 px-2.5 font-mono">{row.perda_db}</td>
+                          <td className="py-1.5 px-2.5 font-mono">{row.refletancia_db}</td>
+                          <td className="py-1.5 px-2.5 font-mono">{row.atenuacao_db_km}</td>
+                          <td className="py-1.5 px-2.5 font-semibold">{row.status}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <div className="text-slate-400 italic">Nenhuma linha numérica de eventos encontrada no PDF.</div>
+              )}
+            </div>
+          </div>
+        )}
+      </Modal>
     </div>
   );
 }
