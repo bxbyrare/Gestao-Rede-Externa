@@ -20533,16 +20533,20 @@ def _sir_canonical_header(header_cell):
     mapping = {
         "numrecup": "Num.Recup.",
         "norecup": "Num.Recup.",
+        "nrecup": "Num.Recup.",
         "numrec": "Num.Recup.",
         "numerorecup": "Num.Recup.",
         "recup": "Num.Recup.",
         "cfexec": "CF Exec.",
         "cfexecucao": "CF Exec.",
+        "centrofuncional": "CF Exec.",
         "cf": "CF Exec.",
         "tiporal": "Tipo Ral",
         "tipo": "Tipo Ral",
         "designacao": "Designação",
         "abertura": "Abertura",
+        "dtabertura": "Abertura",
+        "dataabertura": "Abertura",
         "duracao": "Duração",
         "anorm": "Anorm.",
         "resp": "Resp.",
@@ -20711,6 +20715,8 @@ def api_grafana_sir_ingest():
     body_rec_rows = body.get('rec_rows') if isinstance(body.get('rec_rows'), list) else []
     body_ral_rows = body.get('ral_rows') if isinstance(body.get('ral_rows'), list) else []
     body_rows = body.get('rows') if isinstance(body.get('rows'), list) else []
+    has_ral_table = bool(body.get('has_ral_table'))
+    has_rec_table = bool(body.get('has_rec_table'))
 
     if (not isinstance(html, str) or not html.strip()) and not body_rec_rows and not body_ral_rows and not body_rows:
         return jsonify({"error": "HTML do SIR vazio."}), 400
@@ -20720,30 +20726,32 @@ def api_grafana_sir_ingest():
     if not raw_rows and not body_rec_rows and not body_ral_rows and not body_rows:
         return jsonify({"error": "Nenhuma tabela encontrada no HTML do SIR."}), 400
 
-    ral_rows, rec_rows = _sir_table_rows_to_dicts(raw_rows) if raw_rows else ([], [])
-
+    # Prioriza filas separadas (ral_rows / rec_rows) com os mesmos critérios da base manual
+    ral_rows = []
+    rec_rows = []
     if body_ral_rows:
-        ral_extra, _ = _sir_table_rows_to_dicts(body_ral_rows, default_kind="RAL")
-        if len(ral_extra) > len(ral_rows):
-            ral_rows = ral_extra
+        ral_rows, _ = _sir_table_rows_to_dicts(body_ral_rows, default_kind="RAL")
     if body_rec_rows:
-        _, rec_extra = _sir_table_rows_to_dicts(body_rec_rows, default_kind="REC")
-        if len(rec_extra) > len(rec_rows):
-            rec_rows = rec_extra
+        _, rec_rows = _sir_table_rows_to_dicts(body_rec_rows, default_kind="REC")
 
-    if not ral_rows and not rec_rows and body_rows:
-        ral_from_rows, rec_from_rows = _sir_table_rows_to_dicts(body_rows)
-        ral_rows = ral_from_rows
-        rec_rows = rec_from_rows
-        if not raw_rows:
-            raw_rows = body_rows
+    # Fallback para HTML/rows combinados apenas para o tipo que não veio separado
+    if (not ral_rows or not rec_rows) and (raw_rows or body_rows):
+        combined_src = raw_rows if raw_rows else body_rows
+        ral_fb, rec_fb = _sir_table_rows_to_dicts(combined_src)
+        if not ral_rows:
+            ral_rows = ral_fb
+        if not rec_rows:
+            rec_rows = rec_fb
 
-    # Separa linhas RAL (inclui QUALIDADE) e REC
+    # Separa linhas RAL (inclui QUALIDADE) e REC usando exatamente o parser da base manual
     parsed_local = {}
     if ral_rows:
         _parse_grafana_rows_to_tickets(ral_rows, "RAL", parsed_local)
     if rec_rows:
         _parse_grafana_rows_to_tickets(rec_rows, "REC", parsed_local)
+
+    has_ral_collected = bool(ral_rows or has_ral_table or any(v.get("ticket_type") == "RAL" for v in parsed_local.values()))
+    has_rec_collected = bool(rec_rows or has_rec_table or any(v.get("ticket_type") == "REC" for v in parsed_local.values()))
 
     cfs_local = sorted({v.get("cf") for v in parsed_local.values() if v.get("cf")})
 
@@ -20756,6 +20764,8 @@ def api_grafana_sir_ingest():
         "ts": now_brt,
         "cfs": set(cfs_local),
         "tickets": parsed_local,
+        "has_ral": has_ral_collected,
+        "has_rec": has_rec_collected,
         "name": c_name,
         "kind": c_kind,
         "net": c_net,
@@ -20766,10 +20776,18 @@ def api_grafana_sir_ingest():
 
     # Mescla todos os coletores ativos por CF (coletor mais recente prevalece na sua CF)
     merged_tickets = {}
+    target_types = set()
     ordered_collectors = sorted(GRAFANA_COLLECTOR_BUFFERS.values(), key=lambda x: x["ts"])
     for c_info in ordered_collectors:
+        if c_info.get("has_ral"):
+            target_types.add("RAL")
+        if c_info.get("has_rec"):
+            target_types.add("REC")
         for tkey, tval in c_info["tickets"].items():
             merged_tickets[tkey] = tval
+
+    if not target_types:
+        target_types = {"RAL", "REC"}
 
     if not merged_tickets:
         return jsonify({
@@ -20797,7 +20815,7 @@ def api_grafana_sir_ingest():
         if not locked:
             return jsonify({"error": "Sincronização em andamento."}), 409
 
-        batch_res = _apply_grafana_ticket_batch(cur, merged_tickets, {"RAL", "REC"}, now_brt)
+        batch_res = _apply_grafana_ticket_batch(cur, merged_tickets, target_types, now_brt)
         collector_label = "robo"
         cur.execute("""
             INSERT INTO grafana_sync_meta (

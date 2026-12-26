@@ -393,9 +393,16 @@ function cleanFilterFields(form, tipoTarget) {
       low.includes('segmento') ||
       low.includes('abertura') ||
       low.includes('data') ||
-      low.startsWith('dt')
+      low.startsWith('dt') ||
+      low.includes('responsavel') ||
+      low.includes('prioridade') ||
+      low.includes('tecnico')
     ) {
       fields[k] = '';
+    } else if (low === 'durini' || low === 'durfim') {
+      fields[k] = '0';
+    } else if (low === 'n_assumidos') {
+      fields[k] = 'N';
     } else if (low.includes('receb')) {
       fields[k] = v || 'on';
     } else if (low.includes('ocult') || low.includes('meus') || low.includes('enviad')) {
@@ -406,10 +413,19 @@ function cleanFilterFields(form, tipoTarget) {
   }
 
   for (const [selName, opts] of Object.entries(form.selects || {})) {
-    if (selName === 'indic_tipo_recup' || selName.toLowerCase().includes('tipo') || opts.some((o) => /^(RAL|REC)$/i.test(o))) {
+    const selLow = selName.toLowerCase();
+    if (selName === 'indic_tipo_recup' || selLow.includes('tipo') || opts.some((o) => /^(RAL|REC)$/i.test(o))) {
       const match = opts.find((o) => o.toUpperCase() === tipoTarget) || tipoTarget;
       fields[selName] = match;
-    } else if (selName.toLowerCase().includes('cf') || selName.toLowerCase().includes('centro')) {
+    } else if (
+      selLow.includes('cf') ||
+      selLow.includes('centro') ||
+      selLow.includes('regional') ||
+      selLow.includes('area') ||
+      selLow.includes('responsavel') ||
+      selLow.includes('prioridade') ||
+      selLow.includes('tecnico')
+    ) {
       fields[selName] = '';
     }
   }
@@ -545,84 +561,49 @@ async function fetchSirTasksHtml(baseUrl, logs) {
   const domRows = [];
   let totalTables = 0;
 
-  // 0) Lê abas SIR já abertas no navegador (DOM real)
-  let openRecFrame = null;
-  let openRalFrame = null;
-  try {
-    if (chrome.tabs && chrome.scripting) {
-      const originPattern = `${new URL(baseUrl).origin}/*`;
-      const tabs = await chrome.tabs.query({ url: [originPattern, 'http://10.13.54.150:20020/*'] });
-      for (const tab of tabs) {
-        if (!tab?.id) continue;
-        const framesDom = await readSirTabDom(tab.id);
-        for (const fr of framesDom) {
-          if (!fr.html || isLoginPage(fr.html) || !hasSirTaskTable(fr.html)) continue;
-          const c = countTasksFromHtml(fr.html);
-          if (!openRecFrame && c.rec > 0) {
-            openRecFrame = fr;
-            logs.push(`REC lida da aba aberta (tab ${tab.id}): ${c.rec} REC`);
+  // 1) Coleta REC explicitamente via filtro limpo (padrão da base manual: todas as CFs)
+  let recHtml = null;
+  const recFiltro = await fetchTipoViaFiltro(baseUrl, 'REC', logs);
+  if (recFiltro.loginRequired) {
+    return { loginRequired: true, html: '', domRows: [], recRows: [], ralRows: [], hasRecTable: false, hasRalTable: false };
+  }
+  recHtml = recFiltro.html;
+  const recCheck1 = recHtml ? countTasksFromHtml(recHtml) : { rec: 0, qual: 0 };
+  if (!recHtml || recCheck1.rec === 0) {
+    for (const recUrl of [
+      `${baseUrl}${REC_PATH}?indic_tipo_recup=REC&responsavel=&respCF=&dataIni=&dataFim=&prioridade=&durIni=0&durFim=0&tecnico=&n_assumidos=N&cliente=`,
+      `${baseUrl}${REC_PATH}?indic_tipo_recup=REC`,
+      `${baseUrl}${REC_PATH}`,
+    ]) {
+      try {
+        const recRes = await sirFetch(recUrl, {}, logs);
+        if (recRes.loginFlag) return { loginRequired: true, html: '', domRows: [], recRows: [], ralRows: [], hasRecTable: false, hasRalTable: false };
+        if (hasSirTaskTable(recRes.html)) {
+          const c = countTasksFromHtml(recRes.html);
+          if (c.rec > 0) {
+            recHtml = recRes.html;
+            break;
           }
-          if (!openRalFrame && (c.ral + c.qual) > 0) {
-            openRalFrame = fr;
-            logs.push(`RAL lida da aba aberta (tab ${tab.id}): ${c.ral} RAL / ${c.qual} QUAL`);
-          }
+          if (!recHtml) recHtml = recRes.html;
         }
-      }
-    }
-  } catch { /* ignore */ }
-
-  // 1) Coleta REC explicitamente via filtro (não depende da aba que o usuário deixou selecionada no SIR)
-  let recHtml = openRecFrame ? openRecFrame.html : null;
-  if (openRecFrame?.rows?.length) domRows.push(...openRecFrame.rows);
-  if (!recHtml) {
-    const recFiltro = await fetchTipoViaFiltro(baseUrl, 'REC', logs);
-    if (recFiltro.loginRequired) {
-      return { loginRequired: true, html: '', domRows: [] };
-    }
-    recHtml = recFiltro.html;
-    const recCheck1 = recHtml ? countTasksFromHtml(recHtml) : { rec: 0, qual: 0 };
-    if (!recHtml || recCheck1.rec === 0) {
-      for (const recUrl of [
-        `${baseUrl}${REC_PATH}?indic_tipo_recup=REC`,
-        `${baseUrl}${REC_PATH}`,
-      ]) {
-        try {
-          const recRes = await sirFetch(recUrl, {}, logs);
-          if (recRes.loginFlag) return { loginRequired: true, html: '', domRows: [] };
-          if (hasSirTaskTable(recRes.html)) {
-            const c = countTasksFromHtml(recRes.html);
-            if (c.rec > 0) {
-              recHtml = recRes.html;
-              break;
-            }
-            if (!recHtml) recHtml = recRes.html;
-          }
-        } catch { /* ignore */ }
-      }
-    }
-    if (!recHtml || countTasksFromHtml(recHtml).rec === 0) {
-      const hiddenRec = await collectTipoViaHiddenTab(baseUrl, 'REC', logs);
-      if (hiddenRec) {
-        recHtml = hiddenRec.html;
-        if (hiddenRec.rows?.length) domRows.push(...hiddenRec.rows);
-      }
+      } catch { /* ignore */ }
     }
   }
-  if (recHtml && hasSirTaskTable(recHtml)) {
-    collectedParts.push(recHtml);
-    totalTables += extractFormStats(recHtml).tableCount;
+  if (!recHtml || countTasksFromHtml(recHtml).rec === 0) {
+    const hiddenRec = await collectTipoViaHiddenTab(baseUrl, 'REC', logs);
+    if (hiddenRec) {
+      recHtml = hiddenRec.html;
+      if (hiddenRec.rows?.length) domRows.push(...hiddenRec.rows);
+    }
   }
 
-  // 2) Coleta RAL (+ QUALIDADE) explicitamente via filtro -> indic_tipo_recup=RAL
-  let ralHtml = openRalFrame ? openRalFrame.html : null;
-  if (openRalFrame?.rows?.length) domRows.push(...openRalFrame.rows);
-  if (!ralHtml) {
-    const ralFiltro = await fetchTipoViaFiltro(baseUrl, 'RAL', logs);
-    if (ralFiltro.loginRequired) {
-      return { loginRequired: true, html: '', domRows: [] };
-    }
-    ralHtml = ralFiltro.html;
+  // 2) Coleta RAL (+ QUALIDADE) explicitamente via filtro limpo -> indic_tipo_recup=RAL
+  let ralHtml = null;
+  const ralFiltro = await fetchTipoViaFiltro(baseUrl, 'RAL', logs);
+  if (ralFiltro.loginRequired) {
+    return { loginRequired: true, html: '', domRows: [], recRows: [], ralRows: [], hasRecTable: false, hasRalTable: false };
   }
+  ralHtml = ralFiltro.html;
 
   // Garante que ralHtml realmente contém linhas RAL/QUALIDADE; se não, consulta direto listaDeTarefasItensRecebidosRAL.cfm
   const ralCountsCheck = ralHtml ? countTasksFromHtml(ralHtml) : { ral: 0, qual: 0 };
@@ -665,7 +646,7 @@ async function fetchSirTasksHtml(baseUrl, logs) {
     } catch { /* ignore */ }
   }
 
-  // Fallback final: abre aba oculta no navegador e seleciona RAL direto no filtro real
+  // Fallback: aba oculta no navegador
   const ralCheckFinal = ralHtml ? countTasksFromHtml(ralHtml) : { ral: 0, qual: 0 };
   if (!ralHtml || (ralCheckFinal.ral + ralCheckFinal.qual === 0)) {
     const hiddenRal = await collectTipoViaHiddenTab(baseUrl, 'RAL', logs);
@@ -675,12 +656,67 @@ async function fetchSirTasksHtml(baseUrl, logs) {
     }
   }
 
+  // 3) Último fallback: lê aba SIR aberta no navegador somente para o tipo que ainda não retornou
+  let openRecFrame = null;
+  let openRalFrame = null;
+  if (!recHtml || !ralHtml) {
+    try {
+      if (chrome.tabs && chrome.scripting) {
+        const originPattern = `${new URL(baseUrl).origin}/*`;
+        const tabs = await chrome.tabs.query({ url: [originPattern, 'http://10.13.54.150:20020/*'] });
+        for (const tab of tabs) {
+          if (!tab?.id) continue;
+          const framesDom = await readSirTabDom(tab.id);
+          for (const fr of framesDom) {
+            if (!fr.html || isLoginPage(fr.html) || !hasSirTaskTable(fr.html)) continue;
+            const c = countTasksFromHtml(fr.html);
+            if (!recHtml && !openRecFrame && c.rec > 0) {
+              openRecFrame = fr;
+              recHtml = fr.html;
+              if (fr.rows?.length) domRows.push(...fr.rows);
+              logs.push(`REC lida via fallback da aba aberta (tab ${tab.id}): ${c.rec} REC`);
+            }
+            if (!ralHtml && !openRalFrame && (c.ral + c.qual) > 0) {
+              openRalFrame = fr;
+              ralHtml = fr.html;
+              if (fr.rows?.length) domRows.push(...fr.rows);
+              logs.push(`RAL lida via fallback da aba aberta (tab ${tab.id}): ${c.ral} RAL / ${c.qual} QUAL`);
+            }
+          }
+        }
+      }
+    } catch { /* ignore */ }
+  }
+
+  const hasRecTable = Boolean(recHtml && hasSirTaskTable(recHtml));
+  const hasRalTable = Boolean(ralHtml && hasSirTaskTable(ralHtml));
+
+  if (hasRecTable) {
+    collectedParts.push(recHtml);
+    totalTables += extractFormStats(recHtml).tableCount;
+  }
   if (ralHtml) {
     collectedParts.push(ralHtml);
     totalTables += extractFormStats(ralHtml).tableCount;
   }
 
-  return { loginRequired: false, html: collectedParts.join('\n'), domRows, tableCount: totalTables };
+  const recRows = openRecFrame?.rows?.length
+    ? openRecFrame.rows
+    : (recHtml ? extractSirRowsFromHtml(recHtml) : []);
+  const ralRows = openRalFrame?.rows?.length
+    ? openRalFrame.rows
+    : (ralHtml ? extractSirRowsFromHtml(ralHtml) : []);
+
+  return {
+    loginRequired: false,
+    html: collectedParts.join('\n'),
+    domRows,
+    recRows,
+    ralRows,
+    hasRecTable,
+    hasRalTable,
+    tableCount: totalTables,
+  };
 }
 
 function splitSirTableRows(html) {
@@ -719,6 +755,43 @@ function extractSirRowsFromHtml(html) {
     }
   }
   return rows;
+}
+
+function countTasksFromRows(recRows, ralRows, fallbackHtml) {
+  const recIds = new Set();
+  const ralIds = new Set();
+  const qualIds = new Set();
+  const assocIds = new Set();
+
+  const extractTicketKey = (txt, prefix) => {
+    const mFull = txt.match(/\b(?:RAL|REC)-\d{3,10}\/\d{4}\b/);
+    if (mFull) return mFull[0];
+    const mNum = txt.match(/\b\d{4,10}\/\d{4}\b/);
+    if (mNum) return `${prefix}-${mNum[0]}`;
+    return null;
+  };
+
+  for (const cells of (recRows || [])) {
+    const txt = (Array.isArray(cells) ? cells.join(' ') : Object.values(cells || {}).join(' ')).toUpperCase();
+    const id = extractTicketKey(txt, 'REC');
+    if (!id) continue;
+    recIds.add(id);
+    if (txt.includes('ASSOC')) assocIds.add(id);
+  }
+
+  for (const cells of (ralRows || [])) {
+    const txt = (Array.isArray(cells) ? cells.join(' ') : Object.values(cells || {}).join(' ')).toUpperCase();
+    const id = extractTicketKey(txt, 'RAL');
+    if (!id) continue;
+    if (txt.includes('ASSOC')) assocIds.add(id);
+    if (txt.includes('QUALIDADE') || txt.includes('QUAL.')) qualIds.add(id);
+    else ralIds.add(id);
+  }
+
+  if (recIds.size === 0 && ralIds.size === 0 && qualIds.size === 0 && fallbackHtml) {
+    return countTasksFromHtml(fallbackHtml);
+  }
+  return { ral: ralIds.size, rec: recIds.size, qual: qualIds.size, assoc: assocIds.size };
 }
 
 function countTasksFromHtml(html) {
@@ -941,7 +1014,7 @@ async function runCollection(manual = false, transientCreds = null) {
       return { ok: false, error: msg };
     }
 
-    const counts = countTasksFromHtml(tasksRes.html);
+    const counts = countTasksFromRows(tasksRes.recRows, tasksRes.ralRows, tasksRes.html);
     if ((tasksRes.tableCount || 0) === 0 || !hasSirTaskTable(tasksRes.html)) {
       const warn = 'A lista veio sem tabela de tarefas após consultar o SIR. Tentaremos novamente em 60s.';
       logs.push(`AVISO: ${warn}`);
@@ -987,6 +1060,10 @@ async function runCollection(manual = false, transientCreds = null) {
       sir_network: active.network.label,
       html_b64: htmlB64,
       rows: extractedRows,
+      rec_rows: tasksRes.recRows || [],
+      ral_rows: tasksRes.ralRows || [],
+      has_rec_table: Boolean(tasksRes.hasRecTable),
+      has_ral_table: Boolean(tasksRes.hasRalTable),
       counts,
       manual,
     };
