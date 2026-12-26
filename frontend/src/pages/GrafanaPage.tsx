@@ -30,6 +30,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../api/client';
+import TicketPhotosSection, { type TicketPhoto } from '../components/TicketPhotosSection';
 import { isColaboradorClaro, isCoordenadorOuSupervisorClaro, useAuth } from '../state/AuthContext';
 import { formatAreaSummary } from '../utils/areaSummary';
 
@@ -130,6 +131,7 @@ interface GrafanaTicket {
   infra_wfc_number?: string;
   is_new: boolean;
   notes: TicketNote[];
+  photos?: TicketPhoto[];
   sla_hours: number;
   sla_status: 'ok' | 'overdue' | 'unknown';
   sla_label: string;
@@ -409,6 +411,7 @@ export default function GrafanaPage() {
   const [syncSeconds, setSyncSeconds] = useState(300);
   const [syncTick, setSyncTick] = useState(0);
   const [serverTime, setServerTime] = useState('');
+  const [syncNotice, setSyncNotice] = useState<string | null>(null);
 
   // Drill-down selection
   const [selectedCf, setSelectedCf] = useState<string | null>(null);
@@ -734,9 +737,14 @@ export default function GrafanaPage() {
 
   async function handleManualSync() {
     setSyncing(true);
+    setSyncNotice(null);
     try {
       const extRes = await triggerExtensionSync();
-      if (!extRes.handled || !extRes.ok) {
+      if (extRes.handled && !extRes.ok) {
+        setSyncNotice(extRes.error || 'As duas abas do SIR (RAL e REC) precisam estar abertas para atualizar o portal.');
+        return;
+      }
+      if (!extRes.handled) {
         await api.post('/api/grafana/sync').catch(() => null);
       }
       await fetchDashboard(true);
@@ -1801,7 +1809,7 @@ export default function GrafanaPage() {
             href="/api/grafana/sir-extension.zip"
             download="sir-collector-extension.zip"
             className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/40 text-emerald-200 transition"
-            title="Baixar extensão Chrome/Edge do Coletor SIR (v3.0 multi-rede) para instalar em qualquer notebook"
+            title="Baixar extensão Chrome/Edge do Coletor SIR (v3.2.0) para instalar em qualquer notebook"
           >
             <Download className="w-3.5 h-3.5" />
             Extensão Coletor (.zip)
@@ -1904,6 +1912,23 @@ export default function GrafanaPage() {
           </button>
         </div>
       </div>
+
+      {/* Alerta de sincronização / extensão */}
+      {syncNotice && (
+        <div className="rounded-xl border border-amber-500/40 bg-amber-500/15 px-4 py-3 text-sm text-amber-200 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2 font-semibold">
+            <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+            <span>{syncNotice}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setSyncNotice(null)}
+            className="text-xs px-2 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-amber-100 cursor-pointer"
+          >
+            Fechar
+          </button>
+        </div>
+      )}
 
       {/* Buscador estilo Google nas Sanadas */}
       <div className="max-w-3xl mx-auto w-full space-y-2.5">
@@ -3970,6 +3995,18 @@ export default function GrafanaPage() {
                   </div>
                 </div>
 
+                {/* Fotos do Card (até 5 fotos) */}
+                <TicketPhotosSection
+                  source="grafana"
+                  ticketId={detailTicket.id}
+                  photos={detailTicket.photos || []}
+                  onPhotosChange={(nextPhotos) => {
+                    setTickets((prev) =>
+                      prev.map((t) => (t.id === detailTicket.id ? { ...t, photos: nextPhotos } : t)),
+                    );
+                  }}
+                />
+
                 {/* 4. Notas e Observações de Tratativa */}
                 <div className="rounded-2xl bg-white/[0.03] border border-white/10 p-4 space-y-3">
                   <div className="flex items-center justify-between">
@@ -5115,7 +5152,7 @@ export default function GrafanaPage() {
         </div>
       )}
 
-      {/* Modal Plan x Port (Atuação exclusiva Baixada - BX1) */}
+      {/* Modal Plan x Port (Baixada BX1 e Metropolitana MTP) */}
       {showPlanPort && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
           <div className="w-full max-w-2xl rounded-2xl border border-white/15 bg-[#0F1422] shadow-2xl overflow-hidden">
@@ -5125,9 +5162,9 @@ export default function GrafanaPage() {
                   <ClipboardList className="w-4 h-4" />
                 </div>
                 <div>
-                  <h3 className="text-sm font-bold text-white">Plan x Port — Somente Baixada (BX1)</h3>
+                  <h3 className="text-sm font-bold text-white">Plan x Port — Baixada (BX1) e Metropolitana (MTP)</h3>
                   <p className="text-[11px] text-slate-400">
-                    Cole os dados TXT da planilha para atualizar Equipe, Status e Observação (nota) das RALs e RECs da Baixada.
+                    Aceita automaticamente tanto o modelo da Baixada quanto a planilha .csv exportada do portal para atualizar Equipe, Status e Notas.
                   </p>
                 </div>
               </div>
@@ -5180,7 +5217,7 @@ export default function GrafanaPage() {
                 value={planPortText}
                 onChange={(e) => setPlanPortText(e.target.value)}
                 disabled={!!planPortFile}
-                placeholder="Ou cole aqui o TXT da planilha (DATA, Tipo, OCORRENCIA RAL-/REC-, CLIENTE, DESIGNAÇÃO, Abertura, Equipe, STATUS, OBS)..."
+                placeholder="Cole aqui o TXT da planilha (modelo Baixada/MTP) OU o conteúdo da planilha .csv exportada do portal..."
                 className="w-full rounded-xl bg-[#090D16] border border-white/15 p-3 text-xs text-slate-200 placeholder:text-slate-500 font-mono focus:outline-none focus:border-purple-400/60 disabled:opacity-40"
               />
 
@@ -5193,11 +5230,11 @@ export default function GrafanaPage() {
               {planPortResult && (
                 <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-3.5 py-3 text-xs text-emerald-100 space-y-1.5">
                   <div className="font-bold text-emerald-300">
-                    Plan x Port aplicado na Baixada (BX1): {planPortResult.updated_count} ticket(s) atualizado(s) · {planPortResult.notes_added} nota(s) inserida(s) (de {planPortResult.parsed_count} identificado(s)).
+                    Plan x Port aplicado (BX1 / MTP): {planPortResult.updated_count} ticket(s) atualizado(s) · {planPortResult.notes_added} nota(s) inserida(s) (de {planPortResult.parsed_count} identificado(s)).
                   </div>
                   {planPortResult.skipped_other_cf.length > 0 && (
                     <div className="text-[11px] text-amber-200">
-                      Ignorado(s) por pertencerem a outra área (não-BX1):{' '}
+                      Ignorado(s) por pertencerem a outra área (não-BX1/MTP):{' '}
                       {planPortResult.skipped_other_cf.map((s) => `${s.ticket_key} (${s.cf})`).join(', ')}
                     </div>
                   )}

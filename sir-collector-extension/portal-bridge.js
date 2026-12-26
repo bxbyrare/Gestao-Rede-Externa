@@ -10,7 +10,7 @@
 
     if (msg.type === 'GESTAO_EXTERNA_PING') {
       window.postMessage(
-        { type: 'GESTAO_EXTERNA_PONG', version: '2.5.0' },
+        { type: 'GESTAO_EXTERNA_PONG', version: '3.2.0' },
         window.location.origin
       );
       return;

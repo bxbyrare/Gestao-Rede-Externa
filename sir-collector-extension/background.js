@@ -757,6 +757,36 @@ function extractSirRowsFromHtml(html) {
   return rows;
 }
 
+const PANEL_CF_REGEX = /(?:RT|RC)\s*\/\s*(?:RJO|VTA)\s*\/\s*(?:SUF|SEF|NOF|LGS|BX1|BXD|MTP|NO1|NO2|NO3|OE1|CZS|SU2|SUL2|MTN|MTS|NOR|SUL|JM)\b/i;
+
+function isPanelCfText(txt) {
+  return PANEL_CF_REGEX.test(String(txt || ''));
+}
+
+function isBsRecText(txt) {
+  return /(?:^|\/|\s)BS(?:\/|\s|$)/i.test(String(txt || ''));
+}
+
+async function getOpenSirTabs(baseUrl) {
+  try {
+    if (!chrome.tabs) return [];
+    const patterns = [
+      'http://10.13.54.150:20020/*',
+      'http://10.53.224.155/*',
+      'http://172.30.130.133/*',
+    ];
+    if (baseUrl) {
+      try {
+        const originPattern = `${new URL(baseUrl).origin}/*`;
+        if (!patterns.includes(originPattern)) patterns.push(originPattern);
+      } catch { /* ignore */ }
+    }
+    return await chrome.tabs.query({ url: patterns });
+  } catch {
+    return [];
+  }
+}
+
 function countTasksFromRows(recRows, ralRows, fallbackHtml) {
   const recIds = new Set();
   const ralIds = new Set();
@@ -775,6 +805,8 @@ function countTasksFromRows(recRows, ralRows, fallbackHtml) {
     const txt = (Array.isArray(cells) ? cells.join(' ') : Object.values(cells || {}).join(' ')).toUpperCase();
     const id = extractTicketKey(txt, 'REC');
     if (!id) continue;
+    // Aplica o mesmo filtro da base manual: exige CF válido do painel e ignora BS
+    if (!isPanelCfText(txt) || isBsRecText(txt)) continue;
     recIds.add(id);
     if (txt.includes('ASSOC')) assocIds.add(id);
   }
@@ -783,6 +815,8 @@ function countTasksFromRows(recRows, ralRows, fallbackHtml) {
     const txt = (Array.isArray(cells) ? cells.join(' ') : Object.values(cells || {}).join(' ')).toUpperCase();
     const id = extractTicketKey(txt, 'RAL');
     if (!id) continue;
+    // Aplica o mesmo filtro da base manual: exige CF válido do painel
+    if (!isPanelCfText(txt)) continue;
     if (txt.includes('ASSOC')) assocIds.add(id);
     if (txt.includes('QUALIDADE') || txt.includes('QUAL.')) qualIds.add(id);
     else ralIds.add(id);
@@ -983,6 +1017,27 @@ async function runCollection(manual = false, transientCreds = null) {
       }
     }
     await setPipe('auth', 'ok', 'Sessão SIR ativa');
+
+    // Regra operacional: se somente 1 aba do SIR estiver aberta, não atualizar e avisar o usuário
+    const openSirTabs = await getOpenSirTabs(active.network.base);
+    if (openSirTabs.length === 1) {
+      const msg = 'As duas abas do SIR (RAL e REC) precisam estar abertas para atualizar o portal.';
+      logs.push(`BLOQUEADO: apenas 1 aba do SIR aberta (${openSirTabs[0]?.url || ''}).`);
+      await setPipe('extract', 'err', 'Apenas 1 aba SIR aberta');
+      await chrome.storage.local.set({
+        statusKey: 'warning',
+        statusLabel: '2 ABAS SIR',
+        statusTitle: 'As duas abas do SIR precisam estar abertas',
+        statusDesc: msg,
+        warningMsg: msg,
+        lastError: msg,
+        activeNetwork: active.network.label,
+        diagnosticLog: logs.join('\n'),
+      });
+      await setBadge('2ABAS', '#f59e0b', `Gestão Rede Externa: ${msg}`);
+      return { ok: false, error: msg };
+    }
+
     await setPipe('extract', 'run', 'Lendo REC e RAL...');
 
     let tasksRes = await fetchSirTasksHtml(active.network.base, logs);
@@ -1011,6 +1066,24 @@ async function runCollection(manual = false, transientCreds = null) {
         diagnosticLog: logs.join('\n'),
       });
       await setBadge('OFF', '#ef4444', 'Gestão Rede Externa: Sessão SIR expirada');
+      return { ok: false, error: msg };
+    }
+
+    if (!tasksRes.hasRecTable || !tasksRes.hasRalTable) {
+      const msg = 'As duas abas do SIR (RAL e REC) precisam estar abertas e carregadas para atualizar o portal.';
+      logs.push(`BLOQUEADO: coleta incompleta (hasRec:${tasksRes.hasRecTable} hasRal:${tasksRes.hasRalTable}).`);
+      await setPipe('extract', 'err', 'RAL e REC obrigatórias');
+      await chrome.storage.local.set({
+        statusKey: 'warning',
+        statusLabel: '2 ABAS SIR',
+        statusTitle: 'As duas abas do SIR precisam estar abertas',
+        statusDesc: msg,
+        warningMsg: msg,
+        lastError: msg,
+        activeNetwork: active.network.label,
+        diagnosticLog: logs.join('\n'),
+      });
+      await setBadge('2ABAS', '#f59e0b', `Gestão Rede Externa: ${msg}`);
       return { ok: false, error: msg };
     }
 

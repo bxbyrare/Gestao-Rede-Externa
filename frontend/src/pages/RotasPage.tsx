@@ -291,15 +291,15 @@ export default function RotasPage() {
     setTimeout(() => setCopiedOtdrKey((curr) => (curr === key ? null : curr)), 2000);
   }
 
-  function handleCopyOtdrIssues() {
-    if (!otdrResult) return;
-    const issues: string[] = otdrResult.attenuation_issues || [];
-    const header = `Análise OTDR — ${otdrResult.filename || ''}`;
+  function handleCopyOtdrIssues(targetResult: any = otdrResult) {
+    if (!targetResult) return;
+    const issues: string[] = targetResult.attenuation_issues || [];
+    const header = `Análise OTDR — ${targetResult.filename || ''}`;
     const summaryLine = [
-      otdrResult.summary?.wavelength ? `Comprimento: ${otdrResult.summary.wavelength}` : '',
-      otdrResult.summary?.total_distance ? `Distância: ${otdrResult.summary.total_distance}` : '',
-      otdrResult.summary?.total_loss ? `Perda: ${otdrResult.summary.total_loss}` : '',
-      otdrResult.summary?.avg_attenuation ? `Atenuação: ${otdrResult.summary.avg_attenuation}` : '',
+      targetResult.summary?.wavelength ? `Comprimento: ${targetResult.summary.wavelength}` : '',
+      targetResult.summary?.total_distance ? `Distância: ${targetResult.summary.total_distance}` : '',
+      targetResult.summary?.total_loss ? `Perda: ${targetResult.summary.total_loss}` : '',
+      targetResult.summary?.avg_attenuation ? `Atenuação: ${targetResult.summary.avg_attenuation}` : '',
     ].filter(Boolean).join(' · ');
     const lines = [
       header,
@@ -311,8 +311,8 @@ export default function RotasPage() {
     copyOtdrClipboard('issues', lines.filter((l, i) => i !== 1 || l !== '').join('\n'));
   }
 
-  function handleCopyOtdrTable() {
-    const rows: any[] = otdrResult?.measurements || [];
+  function handleCopyOtdrTable(targetResult: any = otdrResult) {
+    const rows: any[] = targetResult?.measurements || [];
     if (!rows.length) return;
     const header = ['Evento', 'Distância', 'Tipo', 'Perda', 'Refletância', 'Atenuação', 'Status'].join('\t');
     const body = rows.map((row) =>
@@ -623,7 +623,7 @@ export default function RotasPage() {
                 <div className="font-bold text-amber-300 uppercase text-[11px]">Possíveis Problemas de Atenuação</div>
                 <button
                   type="button"
-                  onClick={handleCopyOtdrIssues}
+                  onClick={() => handleCopyOtdrIssues(otdrResult)}
                   className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-amber-200 text-[11px] font-bold transition cursor-pointer"
                   title="Copiar possíveis problemas de atenuação"
                 >
@@ -651,7 +651,7 @@ export default function RotasPage() {
                 {otdrResult.measurements?.length > 0 && (
                   <button
                     type="button"
-                    onClick={handleCopyOtdrTable}
+                    onClick={() => handleCopyOtdrTable(otdrResult)}
                     className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/40 text-emerald-300 text-[11px] font-bold transition cursor-pointer"
                     title="Copiar tabela de medições para colar no Excel/planilha"
                   >
@@ -1311,6 +1311,63 @@ function RouteDetail({ route, onBack }: { route: RouteItem; onBack: () => void }
   const [subOtdrLoadingId, setSubOtdrLoadingId] = useState<number | null>(null);
   const [subOtdrResult, setSubOtdrResult] = useState<any>(null);
   const [showSubOtdrModal, setShowSubOtdrModal] = useState(false);
+  const [copiedSubOtdrKey, setCopiedSubOtdrKey] = useState<'issues' | 'table' | null>(null);
+
+  function copySubOtdrClipboard(key: 'issues' | 'table', text: string) {
+    if (!text) return;
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(text).catch(() => {});
+    } else {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try { document.execCommand('copy'); } catch { /* ignore */ }
+      document.body.removeChild(ta);
+    }
+    setCopiedSubOtdrKey(key);
+    setTimeout(() => setCopiedSubOtdrKey((curr) => (curr === key ? null : curr)), 2000);
+  }
+
+  function handleCopySubOtdrIssues() {
+    if (!subOtdrResult) return;
+    const issues: string[] = subOtdrResult.attenuation_issues || [];
+    const header = `Análise OTDR — ${subOtdrResult.filename || ''}`;
+    const summaryLine = [
+      subOtdrResult.summary?.wavelength ? `Comprimento: ${subOtdrResult.summary.wavelength}` : '',
+      subOtdrResult.summary?.total_distance ? `Distância: ${subOtdrResult.summary.total_distance}` : '',
+      subOtdrResult.summary?.total_loss ? `Perda: ${subOtdrResult.summary.total_loss}` : '',
+      subOtdrResult.summary?.avg_attenuation ? `Atenuação: ${subOtdrResult.summary.avg_attenuation}` : '',
+    ].filter(Boolean).join(' · ');
+    const lines = [
+      header,
+      summaryLine,
+      '',
+      'Possíveis Problemas de Atenuação:',
+      ...(issues.length ? issues.map((m) => `• ${m}`) : ['• Nenhum problema identificado.']),
+    ];
+    copySubOtdrClipboard('issues', lines.filter((l, i) => i !== 1 || l !== '').join('\n'));
+  }
+
+  function handleCopySubOtdrTable() {
+    const rows: any[] = subOtdrResult?.measurements || [];
+    if (!rows.length) return;
+    const header = ['Evento', 'Distância', 'Tipo', 'Perda', 'Refletância', 'Atenuação', 'Status'].join('\t');
+    const body = rows.map((row) =>
+      [
+        `#${row.evento ?? ''}`,
+        row.distancia ?? '',
+        row.tipo ?? '',
+        row.perda_db ?? '',
+        row.refletancia_db ?? '',
+        row.atenuacao_db_km ?? '',
+        row.status ?? '',
+      ].join('\t')
+    );
+    copySubOtdrClipboard('table', [header, ...body].join('\n'));
+  }
 
   async function analyzeRoutePdf(f: RouteFile) {
     setSubOtdrLoadingId(f.id);
@@ -1833,7 +1890,18 @@ function RouteDetail({ route, onBack }: { route: RouteItem; onBack: () => void }
             </div>
 
             <div className="bg-amber-500/10 border border-amber-500/30 rounded-xl p-3 space-y-1.5">
-              <div className="font-bold text-amber-300 uppercase text-[11px]">Possíveis Problemas de Atenuação</div>
+              <div className="flex items-center justify-between gap-2">
+                <div className="font-bold text-amber-300 uppercase text-[11px]">Possíveis Problemas de Atenuação</div>
+                <button
+                  type="button"
+                  onClick={handleCopySubOtdrIssues}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-amber-200 text-[11px] font-bold transition cursor-pointer"
+                  title="Copiar possíveis problemas de atenuação"
+                >
+                  {copiedSubOtdrKey === 'issues' ? <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                  {copiedSubOtdrKey === 'issues' ? 'Copiado!' : 'Copiar Problemas'}
+                </button>
+              </div>
               {(subOtdrResult.attenuation_issues || []).map((msg: string, i: number) => (
                 <div key={i} className="text-amber-100">• {msg}</div>
               ))}
@@ -1847,8 +1915,21 @@ function RouteDetail({ route, onBack }: { route: RouteItem; onBack: () => void }
             </div>
 
             <div>
-              <div className="font-bold text-slate-300 uppercase text-[11px] mb-2">
-                Tabela com as Medições do Anexo ({subOtdrResult.measurements?.length || 0} eventos)
+              <div className="flex items-center justify-between gap-2 mb-2">
+                <div className="font-bold text-slate-300 uppercase text-[11px]">
+                  Tabela com as Medições do Anexo ({subOtdrResult.measurements?.length || 0} eventos)
+                </div>
+                {subOtdrResult.measurements?.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleCopySubOtdrTable}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/40 text-emerald-300 text-[11px] font-bold transition cursor-pointer"
+                    title="Copiar tabela de medições para colar no Excel/planilha"
+                  >
+                    {copiedSubOtdrKey === 'table' ? <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                    {copiedSubOtdrKey === 'table' ? 'Planilha copiada!' : 'Copiar Planilha'}
+                  </button>
+                )}
               </div>
               {subOtdrResult.measurements?.length > 0 ? (
                 <div className="overflow-x-auto border border-white/10 rounded-xl">

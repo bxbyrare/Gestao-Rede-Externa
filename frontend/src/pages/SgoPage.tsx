@@ -28,6 +28,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../api/client';
+import TicketPhotosSection, { type TicketPhoto } from '../components/TicketPhotosSection';
 import { isCoordenadorOuSupervisorClaro, useAuth } from '../state/AuthContext';
 import { formatAreaSummary } from '../utils/areaSummary';
 
@@ -109,6 +110,7 @@ interface SgoTicket {
   endereco: string;
   is_new: boolean;
   notes: TicketNote[];
+  photos?: TicketPhoto[];
   sla_hours: number;
   sla_deadline?: string;
   sla_status: 'ok' | 'overdue' | 'unknown';
@@ -3633,6 +3635,18 @@ export default function SgoPage() {
                     />
                   </div>
                 </div>
+
+                {/* Fotos do Card (até 5 fotos) */}
+                <TicketPhotosSection
+                  source="sgo"
+                  ticketId={detailTicket.id}
+                  photos={detailTicket.photos || []}
+                  onPhotosChange={(nextPhotos) => {
+                    setTickets((prev) =>
+                      prev.map((t) => (t.id === detailTicket.id ? { ...t, photos: nextPhotos } : t)),
+                    );
+                  }}
+                />
 
                 {/* 4. Notas e Observações de Tratativa */}
                 <div className="rounded-2xl bg-white/[0.03] border border-white/10 p-4 space-y-3">

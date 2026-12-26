@@ -3930,6 +3930,8 @@ def _resolve_required_permission(path, method):
         return 'grafana.edit'
     if p.startswith('/api/grafana/notes/') and method == 'DELETE':
         return 'grafana.delete'
+    if p.startswith('/api/ticket-photos/') and method == 'DELETE':
+        return 'grafana.edit'
 
     # SGO (COP REDE - FO / MDU / GPON / HFC)
     if p == '/api/sgo/manual-upload' and method == 'POST':
@@ -20753,6 +20755,11 @@ def api_grafana_sir_ingest():
     has_ral_collected = bool(ral_rows or has_ral_table or any(v.get("ticket_type") == "RAL" for v in parsed_local.values()))
     has_rec_collected = bool(rec_rows or has_rec_table or any(v.get("ticket_type") == "REC" for v in parsed_local.values()))
 
+    if not has_ral_collected or not has_rec_collected:
+        return jsonify({
+            "error": "As duas abas do SIR (RAL e REC) precisam estar abertas para atualizar o portal."
+        }), 400
+
     cfs_local = sorted({v.get("cf") for v in parsed_local.values() if v.get("cf")})
 
     # Atualiza buffer deste coletor e remove coletores inativos (> 25 min)
@@ -21138,6 +21145,7 @@ def api_grafana_tickets():
 
         keys = [r["ticket_key"] for r in rows]
         notes_by_key = {}
+        photos_by_key = {}
         if keys:
             cur.execute("""
                 SELECT id, ticket_key, content, author_user_id, author_name, created_at, updated_at
@@ -21154,6 +21162,7 @@ def api_grafana_tickets():
                     "created_at": n["created_at"].strftime("%d/%m %H:%M") if n.get("created_at") else "",
                     "updated_at": n["updated_at"].strftime("%d/%m %H:%M") if n.get("updated_at") else "",
                 })
+            photos_by_key = _fetch_ticket_photos_map(cur, 'grafana', keys)
         cur.close()
 
         now_brt = _grafana_now_brt()
@@ -21203,6 +21212,7 @@ def api_grafana_tickets():
                 "infra_wfc_number": r.get("infra_wfc_number") or "",
                 "is_new": bool(r.get("is_new")),
                 "notes": notes_by_key.get(r["ticket_key"], []),
+                "photos": photos_by_key.get(r["ticket_key"], []),
                 **sla,
             })
 
@@ -23437,6 +23447,7 @@ def api_sgo_tickets():
 
         keys = [r["ticket_key"] for r in rows]
         notes_by_key = {}
+        photos_by_key = {}
         if keys:
             cur.execute("""
                 SELECT id, ticket_key, content, author_user_id, author_name, created_at, updated_at
@@ -23453,6 +23464,7 @@ def api_sgo_tickets():
                     "created_at": n["created_at"].strftime("%d/%m %H:%M") if n.get("created_at") else "",
                     "updated_at": n["updated_at"].strftime("%d/%m %H:%M") if n.get("updated_at") else "",
                 })
+            photos_by_key = _fetch_ticket_photos_map(cur, 'sgo', keys)
         cur.close()
 
         now_brt = _grafana_now_brt()
@@ -23496,6 +23508,7 @@ def api_sgo_tickets():
                 "endereco": endereco_val,
                 "is_new": bool(r.get("is_new")),
                 "notes": notes_by_key.get(r["ticket_key"], []),
+                "photos": photos_by_key.get(r["ticket_key"], []),
                 **sla,
             })
 
@@ -28979,7 +28992,9 @@ def _map_plan_x_port_status(raw_status):
     if not s:
         return None
     norm = "".join(ch for ch in _ud.normalize("NFKD", s.lower()) if not _ud.combining(ch))
-    if "acionado" in norm or "tratando" in norm or "deslocamento" in norm or "no local" in norm:
+    if "infra acionada" in norm:
+        return "Infra Acionada"
+    if "equipe acionada" in norm or "acionado" in norm or "tratando" in norm or "deslocamento" in norm or "no local" in norm:
         return "Equipe acionada"
     if "transferir" in norm:
         return "Transferir"
@@ -28987,6 +29002,8 @@ def _map_plan_x_port_status(raw_status):
         return "Área de Risco"
     if "indisp" in norm:
         return "Indisp. Técnica"
+    if "vistoria" in norm and "pend" in norm:
+        return "Pend. Encerramento / Vistoria"
     if "pend" in norm or "encerramento" in norm or "sem intervenc" in norm:
         return "Pend. Encerramento"
     if "acesso" in norm:
@@ -28999,6 +29016,8 @@ def _map_plan_x_port_status(raw_status):
         return "Falha concorrente"
     if "capex" in norm:
         return "Capex"
+    if norm in ("sem classificacao", "sem classificacao."):
+        return "Sem classificação"
     return None
 
 
@@ -29007,11 +29026,30 @@ def _is_plan_x_port_status_token(line):
 
 
 def _parse_plan_x_port_txt(raw_text):
-    """Faz parse de texto colado da planilha Plan x Port (TSV por tab ou blocos multi-linha)."""
-    lines = [ln.replace("\xa0", " ").strip() for ln in str(raw_text or "").splitlines()]
+    """Faz parse de texto colado da planilha Plan x Port (modelo Baixada/MTP ou CSV exportado do Portal)."""
+    raw_str = str(raw_text or "").lstrip("\ufeff")
+    lines = [ln.replace("\xa0", " ").strip() for ln in raw_str.splitlines()]
     lines = [ln for ln in lines if ln]
     if not lines:
         return []
+
+    # 0) Detecta automaticamente se foi colado o CSV exportado do Portal (delimitado por ;, , ou \t)
+    first_low = lines[0].lower()
+    is_portal_csv_header = (
+        ("numero" in first_low or "número" in first_low)
+        and ("status andamento" in first_low or "responsavel" in first_low or "responsável" in first_low)
+    )
+    is_portal_csv_rows = any(
+        re.match(r"^(?:Ativa|Sanada)\s*[;\t,]\s*(?:RAL|REC|QUALIDADE)\s*[;\t,]", ln, re.IGNORECASE)
+        for ln in lines[:10]
+    )
+    if is_portal_csv_header or is_portal_csv_rows or (";" in lines[0] and lines[0].count(";") >= 4):
+        sample = "\n".join(lines[:5])
+        delim = "\t" if sample.count("\t") > max(sample.count(";"), sample.count(",")) else (";" if sample.count(";") >= sample.count(",") else ",")
+        table = list(csv.reader(io.StringIO(raw_str), delimiter=delim))
+        csv_items = _parse_plan_x_port_table_rows(table)
+        if csv_items:
+            return csv_items
 
     date_only_re = re.compile(r"^\d{2}/\d{2}/\d{4}$")
     abertura_re = re.compile(r"^\d{2}/\d{2}/\d{4}\s*[-–]?\s*\d{2}:\d{2}")
@@ -29129,7 +29167,7 @@ def _parse_plan_x_port_txt(raw_text):
 
 
 def _parse_plan_x_port_table_rows(raw_table):
-    """Extrai registros de RAL/REC de uma matriz tabular (Excel/CSV) com cabeçalho Plan x Port."""
+    """Extrai registros de RAL/REC de matriz tabular (modelo Baixada/MTP ou CSV exportado do Portal)."""
     if not raw_table:
         return []
     import unicodedata as _ud
@@ -29140,42 +29178,59 @@ def _parse_plan_x_port_table_rows(raw_table):
 
     ticket_re = re.compile(r"^(RAL|REC)\s*[-–:]\s*(\d{3,10}/\d{4})$", re.IGNORECASE)
     header_idx = -1
-    ocorr_col = tipo_col = equipe_col = status_col = obs_col = None
+    ocorr_col = tipo_col = equipe_col = status_col = obs_col = dist_col = ref_col = None
+    is_portal_format = False
 
     for r_i, row in enumerate(raw_table[:30]):
         norm_cells = [_norm_h(c) for c in row]
-        o_c = t_c = e_c = s_c = ob_c = None
+        o_c = t_c = e_c = s_c = ob_c = d_c = rf_c = None
         for idx, h in enumerate(norm_cells):
             if not h:
                 continue
-            if o_c is None and ("ocorrenc" in h or "chamado" in h or "num.recup" in h):
+            if o_c is None and ("ocorrenc" in h or "chamado" in h or "num.recup" in h or h == "numero"):
                 o_c = idx
             if t_c is None and h == "tipo":
                 t_c = idx
-            if e_c is None and "equipe" in h:
+            if e_c is None and ("equipe" in h or h == "responsavel"):
                 e_c = idx
-            if s_c is None and "status" in h:
+            if s_c is None and ("status" in h):
                 s_c = idx
-            if ob_c is None and ("obs" in h or "observac" in h or "detalhe" in h or "comentario" in h):
+            if ob_c is None and ("obs" in h or "observac" in h or "detalhe" in h or "comentario" in h or h == "notas"):
                 ob_c = idx
+            if d_c is None and ("dist" in h and "distancia" in h):
+                d_c = idx
+            if rf_c is None and ("ref" in h and "referencia" in h):
+                rf_c = idx
         if o_c is not None and (s_c is not None or e_c is not None or ob_c is not None):
             header_idx = r_i
-            if ob_c is None and s_c is not None and s_c + 1 < len(norm_cells):
+            is_portal_format = ("numero" in norm_cells and ("status andamento" in norm_cells or "responsavel" in norm_cells or "notas" in norm_cells))
+            if not is_portal_format and ob_c is None and s_c is not None and s_c + 1 < len(norm_cells):
                 next_h = norm_cells[s_c + 1]
                 if "encerramento" not in next_h and "sla" not in next_h:
                     ob_c = s_c + 1
-            ocorr_col, tipo_col, equipe_col, status_col, obs_col = o_c, t_c, e_c, s_c, ob_c
+            ocorr_col, tipo_col, equipe_col, status_col, obs_col, dist_col, ref_col = o_c, t_c, e_c, s_c, ob_c, d_c, rf_c
             break
 
-    if header_idx < 0 or ocorr_col is None:
-        return []
+    # Caso o usuário tenha colado apenas linhas de dados do CSV do portal (sem cabeçalho): Base;Tipo;Numero;Regional;CF;...
+    if header_idx < 0:
+        first_valid = next((r for r in raw_table if r and len(r) >= 14 and str(r[1] or "").strip().upper() in ("RAL", "REC", "QUALIDADE")), None)
+        if first_valid is not None:
+            is_portal_format = True
+            tipo_col, ocorr_col, status_col, equipe_col, dist_col, ref_col, obs_col = 1, 2, 12, 13, 14, 15, 17
+            data_rows = raw_table
+        else:
+            return []
+    else:
+        data_rows = raw_table[header_idx + 1:]
 
     parsed = []
-    for row in raw_table[header_idx + 1:]:
+    for row in data_rows:
         if not row or not any(str(c or "").strip() for c in row):
             continue
         raw_ocorr = str(row[ocorr_col] if ocorr_col < len(row) else "").strip()
         raw_tipo = str(row[tipo_col] if tipo_col is not None and tipo_col < len(row) else "").strip().upper()
+        if raw_tipo == "QUALIDADE":
+            raw_tipo = "RAL"
         m = ticket_re.match(raw_ocorr)
         if m:
             tipo = m.group(1).upper()
@@ -29189,6 +29244,8 @@ def _parse_plan_x_port_table_rows(raw_table):
         equipe = str(row[equipe_col] if equipe_col is not None and equipe_col < len(row) else "").strip()
         status_raw = str(row[status_col] if status_col is not None and status_col < len(row) else "").strip()
         obs = str(row[obs_col] if obs_col is not None and obs_col < len(row) else "").strip()
+        dist_val = str(row[dist_col] if dist_col is not None and dist_col < len(row) else "").strip()
+        ref_val = str(row[ref_col] if ref_col is not None and ref_col < len(row) else "").strip()
 
         canon = _grafana_canonical_ticket_number(ocorr_num, tipo)
         if not canon:
@@ -29201,6 +29258,9 @@ def _parse_plan_x_port_table_rows(raw_table):
             "status_raw": status_raw,
             "status_mapped": _map_plan_x_port_status(status_raw),
             "obs": obs,
+            "dist_value": dist_val[:60],
+            "ref_value": ref_val[:200],
+            "format_detected": "portal_csv" if is_portal_format else "baixada",
         })
     return parsed
 
@@ -29263,7 +29323,7 @@ def _parse_plan_x_port_file(file_storage):
 @app.route('/api/grafana/plan-x-port', methods=['POST'], strict_slashes=False)
 @login_required
 def api_grafana_plan_x_port():
-    """Atualiza Equipe, Status e Observação (nota) somente para tickets da Baixada (CF BX1) via upload de planilha ou TXT."""
+    """Atualiza Equipe, Status e Observação (nota) para tickets da Baixada (BX1) e Metropolitana (MTP) via modelo Baixada ou CSV do Portal."""
     uploaded_file = request.files.get('file')
     if uploaded_file and (uploaded_file.filename or '').strip():
         items = _parse_plan_x_port_file(uploaded_file)
@@ -29289,7 +29349,7 @@ def api_grafana_plan_x_port():
         conn = get_db()
         cur = conn.cursor()
         cur.execute("""
-            SELECT id, ticket_key, ticket_number, cf, status_andamento, responsible_name
+            SELECT id, ticket_key, ticket_number, cf, status_andamento, responsible_name, dist_value, ref_value
             FROM grafana_tickets
             WHERE ticket_key = ANY(%s);
         """, (keys,))
@@ -29301,18 +29361,22 @@ def api_grafana_plan_x_port():
         skipped_other_cf = []
         not_found = []
         updated_tickets = []
+        detected_format = next((it.get("format_detected") for it in items if it.get("format_detected")), "baixada")
 
         for tkey, it in by_key.items():
             row = found_by_key.get(tkey)
             if not row:
                 not_found.append(tkey)
                 continue
-            if str(row.get("cf") or "").upper() != "BX1":
+            row_cf = str(row.get("cf") or "").upper()
+            if row_cf not in ("BX1", "MTP"):
                 skipped_other_cf.append({"ticket_key": tkey, "cf": row.get("cf")})
                 continue
 
             new_equipe = it["equipe"] or (row.get("responsible_name") or "")
             new_status = it["status_mapped"] or (row.get("status_andamento") or "Sem classificação")
+            new_dist = it.get("dist_value") or (row.get("dist_value") or "")
+            new_ref = it.get("ref_value") or (row.get("ref_value") or "")
             resp_items = (
                 [{"name": new_equipe, "user_id": None, "tech_id": None}]
                 if new_equipe
@@ -29324,21 +29388,28 @@ def api_grafana_plan_x_port():
                 SET responsible_name = %s,
                     responsible_items = %s::jsonb,
                     status_andamento = %s,
+                    dist_value = %s,
+                    ref_value = %s,
                     updated_at = %s
-                WHERE id = %s AND cf = 'BX1';
+                WHERE id = %s AND cf IN ('BX1', 'MTP');
             """, (
                 new_equipe,
                 json.dumps(resp_items, ensure_ascii=False),
                 new_status,
+                new_dist,
+                new_ref,
                 now_brt,
                 row["id"],
             ))
             updated_count += 1
 
-            # Monta nota com as últimas 3 colunas (Equipe ; STATUS ; OBS) separadas por " ; "
-            note_parts = [p for p in (it["equipe"], it["status_raw"], it["obs"]) if p]
-            if note_parts:
+            # Monta nota: se vier do CSV do portal já com Notas, preserva; caso contrário junta Equipe ; STATUS ; OBS
+            if it.get("format_detected") == "portal_csv":
+                note_content = str(it.get("obs") or "").strip()
+            else:
+                note_parts = [p for p in (it["equipe"], it["status_raw"], it["obs"]) if p]
                 note_content = " ; ".join(note_parts)
+            if note_content:
                 cur.execute("""
                     SELECT content FROM grafana_ticket_notes
                     WHERE ticket_key = %s
@@ -29356,6 +29427,7 @@ def api_grafana_plan_x_port():
 
             updated_tickets.append({
                 "ticket_key": tkey,
+                "cf": row_cf,
                 "equipe": new_equipe,
                 "status": new_status,
                 "obs": it["obs"],
@@ -29370,9 +29442,10 @@ def api_grafana_plan_x_port():
 
         conn.commit()
         cur.close()
-        log_action(actor_id, actor_name, f"Plan x Port (Baixada BX1): {updated_count} ticket(s) atualizado(s), {notes_added} nota(s)")
+        log_action(actor_id, actor_name, f"Plan x Port (BX1/MTP · {detected_format}): {updated_count} ticket(s) atualizado(s), {notes_added} nota(s)")
         return jsonify({
             "ok": True,
+            "format_detected": detected_format,
             "parsed_count": len(by_key),
             "updated_count": updated_count,
             "notes_added": notes_added,
@@ -29383,7 +29456,188 @@ def api_grafana_plan_x_port():
     except Exception as e:
         print("Error applying Plan x Port:", e)
         traceback.print_exc()
-        return jsonify({"error": "Erro ao aplicar Plan x Port na Baixada."}), 500
+        return jsonify({"error": "Erro ao aplicar Plan x Port (BX1/MTP)."}), 500
+
+
+# --------------------------------------------------------------------------
+# FOTOS POR CARD (GRAFANA E SGO — ATÉ 5 FOTOS POR TICKET)
+# --------------------------------------------------------------------------
+_TICKET_PHOTO_EXTS = {'png', 'jpg', 'jpeg', 'webp', 'gif'}
+_TICKET_PHOTO_MAX_BYTES = 10 * 1024 * 1024  # 10 MB por foto
+_TICKET_PHOTO_MAX_PER_CARD = 5
+
+
+def _ensure_ticket_photos_table(cur):
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS ticket_card_photos (
+            id SERIAL PRIMARY KEY,
+            source VARCHAR(16) NOT NULL,
+            ticket_key VARCHAR(120) NOT NULL,
+            filename VARCHAR(255) NOT NULL,
+            content_type VARCHAR(100) NOT NULL DEFAULT 'image/jpeg',
+            file_data BYTEA NOT NULL,
+            uploaded_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+            uploaded_by_name VARCHAR(150) DEFAULT '',
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        );
+    """)
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_ticket_card_photos_lookup ON ticket_card_photos(source, ticket_key);")
+
+
+def _fetch_ticket_photos_map(cur, source, keys):
+    if not keys:
+        return {}
+    _ensure_ticket_photos_table(cur)
+    cur.execute("""
+        SELECT id, ticket_key, filename, content_type, uploaded_by_name, created_at
+        FROM ticket_card_photos
+        WHERE source = %s AND ticket_key = ANY(%s)
+        ORDER BY created_at ASC, id ASC;
+    """, (source, keys))
+    out = {}
+    for p in cur.fetchall():
+        out.setdefault(p["ticket_key"], []).append({
+            "id": p["id"],
+            "url": f"/api/ticket-photos/{p['id']}",
+            "filename": p["filename"],
+            "uploaded_by_name": p.get("uploaded_by_name") or "",
+            "created_at": p["created_at"].strftime("%d/%m %H:%M") if p.get("created_at") else "",
+        })
+    return out
+
+
+def _upload_ticket_photos_for_source(source, ticket_id):
+    table_name = "grafana_tickets" if source == "grafana" else "sgo_tickets"
+    files = request.files.getlist("photos") or request.files.getlist("file") or []
+    files = [f for f in files if f and (f.filename or "").strip()]
+    if not files:
+        return jsonify({"error": "Selecione ao menos uma imagem para anexar."}), 400
+
+    actor_id = session.get("user_id")
+    actor_name = str(session.get("user_name") or session.get("username") or "Operador")[:150]
+    now_brt = _grafana_now_brt()
+
+    conn = None
+    cur = None
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        _ensure_ticket_photos_table(cur)
+        cur.execute(f"SELECT ticket_key FROM {table_name} WHERE id = %s;", (ticket_id,))
+        row = cur.fetchone()
+        if not row:
+            return jsonify({"error": "Card não encontrado."}), 404
+        tkey = row["ticket_key"]
+
+        cur.execute("SELECT COUNT(*) AS cnt FROM ticket_card_photos WHERE source = %s AND ticket_key = %s;", (source, tkey))
+        cnt_row = cur.fetchone()
+        existing_cnt = int((cnt_row["cnt"] if isinstance(cnt_row, dict) else cnt_row[0]) or 0)
+        if existing_cnt >= _TICKET_PHOTO_MAX_PER_CARD:
+            return jsonify({"error": f"Limite máximo de {_TICKET_PHOTO_MAX_PER_CARD} fotos por card atingido."}), 400
+        if existing_cnt + len(files) > _TICKET_PHOTO_MAX_PER_CARD:
+            remaining = _TICKET_PHOTO_MAX_PER_CARD - existing_cnt
+            return jsonify({"error": f"Você só pode anexar mais {remaining} foto(s) neste card (máximo {_TICKET_PHOTO_MAX_PER_CARD})."}), 400
+
+        for f in files:
+            safe_name = os.path.basename((f.filename or "foto.jpg").replace("\\", "/")).strip()[:255]
+            ext = safe_name.rsplit(".", 1)[-1].lower() if "." in safe_name else ""
+            ctype = (f.mimetype or "").lower()
+            if ext not in _TICKET_PHOTO_EXTS and not ctype.startswith("image/"):
+                return jsonify({"error": f"Formato inválido em '{safe_name}'. Envie imagens PNG, JPG, WEBP ou GIF."}), 400
+            raw = f.read() or b""
+            if not raw:
+                return jsonify({"error": f"A imagem '{safe_name}' está vazia."}), 400
+            if len(raw) > _TICKET_PHOTO_MAX_BYTES:
+                return jsonify({"error": f"A imagem '{safe_name}' excede 10 MB."}), 400
+
+            final_ctype = ctype if ctype.startswith("image/") else f"image/{'jpeg' if ext == 'jpg' else (ext or 'jpeg')}"
+            cur.execute("""
+                INSERT INTO ticket_card_photos (
+                    source, ticket_key, filename, content_type, file_data,
+                    uploaded_by, uploaded_by_name, created_at
+                )
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s);
+            """, (source, tkey, safe_name, final_ctype[:100], psycopg2.Binary(raw), actor_id, actor_name, now_brt))
+
+        photos_map = _fetch_ticket_photos_map(cur, source, [tkey])
+        conn.commit()
+        return jsonify({"ok": True, "photos": photos_map.get(tkey, [])}), 201
+    except Exception as e:
+        if conn:
+            try: conn.rollback()
+            except Exception: pass
+        print("[TICKET PHOTOS UPLOAD ERROR]", e)
+        return jsonify({"error": "Falha ao anexar fotos ao card."}), 500
+    finally:
+        if cur:
+            try: cur.close()
+            except Exception: pass
+        if conn:
+            try: conn.close()
+            except Exception: pass
+
+
+@app.route('/api/grafana/tickets/<int:ticket_id>/photos', methods=['POST'], strict_slashes=False)
+@login_required
+def api_grafana_ticket_photos_upload(ticket_id):
+    return _upload_ticket_photos_for_source('grafana', ticket_id)
+
+
+@app.route('/api/sgo/tickets/<int:ticket_id>/photos', methods=['POST'], strict_slashes=False)
+@login_required
+def api_sgo_ticket_photos_upload(ticket_id):
+    return _upload_ticket_photos_for_source('sgo', ticket_id)
+
+
+@app.route('/api/ticket-photos/<int:photo_id>', methods=['GET'], strict_slashes=False)
+@login_required
+def api_get_ticket_photo(photo_id):
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        _ensure_ticket_photos_table(cur)
+        cur.execute("SELECT filename, content_type, file_data FROM ticket_card_photos WHERE id = %s;", (photo_id,))
+        row = cur.fetchone()
+        cur.close()
+        conn.close()
+        if not row:
+            return jsonify({"error": "Foto não encontrada."}), 404
+        raw = bytes(row["file_data"])
+        return Response(
+            raw,
+            mimetype=row.get("content_type") or "image/jpeg",
+            headers={
+                "Cache-Control": "private, max-age=86400",
+                "Content-Disposition": f'inline; filename="{row["filename"]}"',
+            },
+        )
+    except Exception as e:
+        print("[GET TICKET PHOTO ERROR]", e)
+        return jsonify({"error": "Erro ao carregar foto."}), 500
+
+
+@app.route('/api/ticket-photos/<int:photo_id>', methods=['DELETE'], strict_slashes=False)
+@login_required
+def api_delete_ticket_photo(photo_id):
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        _ensure_ticket_photos_table(cur)
+        cur.execute("DELETE FROM ticket_card_photos WHERE id = %s RETURNING source, ticket_key;", (photo_id,))
+        deleted = cur.fetchone()
+        if not deleted:
+            conn.commit()
+            cur.close()
+            conn.close()
+            return jsonify({"error": "Foto não encontrada."}), 404
+        photos_map = _fetch_ticket_photos_map(cur, deleted["source"], [deleted["ticket_key"]])
+        conn.commit()
+        cur.close()
+        conn.close()
+        return jsonify({"ok": True, "photos": photos_map.get(deleted["ticket_key"], [])}), 200
+    except Exception as e:
+        print("[DELETE TICKET PHOTO ERROR]", e)
+        return jsonify({"error": "Erro ao remover foto."}), 500
 
 
 if __name__ == '__main__':
