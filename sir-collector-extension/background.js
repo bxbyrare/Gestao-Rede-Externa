@@ -296,12 +296,12 @@ function extractCfCountsFromRows(rows, kind, cfCounts) {
       const vUp = vs.toUpperCase();
       if (vUp.includes('QUALIDADE')) isQualRow = true;
 
-      if (!ticketNum && /^(numero|numrecup|numrec|ticket|ticketnumber|ral|rec)$/.test(kl) && /\d{4,}/.test(vs)) {
+      if (!ticketNum && /^(numero|numrecup|numrec|ticket|ticketnumber|ral|rec|col0)$/.test(kl) && /\d{4,}/.test(vs)) {
         ticketNum = vs.replace(/\s+/g, '');
       }
 
       if (!detectedCf) {
-        if (/^(cfresp|cfexec|cf|area)$/.test(kl) || !kl.includes('design')) {
+        if (/^(area|cf|cfresp|cfexec|col9|col8)$/.test(kl) || !kl.includes('design')) {
           for (const cf of KNOWN_CFS) {
             if (vUp === cf || vUp.includes(`/${cf}/`) || new RegExp(`\\b${cf}\\b`).test(vUp)) {
               detectedCf = cf;
@@ -433,7 +433,16 @@ async function fetchGrafanaDashboardViaTab(source, logs) {
     } else {
       tab = await chrome.tabs.create({ url: source.url, active: false });
       createdByUs = true;
-      await new Promise((r) => setTimeout(r, 5500));
+      for (let attempt = 0; attempt < 12; attempt++) {
+        await new Promise((r) => setTimeout(r, 750));
+        try {
+          const probe = await chrome.scripting.executeScript({
+            target: { tabId: tab.id },
+            func: () => document.querySelectorAll('[role="row"], table tr').length,
+          });
+          if ((probe?.[0]?.result || 0) > 1) break;
+        } catch { /* ainda carregando */ }
+      }
     }
 
     if (!tab?.id) return [];

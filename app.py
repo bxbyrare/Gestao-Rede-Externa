@@ -21257,13 +21257,17 @@ def _grafana_normalize_external_rows(raw_rows, kind):
                     return val
             return ""
 
-        num = pick("numrecup", "numrec", "numero", "ral", "rec", "ticket", "ticketnumber", "ocorrencia", "registro", "id", "cod")
-        cf = pick("cfexec", "cfresp", "cf", "area", "localidade", "regionalcf", "centrof", "centrofuncional", "cfexecucao")
-        abertura = pick("abertura", "dataabertura", "dt_abertura", "dtabertura", "criacao", "createdat", "data", "time", "timestamp")
-        desig = pick("designacao", "designao", "circuito", "servico", "descricao", "nome")
-        tipo = pick("tiporal", "tipo", "categoria", "fila", "grupo")
-        cliente = pick("cliente", "client", "razaosocial", "nomecliente")
-        duracao = pick("duracao", "durao", "tempo", "sla")
+        num = pick("numrecup", "numrec", "numero", "ral", "rec", "ticket", "ticketnumber", "ocorrencia", "registro", "id", "cod", "col0")
+        cf_resp_val = pick("cfresp", "cfexec", "cfexecucao", "centrof", "centrofuncional", "col8")
+        area_val = pick("area", "cf", "localidade", "regionalcf", "col9")
+        cf = cf_resp_val or area_val
+        if cf and not _grafana_extract_cf(cf) and area_val:
+            cf = area_val
+        abertura = pick("abertura", "dataabertura", "dt_abertura", "dtabertura", "criacao", "createdat", "data", "time", "timestamp", "col1")
+        desig = pick("designacao", "designao", "circuito", "servico", "descricao", "nome") or (pick("col7") if kind == "RAL" else pick("col6"))
+        tipo = pick("tiporal", "tipo", "categoria", "fila", "grupo") or (pick("col3") or pick("col2"))
+        cliente = pick("cliente", "client", "razaosocial", "nomecliente") or (pick("col7") if kind == "REC" else "")
+        duracao = pick("duracao", "durao", "tempo", "sla") or (pick("col4") if kind == "RAL" else pick("col3"))
         resp_c = pick("resp", "responsavel", "equipe")
         tecnico = pick("tecn", "tecnico", "tcnico")
         anorm = pick("anorm", "anormalidade", "sintoma", "problema")
