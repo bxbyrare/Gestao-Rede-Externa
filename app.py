@@ -19915,6 +19915,10 @@ def _parse_grafana_rows_to_tickets(rows, kind, parsed_tickets):
     for raw_row in rows:
         raw_count += 1
         row = _norm_grafana_row(raw_row)
+        if not row.get("Num.Recup.") or not row.get("CF Exec."):
+            norm_list = _grafana_normalize_external_rows([raw_row], kind)
+            if norm_list:
+                row = _norm_grafana_row(norm_list[0])
         num = _grafana_canonical_ticket_number(row.get("Num.Recup.") or "", kind)
         if not num:
             continue

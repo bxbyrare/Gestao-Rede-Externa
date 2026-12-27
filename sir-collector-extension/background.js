@@ -449,40 +449,67 @@ async function fetchGrafanaDashboardViaTab(source, logs) {
 
     const results = await chrome.scripting.executeScript({
       target: { tabId: tab.id },
-      func: (knownCfs) => {
-        const rows = [];
-        // 1. Tenta tabelas HTML padrão e tabelas React do Grafana ([role="table"])
-        const roleTables = Array.from(document.querySelectorAll('[role="table"], table'));
-        for (const tbl of roleTables) {
-          if (tbl.tagName === 'TABLE') {
-            const trs = Array.from(tbl.querySelectorAll('tr'));
-            if (trs.length < 2) continue;
-            const headers = Array.from(trs[0].querySelectorAll('th,td')).map((el) => (el.innerText || '').trim());
-            for (let i = 1; i < trs.length; i++) {
-              const cells = Array.from(trs[i].querySelectorAll('td,th')).map((el) => (el.innerText || '').trim());
-              if (!cells.some(Boolean)) continue;
-              const obj = {};
-              cells.forEach((val, idx) => {
-                const key = headers[idx] || `col_${idx}`;
-                obj[key] = val;
-              });
-              rows.push(obj);
-            }
-          } else {
-            const headerCells = Array.from(tbl.querySelectorAll('[role="columnheader"]')).map((el) => (el.innerText || '').trim());
-            const bodyRows = Array.from(tbl.querySelectorAll('[role="row"]'));
-            for (const rowEl of bodyRows) {
-              const cells = Array.from(rowEl.querySelectorAll('[role="cell"], [role="gridcell"]')).map((el) => (el.innerText || '').trim());
-              if (!cells.length || !cells.some(Boolean)) continue;
-              const obj = {};
-              cells.forEach((val, idx) => {
-                const key = headerCells[idx] || `col_${idx}`;
-                obj[key] = val;
-              });
-              rows.push(obj);
+      func: async (knownCfs) => {
+        const rowMap = new Map();
+        const addRowObj = (obj) => {
+          const vals = Object.values(obj || {}).map((v) => String(v ?? '').trim());
+          if (!vals.some(Boolean)) return;
+          const key = vals.slice(0, 3).join('|') + '|' + (vals[vals.length - 1] || '');
+          if (!rowMap.has(key)) rowMap.set(key, obj);
+        };
+
+        const scrapeOnce = () => {
+          const roleTables = Array.from(document.querySelectorAll('[role="table"], table'));
+          for (const tbl of roleTables) {
+            if (tbl.tagName === 'TABLE') {
+              const trs = Array.from(tbl.querySelectorAll('tr'));
+              if (trs.length < 2) continue;
+              const headers = Array.from(trs[0].querySelectorAll('th,td')).map((el) => (el.innerText || '').trim());
+              for (let i = 1; i < trs.length; i++) {
+                const cells = Array.from(trs[i].querySelectorAll('td,th')).map((el) => (el.innerText || '').trim());
+                if (!cells.some(Boolean)) continue;
+                const obj = {};
+                cells.forEach((val, idx) => {
+                  const key = headers[idx] || `col_${idx}`;
+                  obj[key] = val;
+                });
+                addRowObj(obj);
+              }
+            } else {
+              const headerCells = Array.from(tbl.querySelectorAll('[role="columnheader"]')).map((el) => (el.innerText || '').trim());
+              const bodyRows = Array.from(tbl.querySelectorAll('[role="row"]'));
+              for (const rowEl of bodyRows) {
+                const cells = Array.from(rowEl.querySelectorAll('[role="cell"], [role="gridcell"]')).map((el) => (el.innerText || '').trim());
+                if (!cells.length || !cells.some(Boolean)) continue;
+                const obj = {};
+                cells.forEach((val, idx) => {
+                  const key = headerCells[idx] || `col_${idx}`;
+                  obj[key] = val;
+                });
+                addRowObj(obj);
+              }
             }
           }
+        };
+
+        scrapeOnce();
+
+        // Rola containers virtualizados do Grafana (react-window) para capturar todas as linhas além das visíveis
+        const scrollables = Array.from(document.querySelectorAll('[role="table"] div, .scrollbar-view')).filter(
+          (el) => el.scrollHeight > el.clientHeight + 20 && el.clientHeight > 80
+        );
+        for (const sc of scrollables.slice(0, 3)) {
+          const origTop = sc.scrollTop;
+          const step = Math.max(200, Math.floor(sc.clientHeight * 0.75));
+          for (let pos = 0; pos <= sc.scrollHeight; pos += step) {
+            sc.scrollTop = pos;
+            await new Promise((r) => setTimeout(r, 120));
+            scrapeOnce();
+          }
+          sc.scrollTop = origTop;
         }
+
+        const rows = Array.from(rowMap.values());
 
         // 2. Fallback para painéis Stat/Bar com nome de CF + valor
         if (rows.length === 0) {
