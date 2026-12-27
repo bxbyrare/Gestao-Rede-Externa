@@ -304,7 +304,7 @@ function extractCfCountsFromRows(rows, kind, cfCounts) {
         if (/^(area|cf|cfresp|cfexec|col9|col8)$/.test(kl) || !kl.includes('design')) {
           for (const cf of KNOWN_CFS) {
             if (vUp === cf || vUp.includes(`/${cf}/`) || new RegExp(`\\b${cf}\\b`).test(vUp)) {
-              detectedCf = cf;
+              detectedCf = cf === 'MTS' ? 'MTN' : cf;
               break;
             }
           }
