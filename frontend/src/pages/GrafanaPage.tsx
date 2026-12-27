@@ -413,6 +413,21 @@ export default function GrafanaPage() {
   const [syncTick, setSyncTick] = useState(0);
   const [serverTime, setServerTime] = useState('');
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
+  const [syncFlow, setSyncFlow] = useState<{
+    request_uid: string;
+    status: string;
+    requested_by?: string;
+    requested_time?: string | null;
+    claimed_by?: string;
+    claimed_time?: string | null;
+    completed_time?: string | null;
+    step_code?: string;
+    step_message?: string;
+    error_message?: string;
+    ral_count?: number;
+    rec_count?: number;
+    qual_count?: number;
+  } | null>(null);
 
   // Drill-down selection
   const [selectedCf, setSelectedCf] = useState<string | null>(null);
@@ -582,7 +597,12 @@ export default function GrafanaPage() {
     fetchPeople();
   }, [fetchDashboard, fetchPeople]);
 
-  const handleAutoRefresh = useCallback(() => {
+  const handleAutoRefresh = useCallback(async () => {
+    try {
+      await api.post('/api/grafana/sync');
+    } catch {
+      // Se o servidor estiver fora da rede interna, apenas recarrega o painel atual
+    }
     fetchDashboard(true);
     if (selectedCf) fetchTickets(selectedCf, selectedQueue);
     if (showCleared) fetchCleared(clearedSearch);
@@ -692,66 +712,53 @@ export default function GrafanaPage() {
     return () => document.removeEventListener('mousedown', handleOutsideClick);
   }, []);
 
-  async function triggerExtensionSync(): Promise<{ handled: boolean; ok: boolean; error?: string }> {
-    return new Promise((resolve) => {
-      const reqId = `sync_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-      let extensionDetected = false;
-      let settled = false;
-
-      const finish = (res: { handled: boolean; ok: boolean; error?: string }) => {
-        if (settled) return;
-        settled = true;
-        window.removeEventListener('message', onMsg);
-        clearTimeout(pingTimer);
-        clearTimeout(collectTimer);
-        resolve(res);
-      };
-
-      const onMsg = (ev: MessageEvent) => {
-        if (ev.source !== window || !ev.data || typeof ev.data !== 'object') return;
-        if (ev.data.type === 'GESTAO_EXTERNA_PONG') {
-          extensionDetected = true;
-          clearTimeout(pingTimer);
-          window.postMessage({ type: 'GESTAO_EXTERNA_COLLECT_NOW', reqId }, window.location.origin);
-        } else if (ev.data.type === 'GESTAO_EXTERNA_COLLECT_DONE' && ev.data.reqId === reqId) {
-          finish({
-            handled: true,
-            ok: Boolean(ev.data.ok),
-            error: ev.data.error || undefined,
-          });
-        }
-      };
-
-      window.addEventListener('message', onMsg);
-      const pingTimer = window.setTimeout(() => {
-        if (!extensionDetected) {
-          finish({ handled: false, ok: false });
-        }
-      }, 650);
-      const collectTimer = window.setTimeout(() => {
-        finish({ handled: extensionDetected, ok: false, error: 'Tempo esgotado na coleta do Coletor SIR.' });
-      }, 35000);
-
-      window.postMessage({ type: 'GESTAO_EXTERNA_PING' }, window.location.origin);
-    });
-  }
-
   async function handleManualSync() {
     setSyncing(true);
     setSyncNotice(null);
+    const nowTime = new Date().toLocaleTimeString('pt-BR');
+    setSyncFlow({
+      request_uid: 'web_direct',
+      status: 'collecting',
+      requested_by: 'Você',
+      requested_time: nowTime,
+      step_message: 'Coletando diretamente de 10.10.62.42:3000 (RAL e REC)...',
+    });
     try {
-      const extRes = await triggerExtensionSync();
-      if (extRes.handled && !extRes.ok) {
-        setSyncNotice(extRes.error || 'As duas abas do SIR (RAL e REC) precisam estar abertas para atualizar o portal.');
-        return;
+      const res = await api.post<{
+        success: boolean;
+        last_sync_at?: string;
+        last_sync_by?: string;
+        counts?: { ral: number; rec: number; qual: number };
+        error?: string;
+      }>('/api/grafana/sync');
+
+      if (res?.success) {
+        const doneTime = new Date().toLocaleTimeString('pt-BR');
+        setSyncFlow({
+          request_uid: 'web_direct',
+          status: 'completed',
+          requested_by: res.last_sync_by || 'Você',
+          requested_time: nowTime,
+          completed_time: doneTime,
+          ral_count: res.counts?.ral ?? 0,
+          rec_count: res.counts?.rec ?? 0,
+          qual_count: res.counts?.qual ?? 0,
+          step_message: `Espelhado com sucesso às ${doneTime}`,
+        });
+        await fetchDashboard(true);
+        if (selectedCf) await fetchTickets(selectedCf, selectedQueue);
+      } else {
+        setSyncFlow((prev) =>
+          prev
+            ? { ...prev, status: 'error', error_message: res?.error || 'Falha ao coletar do Grafana.' }
+            : null
+        );
+        setSyncNotice(res?.error || 'Falha ao coletar dados do Grafana (10.10.62.42:3000).');
       }
-      if (!extRes.handled) {
-        await api.post('/api/grafana/sync').catch(() => null);
-      }
-      await fetchDashboard(true);
-      if (selectedCf) await fetchTickets(selectedCf, selectedQueue);
-    } catch (err) {
-      console.error('Erro ao sincronizar:', err);
+    } catch (err: any) {
+      const msg = err?.message || 'Não foi possível conectar diretamente a http://10.10.62.42:3000.';
+      setSyncFlow((prev) => (prev ? { ...prev, status: 'error', error_message: msg } : null));
+      setSyncNotice(msg);
     } finally {
       setSyncing(false);
     }
@@ -1697,7 +1704,7 @@ export default function GrafanaPage() {
                     syncMeta.last_sync_at ||
                     syncMeta.manual_updated_at ||
                     ''
-                  ).match(/\b(\d{2}:\d{2})/)?.[1] || '00:00'}
+                  ).match(/\b(\d{2}:\d{2}(?::\d{2})?)/)?.[1] || '--:--:--'}
                   {(syncMeta.manual_updated_by || syncMeta.last_sync_by) && (
                     <span className="font-sans font-semibold opacity-90">
                       · por {syncMeta.manual_updated_by || syncMeta.last_sync_by}
@@ -1806,16 +1813,6 @@ export default function GrafanaPage() {
             {syncing ? 'Sincronizando...' : 'Atualizar Agora'}
           </button>
 
-          <a
-            href="/api/grafana/sir-extension.zip"
-            download="sir-collector-extension.zip"
-            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/40 text-emerald-200 transition"
-            title="Baixar extensão Chrome/Edge do Coletor SIR (v3.2.0) para instalar em qualquer notebook"
-          >
-            <Download className="w-3.5 h-3.5" />
-            Extensão Coletor (.zip)
-          </a>
-
           <button
             onClick={() => setShowClassSummary(true)}
             className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold bg-white/5 hover:bg-white/10 border border-white/10 text-slate-200 transition"
@@ -1913,6 +1910,89 @@ export default function GrafanaPage() {
           </button>
         </div>
       </div>
+
+      {/* Fluxo de atualização em tempo real (VPN via máquinas logadas) */}
+      {syncFlow && (
+        <div className="rounded-2xl border border-sky-500/30 bg-[#0b1220]/90 px-4 py-3.5 shadow-lg space-y-2.5">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center gap-2 text-xs font-bold text-sky-200">
+              <RefreshCw className={`w-3.5 h-3.5 text-sky-400 ${syncFlow.status !== 'completed' && syncFlow.status !== 'error' ? 'animate-spin' : ''}`} />
+              <span>Fluxo de Atualização · Grafana (10.10.62.42:3000)</span>
+              {syncFlow.requested_time && (
+                <span className="px-2 py-0.5 rounded-full bg-white/5 border border-white/10 text-[10px] font-mono text-slate-300">
+                  Início {syncFlow.requested_time}
+                </span>
+              )}
+              {syncFlow.completed_time && (
+                <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-500/35 text-[10px] font-mono text-emerald-300">
+                  Concluído {syncFlow.completed_time}
+                </span>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => setSyncFlow(null)}
+              className="text-[11px] px-2 py-0.5 rounded-lg bg-white/5 hover:bg-white/15 text-slate-300 cursor-pointer"
+            >
+              Ocultar
+            </button>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-4 gap-2 text-[11px]">
+            <div className="rounded-xl px-3 py-2 border border-emerald-500/30 bg-emerald-500/10 text-emerald-200">
+              <div className="font-bold">1. Solicitado</div>
+              <div className="text-[10px] opacity-85 truncate">
+                {syncFlow.requested_by || 'Operador'} · {syncFlow.requested_time || '--:--:--'}
+              </div>
+            </div>
+            <div className={`rounded-xl px-3 py-2 border ${
+              syncFlow.status === 'completed'
+                ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-200'
+                : syncFlow.status === 'error'
+                ? 'border-red-500/30 bg-red-500/10 text-red-200'
+                : 'border-sky-500/30 bg-sky-500/10 text-sky-200'
+            }`}>
+              <div className="font-bold">2. Conexão WEB</div>
+              <div className="text-[10px] opacity-85 truncate">
+                {syncFlow.status === 'completed'
+                  ? 'Conectado em 10.10.62.42:3000'
+                  : syncFlow.status === 'error'
+                  ? 'Sem rota direta para 10.10.62.42:3000'
+                  : 'Conectando em 10.10.62.42:3000...'}
+              </div>
+            </div>
+            <div className={`rounded-xl px-3 py-2 border ${
+              syncFlow.status === 'completed'
+                ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-200'
+                : syncFlow.status === 'collecting' || syncFlow.status === 'claimed'
+                ? 'border-amber-500/35 bg-amber-500/10 text-amber-200'
+                : syncFlow.status === 'error'
+                ? 'border-red-500/30 bg-red-500/10 text-red-200'
+                : 'border-white/10 bg-white/[0.03] text-slate-400'
+            }`}>
+              <div className="font-bold">3. Coleta RAL &amp; REC</div>
+              <div className="text-[10px] opacity-85 truncate">
+                {syncFlow.step_message || 'Lendo painéis 10.10.62.42:3000'}
+              </div>
+            </div>
+            <div className={`rounded-xl px-3 py-2 border ${
+              syncFlow.status === 'completed'
+                ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-200'
+                : syncFlow.status === 'error'
+                ? 'border-red-500/40 bg-red-500/15 text-red-200'
+                : 'border-white/10 bg-white/[0.03] text-slate-400'
+            }`}>
+              <div className="font-bold">4. Espelhado</div>
+              <div className="text-[10px] opacity-85 truncate">
+                {syncFlow.status === 'completed'
+                  ? `RAL ${syncFlow.ral_count ?? 0} · REC ${syncFlow.rec_count ?? 0} · QUA ${syncFlow.qual_count ?? 0} (${syncFlow.completed_time || ''})`
+                  : syncFlow.status === 'error'
+                  ? syncFlow.error_message || 'Falha na coleta'
+                  : 'Aguardando conclusão...'}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Alerta de sincronização / extensão */}
       {syncNotice && (

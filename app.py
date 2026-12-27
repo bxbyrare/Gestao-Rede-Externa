@@ -3979,7 +3979,8 @@ def _resolve_required_permission(path, method):
         return 'ral_qualidade.delete'
 
     # Grafana (COP REDE - RAL / REC / RAL de Qualidade)
-    if p in ('/api/grafana/sync', '/api/grafana/manual-upload', '/api/grafana/plan-x-port') and method == 'POST':
+    # /api/grafana/sync é liberado para qualquer usuário logado (coleta única)
+    if p in ('/api/grafana/manual-upload', '/api/grafana/plan-x-port') and method == 'POST':
         return 'grafana.edit'
     if p.startswith('/api/grafana/tickets/') and p.endswith('/notes') and method == 'POST':
         return 'grafana.create'
@@ -20768,13 +20769,244 @@ def api_grafana_dashboard():
         print("[GRAFANA DASHBOARD ERROR]", e)
         return jsonify({"error": "Falha ao carregar painel Grafana."}), 500
 
+GRAFANA_WEB_BASE_URL = "http://10.10.62.42:3000"
+GRAFANA_WEB_SOURCES = {
+    "RAL": {"uid": "cdnavnupuuw3kc", "url": f"{GRAFANA_WEB_BASE_URL}/d/cdnavnupuuw3kc/total-ral-rre?orgId=1"},
+    "REC": {"uid": "fdnaw97b647b4d", "url": f"{GRAFANA_WEB_BASE_URL}/d/fdnaw97b647b4d/total-rec-rre?orgId=1"},
+}
+
+
+def _grafana_flatten_panels(panels):
+    out = []
+    for p in (panels or []):
+        if not isinstance(p, dict):
+            continue
+        if isinstance(p.get("panels"), list) and p["panels"]:
+            out.extend(_grafana_flatten_panels(p["panels"]))
+        if isinstance(p.get("targets"), list) and p["targets"]:
+            out.append(p)
+    return out
+
+
+def _grafana_build_templating_vars(dashboard):
+    vars_map = {}
+    for v in ((dashboard or {}).get("templating") or {}).get("list") or []:
+        if not isinstance(v, dict) or not v.get("name"):
+            continue
+        val = (v.get("current") or {}).get("value")
+        if isinstance(val, list):
+            val = val[0] if val else ""
+        if val in (None, "", "$__all"):
+            for opt in (v.get("options") or []):
+                if isinstance(opt, dict) and opt.get("value") not in (None, "", "$__all"):
+                    val = opt.get("value")
+                    break
+        if val not in (None, "", "$__all"):
+            vars_map[str(v["name"])] = str(val)
+    return vars_map
+
+
+def _grafana_substitute_vars(text, vars_map):
+    if not isinstance(text, str):
+        return text
+    out = text
+    for k, v in (vars_map or {}).items():
+        out = re.sub(rf"\$\{{{re.escape(k)}(?::[^}}]+)?\}}", v, out)
+        out = re.sub(rf"\${re.escape(k)}\b", v, out)
+    return out
+
+
+def _grafana_resolve_time_ms(raw_time, is_end=False):
+    now_ms = int(_grafana_datetime.now(_grafana_timezone.utc).timestamp() * 1000)
+    if not raw_time or raw_time == "now":
+        return now_ms
+    s = str(raw_time).strip()
+    m = re.match(r"^now-(\d+)([smhdw])$", s, flags=re.IGNORECASE)
+    if m:
+        num = int(m.group(1))
+        unit = m.group(2).lower()
+        mult = {"s": 1000, "m": 60000, "h": 3600000, "d": 86400000, "w": 604800000}[unit]
+        return now_ms - num * mult
+    return now_ms if is_end else (now_ms - 24 * 3600 * 1000)
+
+
+def _grafana_frames_to_row_dicts(ds_json):
+    rows = []
+    for ref_res in ((ds_json or {}).get("results") or {}).values():
+        if not isinstance(ref_res, dict):
+            continue
+        for frame in (ref_res.get("frames") or []):
+            fields = ((frame.get("schema") or {}).get("fields")) or []
+            values = ((frame.get("data") or {}).get("values")) or []
+            if not fields or not values:
+                continue
+            row_count = len(values[0]) if isinstance(values[0], list) else 0
+            for r_idx in range(row_count):
+                obj = {}
+                for c_idx, fld in enumerate(fields):
+                    if c_idx >= len(values) or not isinstance(values[c_idx], list):
+                        continue
+                    fname = fld.get("name") or (fld.get("labels") or {}).get("name") or f"col_{c_idx}"
+                    val = values[c_idx][r_idx] if r_idx < len(values[c_idx]) else None
+                    if val is not None:
+                        obj[str(fname)] = val
+                if obj:
+                    rows.append(obj)
+    return rows
+
+
+def _fetch_grafana_web_dashboard_rows(uid):
+    import requests as _req
+    dash_url = f"{GRAFANA_WEB_BASE_URL}/api/dashboards/uid/{uid}"
+    resp = _req.get(dash_url, timeout=(3, 8))
+    resp.raise_for_status()
+    dash_json = resp.json() or {}
+    dashboard = dash_json.get("dashboard") or {}
+    panels = _grafana_flatten_panels(dashboard.get("panels") or [])
+    vars_map = _grafana_build_templating_vars(dashboard)
+    t_cfg = dashboard.get("time") or {}
+    from_ms = _grafana_resolve_time_ms(t_cfg.get("from") or "now-24h", is_end=False)
+    to_ms = _grafana_resolve_time_ms(t_cfg.get("to") or "now", is_end=True)
+
+    queries = []
+    for panel in panels:
+        panel_ds = panel.get("datasource")
+        for tgt in (panel.get("targets") or []):
+            if not isinstance(tgt, dict) or tgt.get("hide"):
+                continue
+            ds = tgt.get("datasource") or panel_ds
+            if not ds:
+                continue
+            q = dict(tgt)
+            q["refId"] = f"{panel.get('id', 'p')}_{tgt.get('refId', 'A')}"
+            q["datasource"] = ds
+            for sql_k in ("rawSql", "expr", "query"):
+                if isinstance(q.get(sql_k), str):
+                    q[sql_k] = _grafana_substitute_vars(q[sql_k], vars_map)
+            queries.append(q)
+
+    if not queries:
+        return []
+
+    ds_resp = _req.post(
+        f"{GRAFANA_WEB_BASE_URL}/api/ds/query",
+        json={"queries": queries, "from": str(from_ms), "to": str(to_ms)},
+        timeout=(3, 12),
+    )
+    ds_resp.raise_for_status()
+    return _grafana_frames_to_row_dicts(ds_resp.json())
+
+
+def _grafana_sync_from_web(triggered_by="Sistema (5 min)"):
+    """Coleta diretamente da WEB (10.10.62.42:3000) os painéis RAL e REC e espelha no portal."""
+    import requests as _req
+    now_brt = _grafana_now_brt()
+    conn = None
+    cur = None
+    locked = False
+    try:
+        raw_ral = _fetch_grafana_web_dashboard_rows(GRAFANA_WEB_SOURCES["RAL"]["uid"])
+        raw_rec = _fetch_grafana_web_dashboard_rows(GRAFANA_WEB_SOURCES["REC"]["uid"])
+        ral_dicts = _grafana_normalize_external_rows(raw_ral, "RAL")
+        rec_dicts = _grafana_normalize_external_rows(raw_rec, "REC")
+
+        parsed_tickets = {}
+        if ral_dicts:
+            _parse_grafana_rows_to_tickets(ral_dicts, "RAL", parsed_tickets)
+        if rec_dicts:
+            _parse_grafana_rows_to_tickets(rec_dicts, "REC", parsed_tickets)
+
+        if not parsed_tickets:
+            return {
+                "success": False,
+                "error": "Nenhum ticket RAL/REC retornado pelos painéis do Grafana (10.10.62.42:3000).",
+            }, 502
+
+        conn = get_db()
+        cur = conn.cursor()
+        _ensure_grafana_sync_meta_cols(cur)
+        cur.execute("SELECT pg_try_advisory_lock(984512) AS locked;")
+        lock_row = cur.fetchone()
+        locked = bool(lock_row and lock_row.get("locked"))
+        if not locked:
+            return {"success": False, "error": "Sincronização já está em andamento."}, 409
+
+        batch_res = _apply_grafana_ticket_batch(cur, parsed_tickets, {"RAL", "REC"}, now_brt)
+        who = str(triggered_by or "Sistema")[:150]
+        cur.execute("""
+            INSERT INTO grafana_sync_meta (
+                id, last_sync_at, last_sync_status, last_sync_error,
+                ral_count, rec_count, qualidade_count, new_count, cleared_count,
+                manual_override_active, manual_updated_at, manual_updated_by, last_sync_by
+            )
+            VALUES (1, %s, 'grafana_web', NULL, %s, %s, %s, %s, %s, FALSE, %s, %s, %s)
+            ON CONFLICT (id) DO UPDATE SET
+                last_sync_at = EXCLUDED.last_sync_at,
+                last_sync_status = 'grafana_web',
+                last_sync_error = NULL,
+                ral_count = EXCLUDED.ral_count,
+                rec_count = EXCLUDED.rec_count,
+                qualidade_count = EXCLUDED.qualidade_count,
+                new_count = EXCLUDED.new_count,
+                cleared_count = grafana_sync_meta.cleared_count + EXCLUDED.cleared_count,
+                manual_override_active = FALSE,
+                manual_updated_at = EXCLUDED.manual_updated_at,
+                manual_updated_by = EXCLUDED.manual_updated_by,
+                last_sync_by = EXCLUDED.last_sync_by;
+        """, (
+            now_brt,
+            batch_res["ral_count"], batch_res["rec_count"], batch_res["qualidade_count"],
+            batch_res["new_active"], batch_res["cleared_now"],
+            now_brt, who, who,
+        ))
+        conn.commit()
+        return {
+            "success": True,
+            "last_sync_at": now_brt.strftime("%d/%m/%Y %H:%M:%S"),
+            "last_sync_by": who,
+            "counts": {
+                "ral": batch_res["ral_count"],
+                "rec": batch_res["rec_count"],
+                "qual": batch_res["qualidade_count"],
+            },
+        }, 200
+    except (_req.exceptions.ConnectTimeout, _req.exceptions.ConnectionError) as net_err:
+        return {
+            "success": False,
+            "unreachable": True,
+            "error": (
+                "O servidor do portal não possui rota direta para http://10.10.62.42:3000 "
+                "(IP interno da rede corporativa/VPN). Use 'Atualizar Base Manual' caso o servidor esteja fora da VPN."
+            ),
+            "detail": str(net_err)[:180],
+        }, 503
+    except Exception as e:
+        if conn:
+            try: conn.rollback()
+            except Exception: pass
+        print("[GRAFANA WEB SYNC ERROR]", e)
+        return {"success": False, "error": f"Falha na coleta direta do Grafana: {type(e).__name__}"}, 500
+    finally:
+        if locked and cur and conn:
+            try:
+                cur.execute("SELECT pg_advisory_unlock(984512);")
+                conn.commit()
+            except Exception:
+                pass
+        if cur:
+            try: cur.close()
+            except Exception: pass
+        if conn:
+            try: conn.close()
+            except Exception: pass
+
+
 @app.route('/api/grafana/sync', methods=['POST'])
 @login_required
 def api_grafana_sync():
-    return jsonify({
-        "success": True,
-        "message": "Coleta configurada para fonte Grafana (10.10.62.42:3000) via máquinas logadas com VPN.",
-    })
+    who = (session.get('user_name') or session.get('username') or 'Operador').strip()
+    payload, status_code = _grafana_sync_from_web(triggered_by=who)
+    return jsonify(payload), status_code
 
 
 GRAFANA_COLLECTOR_BUFFERS = {}
