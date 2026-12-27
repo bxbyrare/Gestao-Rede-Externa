@@ -8,11 +8,17 @@ import {
   CheckCircle2,
   Clock,
   Search,
-  X
+  X,
+  Copy,
+  Check,
+  StickyNote,
+  Lock,
+  Users,
+  List
 } from 'lucide-react';
 import { api, ApiError } from '../api/client';
-import type { Technician, UserTask } from '../api/types';
-import { Button, Card, Field, Input, PageHeader, Select, StatusNotice, Textarea } from '../components/ui';
+import type { Technician, UserNote, UserTask } from '../api/types';
+import { Button, Card, Field, Input, PageHeader, Select, Textarea } from '../components/ui';
 import Modal from '../components/Modal';
 import { hasPermission, useAuth } from '../state/AuthContext';
 
@@ -39,6 +45,37 @@ const emptyForm = {
   measurement: ''
 };
 
+const emptyNoteForm = {
+  title: '',
+  responsible_name: '',
+  content: '',
+};
+
+async function copyTextToClipboard(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Fallback abaixo
+  }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.left = '-9999px';
+    document.body.appendChild(ta);
+    ta.focus();
+    ta.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(ta);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
 export default function WorkspacePage() {
   const { user } = useAuth();
   const canCreate = hasPermission(user, 'area_de_trabalho.create');
@@ -55,13 +92,32 @@ export default function WorkspacePage() {
   const [searchQuery, setSearchQuery] = useState('');
   const [priorityFilter, setPriorityFilter] = useState('');
   const [techFilter, setTechFilter] = useState('');
+  const [activeTab, setActiveTab] = useState<'tasks' | 'notes'>('tasks');
+  const [copiedTaskId, setCopiedTaskId] = useState<number | null>(null);
+
+  // Notas Pessoais
+  const [notes, setNotes] = useState<UserNote[] | null>(null);
+  const [noteModalOpen, setNoteModalOpen] = useState(false);
+  const [editingNote, setEditingNote] = useState<UserNote | null>(null);
+  const [noteForm, setNoteForm] = useState(emptyNoteForm);
+  const [noteError, setNoteError] = useState<string | null>(null);
+  const [isSavingNote, setIsSavingNote] = useState(false);
+  const [noteSearch, setNoteSearch] = useState('');
+  const [noteResponsibleFilter, setNoteResponsibleFilter] = useState('');
+  const [groupNotesByResponsible, setGroupNotesByResponsible] = useState(true);
+  const [copiedNoteKey, setCopiedNoteKey] = useState<string | null>(null);
 
   function load() {
     api.get<UserTask[]>('/api/user-tasks').then(setTasks).catch(() => setTasks([]));
   }
 
+  function loadNotes() {
+    api.get<UserNote[]>('/api/user-notes').then(setNotes).catch(() => setNotes([]));
+  }
+
   useEffect(() => {
     load();
+    loadNotes();
     api.get<Technician[]>('/api/technicians').then(setTechnicians).catch(() => setTechnicians([]));
   }, []);
 
@@ -170,7 +226,7 @@ export default function WorkspacePage() {
   }
 
   async function handleDelete(t: UserTask) {
-    if (!confirm(`Excluir permanentemente a atividade "${t.title}"?`)) return;
+    if (!confirm(`Excluir permanentemente a tarefa "${t.title}"?`)) return;
     await api.delete(`/api/user-tasks/${t.id}`);
     load();
   }
@@ -196,46 +252,289 @@ export default function WorkspacePage() {
     load();
   }
 
+  async function handleCopyTaskCard(t: UserTask) {
+    const lines = [
+      `${t.ticket ? `#${t.ticket} — ` : ''}${t.title}`,
+      `Status: ${t.status} | Prioridade: ${t.priority}`,
+      [t.region ? `Região: ${t.region}` : '', t.event_type ? `Tipo: ${t.event_type}` : '']
+        .filter(Boolean)
+        .join(' | '),
+      `Responsável: ${t.assigned_tech_name || 'Sem responsável'}${t.due_date ? ` | Prazo: ${t.due_date}` : ''}`,
+      t.measurement ? `Medição: ${t.measurement}` : '',
+      t.description ? `Descrição: ${t.description}` : '',
+    ].filter(Boolean);
+    const ok = await copyTextToClipboard(lines.join('\n'));
+    if (ok) {
+      setCopiedTaskId(t.id);
+      window.setTimeout(() => {
+        setCopiedTaskId((curr) => (curr === t.id ? null : curr));
+      }, 1800);
+    }
+  }
+
+  const uniqueNoteResponsibles = useMemo(() => {
+    const names = new Set<string>();
+    (notes || []).forEach((n) => {
+      if (n.responsible_name?.trim()) names.add(n.responsible_name.trim());
+    });
+    return Array.from(names).sort((a, b) => a.localeCompare(b, 'pt-BR'));
+  }, [notes]);
+
+  const responsibleSuggestions = useMemo(() => {
+    const names = new Set<string>(uniqueNoteResponsibles);
+    technicians.forEach((t) => {
+      if (t.name?.trim()) names.add(t.name.trim());
+    });
+    return Array.from(names).sort((a, b) => a.localeCompare(b, 'pt-BR'));
+  }, [uniqueNoteResponsibles, technicians]);
+
+  const filteredNotes = useMemo(() => {
+    if (!notes) return [];
+    const norm = (s?: string | null) =>
+      (s || '')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase();
+    const q = norm(noteSearch.trim());
+    return notes.filter((n) => {
+      const resp = (n.responsible_name || '').trim();
+      if (noteResponsibleFilter === '__none__' && resp !== '') return false;
+      if (noteResponsibleFilter && noteResponsibleFilter !== '__none__' && resp !== noteResponsibleFilter) {
+        return false;
+      }
+      if (!q) return true;
+      return [n.title, n.responsible_name, n.content].map(norm).join(' ').includes(q);
+    });
+  }, [notes, noteSearch, noteResponsibleFilter]);
+
+  const groupedNotes = useMemo(() => {
+    const map = new Map<string, UserNote[]>();
+    filteredNotes.forEach((n) => {
+      const key = (n.responsible_name || '').trim() || 'Sem responsável';
+      const arr = map.get(key) || [];
+      arr.push(n);
+      map.set(key, arr);
+    });
+    return Array.from(map.entries()).sort(([a], [b]) => {
+      if (a === 'Sem responsável') return 1;
+      if (b === 'Sem responsável') return -1;
+      return a.localeCompare(b, 'pt-BR');
+    });
+  }, [filteredNotes]);
+
+  function openCreateNote(defaultResponsible = '') {
+    setEditingNote(null);
+    setNoteForm({
+      title: '',
+      responsible_name: defaultResponsible === 'Sem responsável' ? '' : defaultResponsible,
+      content: '',
+    });
+    setNoteError(null);
+    setNoteModalOpen(true);
+  }
+
+  function openEditNote(n: UserNote) {
+    setEditingNote(n);
+    setNoteForm({
+      title: n.title || '',
+      responsible_name: n.responsible_name || '',
+      content: n.content || '',
+    });
+    setNoteError(null);
+    setNoteModalOpen(true);
+  }
+
+  async function handleSubmitNote() {
+    if (!noteForm.content.trim() && !noteForm.title.trim()) {
+      setNoteError('Informe um título ou conteúdo para a nota.');
+      return;
+    }
+    setNoteError(null);
+    setIsSavingNote(true);
+    try {
+      if (editingNote) {
+        await api.put(`/api/user-notes/${editingNote.id}`, noteForm);
+      } else {
+        await api.post('/api/user-notes', noteForm);
+      }
+      setNoteModalOpen(false);
+      loadNotes();
+    } catch (err) {
+      setNoteError(err instanceof ApiError ? err.message : 'Erro ao salvar nota.');
+    } finally {
+      setIsSavingNote(false);
+    }
+  }
+
+  async function handleDeleteNote(n: UserNote) {
+    const label = n.title?.trim() || n.content.slice(0, 40) || `#${n.id}`;
+    if (!confirm(`Excluir permanentemente a nota "${label}"?`)) return;
+    await api.delete(`/api/user-notes/${n.id}`);
+    loadNotes();
+  }
+
+  function formatSingleNoteText(n: UserNote) {
+    const resp = (n.responsible_name || '').trim() || 'Sem responsável';
+    const header = n.title?.trim() ? `[${resp}] ${n.title.trim()}` : `[${resp}]`;
+    return [header, n.content?.trim() || ''].filter(Boolean).join('\n');
+  }
+
+  async function handleCopyNote(key: string, text: string) {
+    const ok = await copyTextToClipboard(text);
+    if (ok) {
+      setCopiedNoteKey(key);
+      window.setTimeout(() => {
+        setCopiedNoteKey((curr) => (curr === key ? null : curr));
+      }, 1800);
+    }
+  }
+
+  async function handleCopyAllNotes() {
+    if (filteredNotes.length === 0) return;
+    const text = groupedNotes
+      .map(([resp, items]) => {
+        const body = items
+          .map((n) => {
+            const titlePart = n.title?.trim() ? `*${n.title.trim()}*\n` : '';
+            return `${titlePart}${n.content?.trim() || ''}`.trim();
+          })
+          .filter(Boolean)
+          .join('\n---\n');
+        return `📌 ${resp} (${items.length})\n${body}`;
+      })
+      .join('\n\n====================\n\n');
+    await handleCopyNote('all', text);
+  }
+
   return (
     <div className="space-y-6">
       <PageHeader
         title="Área de Trabalho Operacional"
-        subtitle="Quadro de atividades e acompanhamento técnico por ticket, região e medição"
+        subtitle="Quadro pessoal de atividades e notas privadas por responsável"
         actions={
-          <div className="flex gap-2 flex-wrap">
-            <Button
-              variant="outline"
-              onClick={() => { window.location.href = '/api/user-tasks/export'; }}
-            >
-              <Download className="w-4 h-4" /> Exportar Atividades (CSV)
-            </Button>
-            {canCreate && (
-              <Button onClick={openCreate}>
-                <Plus className="w-4 h-4" /> Nova Atividade
+          activeTab === 'tasks' ? (
+            <div className="flex gap-2 flex-wrap">
+              <Button
+                variant="outline"
+                onClick={() => { window.location.href = '/api/user-tasks/export'; }}
+                className="border-white/10 hover:border-red-500/40 text-slate-200"
+              >
+                <Download className="w-4 h-4 text-red-500 mr-1.5" /> Exportar Tarefas (CSV)
               </Button>
-            )}
-          </div>
+              {canCreate && (
+                <Button
+                  onClick={openCreate}
+                  className="gap-2 h-11 !bg-[#e20613] !border-[#e20613] !text-white hover:!bg-[#c20511] font-bold shadow-lg shadow-[#e20613]/25"
+                >
+                  <Plus className="w-4 h-4 mr-1.5" /> Nova Atividade
+                </Button>
+              )}
+            </div>
+          ) : (
+            <div className="flex gap-2 flex-wrap">
+              <Button
+                variant="outline"
+                onClick={() => {
+                  const qs = noteResponsibleFilter
+                    ? `?responsible=${encodeURIComponent(noteResponsibleFilter)}`
+                    : '';
+                  window.location.href = `/api/user-notes/export${qs}`;
+                }}
+                className="border-white/10 hover:border-red-500/40 text-slate-200"
+              >
+                <Download className="w-4 h-4 text-red-500 mr-1.5" /> Baixar CSV
+              </Button>
+              <Button
+                variant="outline"
+                onClick={handleCopyAllNotes}
+                disabled={filteredNotes.length === 0}
+                className="border-white/10 hover:border-emerald-500/40 text-slate-200 disabled:opacity-40"
+              >
+                {copiedNoteKey === 'all' ? (
+                  <>
+                    <Check className="w-4 h-4 text-emerald-400 mr-1.5" /> Notas Copiadas!
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-4 h-4 text-emerald-400 mr-1.5" /> Copiar Notas
+                  </>
+                )}
+              </Button>
+              <Button
+                onClick={() => openCreateNote(noteResponsibleFilter && noteResponsibleFilter !== '__none__' ? noteResponsibleFilter : '')}
+                className="gap-2 h-11 !bg-[#e20613] !border-[#e20613] !text-white hover:!bg-[#c20511] font-bold shadow-lg shadow-[#e20613]/25"
+              >
+                <Plus className="w-4 h-4 mr-1.5" /> Nova Nota
+              </Button>
+            </div>
+          )
         }
       />
 
-      {/* Barra de Busca e Filtros Rápidos */}
-      <Card className="p-3.5 flex flex-col md:flex-row items-stretch md:items-center gap-3">
+      {/* Sub-abas: Atividades / Notas */}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-3">
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setActiveTab('tasks')}
+            className={`px-4 py-2 rounded-xl text-sm font-bold transition-all flex items-center gap-2 border ${
+              activeTab === 'tasks'
+                ? 'bg-[#e20613] border-[#e20613] text-white shadow-lg shadow-[#e20613]/20'
+                : 'bg-[#0F1422] border-white/10 text-slate-300 hover:border-white/20'
+            }`}
+          >
+            Atividades
+            {tasks !== null && (
+              <span className="px-1.5 py-0.5 rounded-full text-[11px] bg-black/25">
+                {tasks.length}
+              </span>
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('notes')}
+            className={`px-4 py-2 rounded-xl text-sm font-bold transition-all flex items-center gap-2 border ${
+              activeTab === 'notes'
+                ? 'bg-[#e20613] border-[#e20613] text-white shadow-lg shadow-[#e20613]/20'
+                : 'bg-[#0F1422] border-white/10 text-slate-300 hover:border-white/20'
+            }`}
+          >
+            <StickyNote className="w-4 h-4" />
+            Notas
+            {notes !== null && (
+              <span className="px-1.5 py-0.5 rounded-full text-[11px] bg-black/25">
+                {notes.length}
+              </span>
+            )}
+          </button>
+        </div>
+
+        <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/[0.03] border border-white/10 text-xs text-slate-400">
+          <Lock className="w-3.5 h-3.5 text-emerald-400" />
+          Área pessoal e privada — somente você visualiza
+        </div>
+      </div>
+
+      {activeTab === 'tasks' ? (
+        <>
+
+      {/* Barra de Busca de Projetos e Filtros Rápidos */}
+      <div className="flex flex-col md:flex-row items-stretch md:items-center gap-3 p-3.5 bg-[#0F1422] rounded-xl border border-white/10">
         <div className="relative flex-1">
-          <Search className="w-4 h-4 text-[var(--color-text-faint)] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-          <Input
+          <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <input
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Buscar atividade, ticket, responsável ou descrição..."
-            className="pl-10 pr-9"
+            placeholder="Buscar projeto, trecho, obra, ticket, técnico ou descrição..."
+            className="w-full h-10 pl-10 pr-9 rounded-lg bg-[#090C14] border border-white/10 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-red-500/50 transition-colors"
           />
           {searchQuery && (
             <button
               type="button"
               onClick={() => setSearchQuery('')}
               title="Limpar busca"
-              aria-label="Limpar busca"
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-md text-slate-400 hover:text-slate-200 hover:bg-white/5 transition-colors cursor-pointer"
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-md text-slate-400 hover:text-slate-200 hover:bg-white/5 transition-colors"
             >
               <X className="w-3.5 h-3.5" />
             </button>
@@ -243,10 +542,10 @@ export default function WorkspacePage() {
         </div>
 
         <div className="flex items-center gap-2.5 flex-wrap sm:flex-nowrap">
-          <Select
+          <select
             value={priorityFilter}
             onChange={(e) => setPriorityFilter(e.target.value)}
-            className="!w-auto text-xs font-medium"
+            className="h-10 px-3 rounded-lg bg-[#090C14] border border-white/10 text-xs font-medium text-slate-300 focus:outline-none focus:border-red-500/50 transition-colors"
           >
             <option value="">Todas as Prioridades</option>
             {PRIORITIES.map((p) => (
@@ -254,12 +553,12 @@ export default function WorkspacePage() {
                 Prioridade: {p}
               </option>
             ))}
-          </Select>
+          </select>
 
-          <Select
+          <select
             value={techFilter}
             onChange={(e) => setTechFilter(e.target.value)}
-            className="!w-auto max-w-[210px] text-xs font-medium truncate"
+            className="h-10 px-3 rounded-lg bg-[#090C14] border border-white/10 text-xs font-medium text-slate-300 focus:outline-none focus:border-red-500/50 transition-colors max-w-[210px] truncate"
           >
             <option value="">Todos os Responsáveis</option>
             {uniqueTechNames.map((name) => (
@@ -267,29 +566,29 @@ export default function WorkspacePage() {
                 {name}
               </option>
             ))}
-          </Select>
+          </select>
 
           {(searchQuery || priorityFilter || techFilter) && (
-            <Button
-              variant="outline"
+            <button
+              type="button"
               onClick={() => {
                 setSearchQuery('');
                 setPriorityFilter('');
                 setTechFilter('');
               }}
-              className="text-xs whitespace-nowrap"
+              className="h-10 px-3 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-semibold text-slate-300 transition-colors whitespace-nowrap"
             >
               Limpar filtros
-            </Button>
+            </button>
           )}
 
           {tasks !== null && (
-            <span className="px-2.5 py-1.5 rounded-xl bg-white/[0.03] border border-white/5 text-xs font-semibold text-slate-400 whitespace-nowrap">
-              {filteredTasks.length} {filteredTasks.length === 1 ? 'atividade' : 'atividades'}
+            <span className="px-2.5 py-1.5 rounded-lg bg-white/[0.03] border border-white/5 text-xs font-semibold text-slate-400 whitespace-nowrap">
+              {filteredTasks.length} {filteredTasks.length === 1 ? 'projeto' : 'projetos'}
             </span>
           )}
         </div>
-      </Card>
+      </div>
 
       {tasks === null ? (
         <div className="p-12 text-center text-sm text-slate-400 flex items-center justify-center gap-2">
@@ -305,7 +604,7 @@ export default function WorkspacePage() {
 
             return (
               <div key={statusKey} className="flex flex-col gap-3">
-                <div className="flex items-center justify-between px-3 py-2 bg-[var(--surface)] rounded-xl border border-white/[0.08]">
+                <div className="flex items-center justify-between px-3 py-2 bg-[#0F1422] rounded-xl border border-white/5">
                   <div className="flex items-center gap-2">
                     <span
                       className={`w-2.5 h-2.5 rounded-full ${
@@ -319,146 +618,470 @@ export default function WorkspacePage() {
                   </span>
                 </div>
 
-                <div className="space-y-3 min-h-[100px]">
+                <div className="space-y-3 min-h-[300px]">
                   {colTasks.length === 0 ? (
-                    <div className="p-6 text-center text-xs text-slate-500 border border-dashed border-white/10 rounded-xl">
+                    <div className="p-8 text-center text-xs text-slate-500 border border-dashed border-white/5 rounded-2xl">
                       Nenhuma atividade {statusKey.toLowerCase()}.
                     </div>
                   ) : (
-                    colTasks.map((t) => {
-                      const metaParts = [
-                        t.ticket ? `#${t.ticket}` : null,
-                        t.event_type || null,
-                        t.region || null,
-                      ].filter(Boolean);
-
-                      return (
-                        <Card
-                          key={t.id}
-                          className="p-4 flex flex-col gap-2.5 group"
-                        >
-                          <div className="flex items-center justify-between gap-2 flex-wrap">
-                            <span
-                              className={`px-2 py-0.5 rounded text-[10px] uppercase font-bold border ${
-                                PRIORITY_BADGE[t.priority] || PRIORITY_BADGE.Média
-                              }`}
-                            >
-                              {t.priority}
-                            </span>
-                            {metaParts.length > 0 && (
-                              <span className="text-[11px] font-mono text-slate-400 truncate">
-                                {metaParts.join(' · ')}
+                    colTasks.map((t) => (
+                      <Card
+                        key={t.id}
+                        className="p-4 bg-[#0F1422] border-white/10 hover:border-red-500/40 transition-all shadow-md group flex flex-col gap-3"
+                      >
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          <span
+                            className={`px-2 py-0.5 rounded text-[10px] uppercase font-bold border ${
+                              PRIORITY_BADGE[t.priority] || PRIORITY_BADGE.Média
+                            }`}
+                          >
+                            {t.priority}
+                          </span>
+                          <div className="flex items-center gap-1.5 text-xs text-slate-400">
+                            {t.region && (
+                              <span className="px-2 py-0.5 rounded bg-slate-800 text-[10px] font-semibold text-slate-300 border border-white/5">
+                                {t.region}
+                              </span>
+                            )}
+                            {t.event_type && (
+                              <span className="px-2 py-0.5 rounded bg-red-500/10 text-red-400 text-[10px] font-bold border border-red-500/20">
+                                {t.event_type}
                               </span>
                             )}
                           </div>
+                        </div>
 
+                        <div>
+                          {t.ticket && (
+                            <div className="text-[11px] font-mono text-red-400 font-bold mb-1">
+                              #{t.ticket}
+                            </div>
+                          )}
+                          <h4 className="font-bold text-sm text-slate-100 group-hover:text-red-400 transition-colors">
+                            {t.title}
+                          </h4>
+                          {t.description && (
+                            <p className="text-xs text-slate-400 line-clamp-2 mt-1 leading-relaxed">
+                              {t.description}
+                            </p>
+                          )}
+                        </div>
+
+                        {t.measurement && (
+                          <div className="text-xs font-mono text-slate-300 bg-[#090D16] p-2 rounded-lg border border-white/5">
+                            Medição: <span className="text-emerald-400 font-semibold">{t.measurement}</span>
+                          </div>
+                        )}
+
+                        {t.attachments && t.attachments.length > 0 && (
+                          <div className="flex items-center gap-1.5 flex-wrap pt-1">
+                            {t.attachments.map((att) => (
+                              <a
+                                key={att.id}
+                                href={att.filepath}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white/5 hover:bg-white/10 text-[11px] text-sky-400 border border-white/5 transition-colors"
+                                title={att.filename}
+                              >
+                                <Paperclip className="w-3 h-3" />
+                                <span className="max-w-[100px] truncate">{att.filename}</span>
+                              </a>
+                            ))}
+                          </div>
+                        )}
+
+                        <div className="pt-2 border-t border-white/5 flex items-center justify-between text-xs text-slate-400">
                           <div>
-                            <h4 className="font-bold text-sm text-slate-100 group-hover:text-red-400 transition-colors">
-                              {t.title}
-                            </h4>
-                            {t.description && (
-                              <p className="text-xs text-slate-400 line-clamp-2 mt-1 leading-relaxed">
-                                {t.description}
-                              </p>
+                            {t.assigned_tech_name ? (
+                              <span className="text-slate-300 font-medium">{t.assigned_tech_name}</span>
+                            ) : (
+                              <span className="text-slate-500">Sem responsável</span>
                             )}
                           </div>
-
-                          {t.measurement && (
-                            <div className="text-xs text-slate-400">
-                              Medição:{' '}
-                              <span className="font-mono text-emerald-400 font-semibold">{t.measurement}</span>
+                          {t.due_date && (
+                            <div className="flex items-center gap-1 text-[11px] text-slate-400">
+                              <Clock className="w-3 h-3" /> {t.due_date}
                             </div>
                           )}
+                        </div>
 
-                          {t.attachments && t.attachments.length > 0 && (
-                            <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
-                              {t.attachments.map((att) => (
-                                <a
-                                  key={att.id}
-                                  href={att.filepath}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white/5 hover:bg-white/10 text-[11px] text-sky-400 border border-white/5 transition-colors"
-                                  title={att.filename}
-                                >
-                                  <Paperclip className="w-3 h-3" />
-                                  <span className="max-w-[100px] truncate">{att.filename}</span>
-                                </a>
-                              ))}
-                            </div>
-                          )}
-
-                          <div className="pt-2 border-t border-white/5 flex items-center justify-between text-xs text-slate-400">
-                            <div>
-                              {t.assigned_tech_name ? (
-                                <span className="text-slate-300 font-medium">{t.assigned_tech_name}</span>
+                        <div className="flex items-center justify-between pt-1">
+                          <div className="flex gap-1">
+                            {canEdit && !isDone && (
+                              <button
+                                onClick={() => quickSetStatus(t, 'Concluída')}
+                                title="Marcar como Concluída"
+                                className="px-2 py-1 rounded-lg bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 text-xs font-semibold flex items-center gap-1 transition-colors"
+                              >
+                                <CheckCircle2 className="w-3 h-3" /> Concluir
+                              </button>
+                            )}
+                            {canEdit && statusKey === 'Pendente' && (
+                              <button
+                                onClick={() => quickSetStatus(t, 'Em Andamento')}
+                                title="Iniciar Atividade"
+                                className="px-2 py-1 rounded-lg bg-sky-500/10 hover:bg-sky-500/20 text-sky-400 text-xs font-semibold flex items-center gap-1 transition-colors"
+                              >
+                                Iniciar
+                              </button>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => handleCopyTaskCard(t)}
+                              title="Copiar informações do card"
+                              className={`h-7 px-2 rounded-lg flex items-center justify-center gap-1 text-[11px] font-semibold transition-colors ${
+                                copiedTaskId === t.id
+                                  ? 'bg-emerald-500/15 text-emerald-400'
+                                  : 'text-slate-400 hover:text-slate-100 hover:bg-white/10'
+                              }`}
+                            >
+                              {copiedTaskId === t.id ? (
+                                <>
+                                  <Check className="w-3.5 h-3.5" /> Copiado
+                                </>
                               ) : (
-                                <span className="text-slate-500">Sem responsável</span>
+                                <>
+                                  <Copy className="w-3.5 h-3.5" /> Copiar
+                                </>
                               )}
-                            </div>
-                            {t.due_date && (
-                              <div className="flex items-center gap-1 text-[11px] text-slate-400">
-                                <Clock className="w-3 h-3" /> {t.due_date}
-                              </div>
+                            </button>
+                            {canEdit && (
+                              <button
+                                onClick={() => openEdit(t)}
+                                title="Editar atividade"
+                                className="w-7 h-7 rounded-lg flex items-center justify-center text-slate-400 hover:text-slate-100 hover:bg-white/10 transition-colors"
+                              >
+                                <Pencil className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                            {canDelete && (
+                              <button
+                                onClick={() => handleDelete(t)}
+                                title="Excluir atividade"
+                                className="w-7 h-7 rounded-lg flex items-center justify-center text-slate-400 hover:text-red-400 hover:bg-red-500/10 transition-colors"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
                             )}
                           </div>
-
-                          <div className="flex items-center justify-between pt-0.5">
-                            <div className="flex gap-1">
-                              {canEdit && !isDone && (
-                                <button
-                                  type="button"
-                                  onClick={() => quickSetStatus(t, 'Concluída')}
-                                  title="Marcar como Concluída"
-                                  className="px-2 py-1 rounded-lg bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 text-xs font-semibold flex items-center gap-1 transition-colors cursor-pointer"
-                                >
-                                  <CheckCircle2 className="w-3 h-3" /> Concluir
-                                </button>
-                              )}
-                              {canEdit && statusKey === 'Pendente' && (
-                                <button
-                                  type="button"
-                                  onClick={() => quickSetStatus(t, 'Em Andamento')}
-                                  title="Iniciar Atividade"
-                                  className="px-2 py-1 rounded-lg bg-sky-500/10 hover:bg-sky-500/20 text-sky-400 text-xs font-semibold flex items-center gap-1 transition-colors cursor-pointer"
-                                >
-                                  Iniciar
-                                </button>
-                              )}
-                            </div>
-                            <div className="flex items-center gap-1">
-                              {canEdit && (
-                                <button
-                                  type="button"
-                                  onClick={() => openEdit(t)}
-                                  aria-label="Editar atividade"
-                                  title="Editar atividade"
-                                  className="w-7 h-7 rounded-lg flex items-center justify-center text-slate-400 hover:text-slate-100 hover:bg-white/10 transition-colors cursor-pointer"
-                                >
-                                  <Pencil className="w-3.5 h-3.5" />
-                                </button>
-                              )}
-                              {canDelete && (
-                                <button
-                                  type="button"
-                                  onClick={() => handleDelete(t)}
-                                  aria-label="Excluir atividade"
-                                  title="Excluir atividade"
-                                  className="w-7 h-7 rounded-lg flex items-center justify-center text-slate-400 hover:text-red-400 hover:bg-red-500/10 transition-colors cursor-pointer"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
-                              )}
-                            </div>
-                          </div>
-                        </Card>
-                      );
-                    })
+                        </div>
+                      </Card>
+                    ))
                   )}
                 </div>
               </div>
             );
           })}
+        </div>
+      )}
+        </>
+      ) : (
+        <div className="space-y-5">
+          {/* Barra de Busca e Filtros de Notas */}
+          <div className="flex flex-col md:flex-row items-stretch md:items-center gap-3 p-3.5 bg-[#0F1422] rounded-xl border border-white/10">
+            <div className="relative flex-1">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={noteSearch}
+                onChange={(e) => setNoteSearch(e.target.value)}
+                placeholder="Buscar nota por título, responsável ou conteúdo..."
+                className="w-full h-10 pl-10 pr-9 rounded-lg bg-[#090C14] border border-white/10 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-red-500/50 transition-colors"
+              />
+              {noteSearch && (
+                <button
+                  type="button"
+                  onClick={() => setNoteSearch('')}
+                  title="Limpar busca"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-md text-slate-400 hover:text-slate-200 hover:bg-white/5 transition-colors"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2.5 flex-wrap sm:flex-nowrap">
+              <select
+                value={noteResponsibleFilter}
+                onChange={(e) => setNoteResponsibleFilter(e.target.value)}
+                className="h-10 px-3 rounded-lg bg-[#090C14] border border-white/10 text-xs font-medium text-slate-300 focus:outline-none focus:border-red-500/50 transition-colors max-w-[220px] truncate"
+              >
+                <option value="">Todos os Responsáveis</option>
+                <option value="__none__">Sem responsável</option>
+                {uniqueNoteResponsibles.map((name) => (
+                  <option key={name} value={name}>
+                    {name}
+                  </option>
+                ))}
+              </select>
+
+              <button
+                type="button"
+                onClick={() => setGroupNotesByResponsible((v) => !v)}
+                className={`h-10 px-3 rounded-lg border text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                  groupNotesByResponsible
+                    ? 'bg-red-500/15 border-red-500/40 text-red-300'
+                    : 'bg-[#090C14] border-white/10 text-slate-300 hover:border-white/20'
+                }`}
+                title="Alternar organização por responsável"
+              >
+                {groupNotesByResponsible ? (
+                  <>
+                    <Users className="w-3.5 h-3.5" /> Organizado por Responsável
+                  </>
+                ) : (
+                  <>
+                    <List className="w-3.5 h-3.5" /> Lista Geral
+                  </>
+                )}
+              </button>
+
+              {(noteSearch || noteResponsibleFilter) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setNoteSearch('');
+                    setNoteResponsibleFilter('');
+                  }}
+                  className="h-10 px-3 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-semibold text-slate-300 transition-colors whitespace-nowrap"
+                >
+                  Limpar filtros
+                </button>
+              )}
+
+              {notes !== null && (
+                <span className="px-2.5 py-1.5 rounded-lg bg-white/[0.03] border border-white/5 text-xs font-semibold text-slate-400 whitespace-nowrap">
+                  {filteredNotes.length} {filteredNotes.length === 1 ? 'nota' : 'notas'}
+                </span>
+              )}
+            </div>
+          </div>
+
+          {notes === null ? (
+            <div className="p-12 text-center text-sm text-slate-400 flex items-center justify-center gap-2">
+              <div className="w-4 h-4 border-2 border-red-500 border-t-transparent rounded-full animate-spin" />
+              Carregando notas pessoais...
+            </div>
+          ) : filteredNotes.length === 0 ? (
+            <Card className="p-10 bg-[#0F1422] border-white/10 text-center space-y-3">
+              <StickyNote className="w-8 h-8 text-slate-500 mx-auto" />
+              <div className="text-sm font-semibold text-slate-300">
+                Nenhuma nota pessoal encontrada.
+              </div>
+              <p className="text-xs text-slate-500">
+                Crie suas anotações privadas organizadas por responsável, copie com 1 clique ou baixe em CSV.
+              </p>
+              <div>
+                <Button
+                  onClick={() => openCreateNote()}
+                  className="gap-2 !bg-[#e20613] !border-[#e20613] !text-white hover:!bg-[#c20511] font-bold"
+                >
+                  <Plus className="w-4 h-4" /> Criar Primeira Nota
+                </Button>
+              </div>
+            </Card>
+          ) : groupNotesByResponsible ? (
+            <div className="space-y-6">
+              {groupedNotes.map(([respName, respNotes]) => {
+                const groupCopyKey = `group-${respName}`;
+                const groupCopyText = `📌 ${respName} (${respNotes.length})\n` +
+                  respNotes
+                    .map((n) => {
+                      const titlePart = n.title?.trim() ? `*${n.title.trim()}*\n` : '';
+                      return `${titlePart}${n.content?.trim() || ''}`.trim();
+                    })
+                    .filter(Boolean)
+                    .join('\n---\n');
+
+                return (
+                  <div key={respName} className="space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 bg-[#0F1422] rounded-xl border border-white/10">
+                      <div className="flex items-center gap-2.5">
+                        <Users className="w-4 h-4 text-red-400" />
+                        <h3 className="font-bold text-sm text-slate-100">{respName}</h3>
+                        <span className="px-2 py-0.5 rounded-full text-xs font-bold bg-white/5 text-slate-300 border border-white/10">
+                          {respNotes.length}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => handleCopyNote(groupCopyKey, groupCopyText)}
+                          className={`px-2.5 py-1 rounded-lg text-xs font-semibold flex items-center gap-1.5 border transition-colors ${
+                            copiedNoteKey === groupCopyKey
+                              ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                              : 'bg-white/5 border-white/10 text-slate-300 hover:bg-white/10'
+                          }`}
+                        >
+                          {copiedNoteKey === groupCopyKey ? (
+                            <>
+                              <Check className="w-3.5 h-3.5" /> Copiado
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-3.5 h-3.5" /> Copiar Grupo
+                            </>
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openCreateNote(respName)}
+                          className="px-2.5 py-1 rounded-lg text-xs font-semibold flex items-center gap-1 bg-red-500/10 hover:bg-red-500/20 border border-red-500/25 text-red-300 transition-colors"
+                        >
+                          <Plus className="w-3.5 h-3.5" /> Nota
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+                      {respNotes.map((n) => {
+                        const noteKey = `note-${n.id}`;
+                        return (
+                          <Card
+                            key={n.id}
+                            className="p-4 bg-[#0F1422] border-white/10 hover:border-red-500/40 transition-all shadow-md flex flex-col justify-between gap-3"
+                          >
+                            <div className="space-y-2">
+                              <div className="flex items-start justify-between gap-2">
+                                <span className="px-2 py-0.5 rounded bg-slate-800 text-[11px] font-semibold text-slate-200 border border-white/10">
+                                  {n.responsible_name?.trim() || 'Sem responsável'}
+                                </span>
+                                <span className="text-[11px] text-slate-500">
+                                  {n.updated_at || n.created_at}
+                                </span>
+                              </div>
+                              {n.title?.trim() && (
+                                <h4 className="font-bold text-sm text-slate-100">{n.title}</h4>
+                              )}
+                              {n.content?.trim() && (
+                                <p className="text-xs text-slate-300 whitespace-pre-wrap leading-relaxed break-words">
+                                  {n.content}
+                                </p>
+                              )}
+                            </div>
+
+                            <div className="pt-2 border-t border-white/5 flex items-center justify-between gap-2">
+                              <button
+                                type="button"
+                                onClick={() => handleCopyNote(noteKey, formatSingleNoteText(n))}
+                                className={`px-2.5 py-1 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors ${
+                                  copiedNoteKey === noteKey
+                                    ? 'bg-emerald-500/15 text-emerald-400'
+                                    : 'bg-white/5 hover:bg-white/10 text-slate-300'
+                                }`}
+                              >
+                                {copiedNoteKey === noteKey ? (
+                                  <>
+                                    <Check className="w-3.5 h-3.5" /> Copiado
+                                  </>
+                                ) : (
+                                  <>
+                                    <Copy className="w-3.5 h-3.5" /> Copiar
+                                  </>
+                                )}
+                              </button>
+                              <div className="flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => openEditNote(n)}
+                                  title="Editar nota"
+                                  className="w-7 h-7 rounded-lg flex items-center justify-center text-slate-400 hover:text-slate-100 hover:bg-white/10 transition-colors"
+                                >
+                                  <Pencil className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteNote(n)}
+                                  title="Excluir nota"
+                                  className="w-7 h-7 rounded-lg flex items-center justify-center text-slate-400 hover:text-red-400 hover:bg-red-500/10 transition-colors"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </div>
+                          </Card>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+              {filteredNotes.map((n) => {
+                const noteKey = `note-${n.id}`;
+                return (
+                  <Card
+                    key={n.id}
+                    className="p-4 bg-[#0F1422] border-white/10 hover:border-red-500/40 transition-all shadow-md flex flex-col justify-between gap-3"
+                  >
+                    <div className="space-y-2">
+                      <div className="flex items-start justify-between gap-2">
+                        <span className="px-2 py-0.5 rounded bg-slate-800 text-[11px] font-semibold text-slate-200 border border-white/10">
+                          {n.responsible_name?.trim() || 'Sem responsável'}
+                        </span>
+                        <span className="text-[11px] text-slate-500">
+                          {n.updated_at || n.created_at}
+                        </span>
+                      </div>
+                      {n.title?.trim() && (
+                        <h4 className="font-bold text-sm text-slate-100">{n.title}</h4>
+                      )}
+                      {n.content?.trim() && (
+                        <p className="text-xs text-slate-300 whitespace-pre-wrap leading-relaxed break-words">
+                          {n.content}
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="pt-2 border-t border-white/5 flex items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => handleCopyNote(noteKey, formatSingleNoteText(n))}
+                        className={`px-2.5 py-1 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors ${
+                          copiedNoteKey === noteKey
+                            ? 'bg-emerald-500/15 text-emerald-400'
+                            : 'bg-white/5 hover:bg-white/10 text-slate-300'
+                        }`}
+                      >
+                        {copiedNoteKey === noteKey ? (
+                          <>
+                            <Check className="w-3.5 h-3.5" /> Copiado
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3.5 h-3.5" /> Copiar
+                          </>
+                        )}
+                      </button>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => openEditNote(n)}
+                          title="Editar nota"
+                          className="w-7 h-7 rounded-lg flex items-center justify-center text-slate-400 hover:text-slate-100 hover:bg-white/10 transition-colors"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteNote(n)}
+                          title="Excluir nota"
+                          className="w-7 h-7 rounded-lg flex items-center justify-center text-slate-400 hover:text-red-400 hover:bg-red-500/10 transition-colors"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  </Card>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
 
@@ -470,18 +1093,22 @@ export default function WorkspacePage() {
         maxWidth="max-w-2xl"
         footer={
           <>
-            <Button variant="ghost" onClick={() => setModalOpen(false)}>
+            <Button variant="ghost" onClick={() => setModalOpen(false)} className="text-slate-400">
               Cancelar
             </Button>
-            <Button onClick={handleSubmit} disabled={isSaving}>
+            <Button
+              onClick={handleSubmit}
+              disabled={isSaving}
+              className="bg-red-600 hover:bg-red-500 text-white font-semibold"
+            >
               {isSaving ? 'Salvando...' : 'Salvar Atividade'}
             </Button>
           </>
         }
       >
         {error && (
-          <div className="mb-4">
-            <StatusNotice type="error" message={error} onDismiss={() => setError(null)} />
+          <div className="mb-4 rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-400">
+            {error}
           </div>
         )}
         <div className="space-y-4">
@@ -490,6 +1117,7 @@ export default function WorkspacePage() {
               value={form.title}
               onChange={(e) => setForm((f) => ({ ...f, title: e.target.value }))}
               placeholder="Ex: Correção de atenuação no anel óptico 04"
+              className="bg-[#090D16] border-white/10 text-slate-100"
             />
           </Field>
 
@@ -499,12 +1127,14 @@ export default function WorkspacePage() {
                 value={form.ticket}
                 onChange={(e) => setForm((f) => ({ ...f, ticket: e.target.value }))}
                 placeholder="Ex: INC-992144"
+                className="bg-[#090D16] border-white/10 text-slate-100"
               />
             </Field>
             <Field label="Região">
               <Select
                 value={form.region}
                 onChange={(e) => setForm((f) => ({ ...f, region: e.target.value }))}
+                className="bg-[#090D16] border-white/10 text-slate-100"
               >
                 <option value="Capital">Capital</option>
                 <option value="Interior">Interior</option>
@@ -516,6 +1146,7 @@ export default function WorkspacePage() {
               <Select
                 value={form.event_type}
                 onChange={(e) => setForm((f) => ({ ...f, event_type: e.target.value }))}
+                className="bg-[#090D16] border-white/10 text-slate-100"
               >
                 <option value="RAL">RAL</option>
                 <option value="REC">REC</option>
@@ -531,6 +1162,7 @@ export default function WorkspacePage() {
               <Select
                 value={form.priority}
                 onChange={(e) => setForm((f) => ({ ...f, priority: e.target.value }))}
+                className="bg-[#090D16] border-white/10 text-slate-100"
               >
                 {PRIORITIES.map((p) => <option key={p} value={p}>{p}</option>)}
               </Select>
@@ -539,6 +1171,7 @@ export default function WorkspacePage() {
               <Select
                 value={form.status}
                 onChange={(e) => setForm((f) => ({ ...f, status: e.target.value }))}
+                className="bg-[#090D16] border-white/10 text-slate-100"
               >
                 {STATUSES.map((s) => <option key={s} value={s}>{s}</option>)}
               </Select>
@@ -548,6 +1181,7 @@ export default function WorkspacePage() {
                 type="date"
                 value={form.due_date}
                 onChange={(e) => setForm((f) => ({ ...f, due_date: e.target.value }))}
+                className="bg-[#090D16] border-white/10 text-slate-100"
               />
             </Field>
           </div>
@@ -557,6 +1191,7 @@ export default function WorkspacePage() {
               <Select
                 value={form.assigned_tech_id}
                 onChange={(e) => setForm((f) => ({ ...f, assigned_tech_id: e.target.value }))}
+                className="bg-[#090D16] border-white/10 text-slate-100"
               >
                 <option value="">Não atribuído</option>
                 {technicians.map((t) => <option key={t.id} value={t.id}>{t.name} ({t.company || 'FFA'})</option>)}
@@ -567,6 +1202,7 @@ export default function WorkspacePage() {
                 value={form.measurement}
                 onChange={(e) => setForm((f) => ({ ...f, measurement: e.target.value }))}
                 placeholder="Ex: -19.4 dBm / 240m"
+                className="bg-[#090D16] border-white/10 text-slate-100"
               />
             </Field>
           </div>
@@ -577,24 +1213,24 @@ export default function WorkspacePage() {
               value={form.description}
               onChange={(e) => setForm((f) => ({ ...f, description: e.target.value }))}
               placeholder="Descreva os detalhes da ocorrência, pontos de emenda, testes ou observações de campo..."
+              className="bg-[#090D16] border-white/10 text-slate-100"
             />
           </Field>
 
           {/* Anexos Existentes */}
           {editing && editing.attachments && editing.attachments.length > 0 && (
-            <div className="p-3 bg-white/[0.03] rounded-xl border border-white/10 space-y-2">
+            <div className="p-3 bg-[#090D16] rounded-xl border border-white/5 space-y-2">
               <div className="text-xs font-bold text-slate-300">Anexos Vinculados ({editing.attachments.length})</div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 {editing.attachments.map((att) => (
-                  <div key={att.id} className="p-2 bg-white/[0.03] rounded-lg border border-white/10 flex items-center justify-between text-xs">
+                  <div key={att.id} className="p-2 bg-[#0F1422] rounded-lg border border-white/5 flex items-center justify-between text-xs">
                     <a href={att.filepath} target="_blank" rel="noopener noreferrer" className="text-sky-400 hover:text-sky-300 truncate max-w-[180px]">
                       {att.filename}
                     </a>
                     <button
                       type="button"
                       onClick={() => handleDeleteAttachment(att.id)}
-                      className="text-slate-500 hover:text-red-400 transition-colors cursor-pointer"
-                      aria-label="Excluir anexo"
+                      className="text-slate-500 hover:text-red-400 transition-colors"
                       title="Excluir anexo"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
@@ -611,6 +1247,69 @@ export default function WorkspacePage() {
               multiple
               onChange={(e) => setNewFiles(e.target.files)}
               className="text-xs text-slate-400 file:mr-2 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:bg-red-500/10 file:text-red-400 file:font-semibold hover:file:bg-red-500/20 cursor-pointer"
+            />
+          </Field>
+        </div>
+      </Modal>
+
+      {/* Modal Criar / Editar Nota Pessoal */}
+      <Modal
+        open={noteModalOpen}
+        onClose={() => setNoteModalOpen(false)}
+        title={editingNote ? `Editar Nota #${editingNote.id}` : 'Nova Nota Pessoal'}
+        maxWidth="max-w-xl"
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setNoteModalOpen(false)} className="text-slate-400">
+              Cancelar
+            </Button>
+            <Button
+              onClick={handleSubmitNote}
+              disabled={isSavingNote}
+              className="bg-red-600 hover:bg-red-500 text-white font-semibold"
+            >
+              {isSavingNote ? 'Salvando...' : 'Salvar Nota'}
+            </Button>
+          </>
+        }
+      >
+        {noteError && (
+          <div className="mb-4 rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-400">
+            {noteError}
+          </div>
+        )}
+        <div className="space-y-4">
+          <Field label="Responsável (para organizar suas notas)">
+            <Input
+              list="note-responsibles-list"
+              value={noteForm.responsible_name}
+              onChange={(e) => setNoteForm((f) => ({ ...f, responsible_name: e.target.value }))}
+              placeholder="Selecione ou digite o nome do responsável..."
+              className="bg-[#090D16] border-white/10 text-slate-100"
+            />
+            <datalist id="note-responsibles-list">
+              {responsibleSuggestions.map((name) => (
+                <option key={name} value={name} />
+              ))}
+            </datalist>
+          </Field>
+
+          <Field label="Título / Assunto (opcional)">
+            <Input
+              value={noteForm.title}
+              onChange={(e) => setNoteForm((f) => ({ ...f, title: e.target.value }))}
+              placeholder="Ex: Pendência de fusão, contato de acesso, lembrete..."
+              className="bg-[#090D16] border-white/10 text-slate-100"
+            />
+          </Field>
+
+          <Field label="Anotação Pessoal">
+            <Textarea
+              rows={5}
+              value={noteForm.content}
+              onChange={(e) => setNoteForm((f) => ({ ...f, content: e.target.value }))}
+              placeholder="Escreva sua anotação privada..."
+              className="bg-[#090D16] border-white/10 text-slate-100"
             />
           </Field>
         </div>

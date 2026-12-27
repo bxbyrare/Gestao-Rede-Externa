@@ -2968,6 +2968,18 @@ def init_db():
             );
         """)
 
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS user_notes (
+                id SERIAL PRIMARY KEY,
+                user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                title VARCHAR(200) NOT NULL DEFAULT '',
+                responsible_name VARCHAR(150) NOT NULL DEFAULT '',
+                content TEXT NOT NULL DEFAULT '',
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            );
+        """)
+
         # 17. Collaborator Evaluations Table (Avaliação Técnica)
         cur.execute("""
             CREATE TABLE IF NOT EXISTS collaborator_evaluations (
@@ -14946,6 +14958,190 @@ def api_export_user_tasks():
         print("Error exporting user tasks:", e)
         traceback.print_exc()
         return jsonify({"error": "Erro ao exportar tarefas da área de trabalho."}), 500
+
+
+@app.route('/api/user-notes', methods=['GET'], strict_slashes=False)
+@login_required
+def api_get_user_notes():
+    user_id = session.get('user_id')
+    conn = get_db()
+    cur = conn.cursor()
+    cur.execute("""
+        SELECT id, title, responsible_name, content, created_at, updated_at
+        FROM user_notes
+        WHERE user_id = %s
+        ORDER BY updated_at DESC, id DESC;
+    """, (user_id,))
+    rows = cur.fetchall()
+    cur.close()
+    conn.close()
+    return jsonify([
+        {
+            "id": r["id"],
+            "title": r.get("title") or "",
+            "responsible_name": r.get("responsible_name") or "",
+            "content": r.get("content") or "",
+            "created_at": r["created_at"].strftime("%d/%m/%Y %H:%M") if r.get("created_at") else "",
+            "updated_at": r["updated_at"].strftime("%d/%m/%Y %H:%M") if r.get("updated_at") else "",
+        }
+        for r in rows
+    ])
+
+
+@app.route('/api/user-notes', methods=['POST'], strict_slashes=False)
+@login_required
+def api_create_user_note():
+    user_id = session.get('user_id')
+    data = request.get_json(silent=True) or {}
+    title = (data.get('title') or '').strip()[:200]
+    responsible_name = (data.get('responsible_name') or '').strip()[:150]
+    content = (data.get('content') or '').strip()
+    if not content and not title:
+        return jsonify({"error": "Informe um título ou conteúdo para a nota."}), 400
+
+    conn = get_db()
+    cur = conn.cursor()
+    cur.execute("""
+        INSERT INTO user_notes (user_id, title, responsible_name, content)
+        VALUES (%s, %s, %s, %s)
+        RETURNING id, title, responsible_name, content, created_at, updated_at;
+    """, (user_id, title, responsible_name, content))
+    r = cur.fetchone()
+    conn.commit()
+    cur.close()
+    conn.close()
+    return jsonify({
+        "id": r["id"],
+        "title": r.get("title") or "",
+        "responsible_name": r.get("responsible_name") or "",
+        "content": r.get("content") or "",
+        "created_at": r["created_at"].strftime("%d/%m/%Y %H:%M") if r.get("created_at") else "",
+        "updated_at": r["updated_at"].strftime("%d/%m/%Y %H:%M") if r.get("updated_at") else "",
+    }), 201
+
+
+@app.route('/api/user-notes/<int:note_id>', methods=['PUT'], strict_slashes=False)
+@login_required
+def api_update_user_note(note_id):
+    user_id = session.get('user_id')
+    data = request.get_json(silent=True) or {}
+    title = (data.get('title') or '').strip()[:200]
+    responsible_name = (data.get('responsible_name') or '').strip()[:150]
+    content = (data.get('content') or '').strip()
+    if not content and not title:
+        return jsonify({"error": "Informe um título ou conteúdo para a nota."}), 400
+
+    conn = get_db()
+    cur = conn.cursor()
+    cur.execute("""
+        UPDATE user_notes
+        SET title = %s,
+            responsible_name = %s,
+            content = %s,
+            updated_at = CURRENT_TIMESTAMP
+        WHERE id = %s AND user_id = %s
+        RETURNING id, title, responsible_name, content, created_at, updated_at;
+    """, (title, responsible_name, content, note_id, user_id))
+    r = cur.fetchone()
+    if not r:
+        conn.rollback()
+        cur.close()
+        conn.close()
+        return jsonify({"error": "Nota não encontrada."}), 404
+    conn.commit()
+    cur.close()
+    conn.close()
+    return jsonify({
+        "id": r["id"],
+        "title": r.get("title") or "",
+        "responsible_name": r.get("responsible_name") or "",
+        "content": r.get("content") or "",
+        "created_at": r["created_at"].strftime("%d/%m/%Y %H:%M") if r.get("created_at") else "",
+        "updated_at": r["updated_at"].strftime("%d/%m/%Y %H:%M") if r.get("updated_at") else "",
+    })
+
+
+@app.route('/api/user-notes/<int:note_id>', methods=['DELETE'], strict_slashes=False)
+@login_required
+def api_delete_user_note(note_id):
+    user_id = session.get('user_id')
+    conn = get_db()
+    cur = conn.cursor()
+    cur.execute("DELETE FROM user_notes WHERE id = %s AND user_id = %s RETURNING id;", (note_id, user_id))
+    deleted = cur.fetchone()
+    if not deleted:
+        conn.rollback()
+        cur.close()
+        conn.close()
+        return jsonify({"error": "Nota não encontrada."}), 404
+    conn.commit()
+    cur.close()
+    conn.close()
+    return jsonify({"message": "Nota excluída com sucesso!"})
+
+
+@app.route('/api/user-notes/export', methods=['GET'], strict_slashes=False)
+@login_required
+def api_export_user_notes():
+    user_id = session.get('user_id')
+    responsible_filter = (request.args.get('responsible') or '').strip()
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        if responsible_filter == '__none__':
+            cur.execute("""
+                SELECT id, responsible_name, title, content, created_at, updated_at
+                FROM user_notes
+                WHERE user_id = %s AND COALESCE(TRIM(responsible_name), '') = ''
+                ORDER BY updated_at DESC, id DESC;
+            """, (user_id,))
+        elif responsible_filter:
+            cur.execute("""
+                SELECT id, responsible_name, title, content, created_at, updated_at
+                FROM user_notes
+                WHERE user_id = %s AND LOWER(TRIM(responsible_name)) = LOWER(%s)
+                ORDER BY updated_at DESC, id DESC;
+            """, (user_id, responsible_filter))
+        else:
+            cur.execute("""
+                SELECT id, responsible_name, title, content, created_at, updated_at
+                FROM user_notes
+                WHERE user_id = %s
+                ORDER BY LOWER(COALESCE(NULLIF(TRIM(responsible_name), ''), 'zzz')), updated_at DESC, id DESC;
+            """, (user_id,))
+        rows = cur.fetchall()
+        cur.close()
+        conn.close()
+
+        output = io.StringIO()
+        output.write('\ufeff')
+        writer = safe_csv_writer(output, delimiter=';')
+        writer.writerow(['ID', 'Responsável', 'Título', 'Nota', 'Criado em', 'Atualizado em'])
+
+        for r in rows:
+            created_str = r['created_at'].strftime('%d/%m/%Y %H:%M') if r.get('created_at') else ''
+            updated_str = r['updated_at'].strftime('%d/%m/%Y %H:%M') if r.get('updated_at') else ''
+            content_clean = (r.get('content') or '').replace('\r\n', ' ').replace('\n', ' ').strip()
+            writer.writerow([
+                r['id'],
+                (r.get('responsible_name') or '').strip() or 'Sem responsável',
+                r.get('title') or '',
+                content_clean,
+                created_str,
+                updated_str,
+            ])
+
+        output.seek(0)
+        filename = f"notas_pessoais_{datetime.datetime.now().strftime('%Y%m%d_%H%M')}.csv"
+        return Response(
+            output.getvalue().encode('utf-8-sig'),
+            mimetype="text/csv; charset=utf-8",
+            headers={"Content-Disposition": f"attachment;filename={filename}"}
+        )
+    except Exception as e:
+        print("Error exporting user notes:", e)
+        traceback.print_exc()
+        return jsonify({"error": "Erro ao exportar notas pessoais."}), 500
 
 # ==========================================================================
 # COLLABORATOR EVALUATIONS API (AVALIAÇÃO TÉCNICA FFA & PROCISA)

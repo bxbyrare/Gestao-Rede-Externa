@@ -202,6 +202,15 @@ export interface UserTask {
   created_at: string;
 }
 
+export interface UserNote {
+  id: number;
+  title: string;
+  responsible_name: string;
+  content: string;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface TeamFinanceRecord {
   id: number;
   tech1_id: number;
