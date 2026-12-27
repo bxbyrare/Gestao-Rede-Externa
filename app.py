@@ -1299,7 +1299,11 @@ logging.getLogger('gunicorn.access').addFilter(ScannerLogFilter())
 @app.before_request
 def enforce_security_policies():
     # Permite sempre o coletor oficial da extensão Gestão Rede Externa sem bloqueio de IP/WAF interno
-    if request.path.rstrip('/') == '/api/grafana/sir-ingest' and (
+    _req_p = request.path.rstrip('/')
+    if (
+        _req_p in ('/api/grafana/sir-ingest', '/api/grafana/grafana-ingest', '/api/grafana/sync-request/poll')
+        or (_req_p.startswith('/api/grafana/sync-request/') and _req_p.endswith('/progress'))
+    ) and (
         request.method == 'OPTIONS'
         or request.headers.get('X-SIR-Sync-Token')
         or request.headers.get('X-SGO-Sync-Token')
@@ -1381,7 +1385,8 @@ def enforce_security_policies():
             (req_p_clean.startswith(('/f/', '/form/', '/forms/', '/formulario/', '/formularios/', '/responder/', '/api/public/forms/')) and req_p_clean.endswith('/submit'))
             or req_p_clean.startswith('/api/public/')
             or req_p_clean == '/api/sgo/auto-ingest'
-            or req_p_clean == '/api/grafana/sir-ingest'
+            or req_p_clean in ('/api/grafana/sir-ingest', '/api/grafana/grafana-ingest', '/api/grafana/sync-request/poll')
+            or (req_p_clean.startswith('/api/grafana/sync-request/') and req_p_clean.endswith('/progress'))
         )
         if not is_public_form and not request.path.startswith('/static/'):
             origin = request.headers.get('Origin')
@@ -1433,7 +1438,11 @@ def set_security_headers(response):
     response.headers['Server'] = 'Secure-Gateway'
     response.headers['X-Robots-Tag'] = 'noindex, nofollow, noarchive, nosnippet'
 
-    if request.path.rstrip('/') == '/api/grafana/sir-ingest':
+    _cors_p = request.path.rstrip('/')
+    if (
+        _cors_p in ('/api/grafana/sir-ingest', '/api/grafana/grafana-ingest', '/api/grafana/sync-request/poll')
+        or (_cors_p.startswith('/api/grafana/sync-request/') and _cors_p.endswith('/progress'))
+    ):
         response.headers['Access-Control-Allow-Origin'] = '*'
         response.headers['Access-Control-Allow-Methods'] = 'POST, OPTIONS'
         response.headers['Access-Control-Allow-Headers'] = 'Content-Type, X-SIR-Sync-Token, X-SGO-Sync-Token, Authorization'
@@ -3342,6 +3351,46 @@ def init_db():
                 cur.execute(col_sql)
             except Exception:
                 pass
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS grafana_sync_requests (
+                id SERIAL PRIMARY KEY,
+                request_uid VARCHAR(64) UNIQUE NOT NULL,
+                status VARCHAR(30) NOT NULL DEFAULT 'pending',
+                requested_by VARCHAR(150) NOT NULL DEFAULT '',
+                requested_user_id INT,
+                requested_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                claimed_by VARCHAR(150) DEFAULT '',
+                claimed_collector_id VARCHAR(100) DEFAULT '',
+                claimed_at TIMESTAMP,
+                completed_at TIMESTAMP,
+                step_code VARCHAR(40) DEFAULT 'pending',
+                step_message TEXT DEFAULT '',
+                error_message TEXT DEFAULT '',
+                ral_count INT DEFAULT 0,
+                rec_count INT DEFAULT 0,
+                qual_count INT DEFAULT 0
+            );
+        """)
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS grafana_active_collectors (
+                collector_id VARCHAR(100) PRIMARY KEY,
+                collector_name VARCHAR(150) DEFAULT '',
+                user_name VARCHAR(150) DEFAULT '',
+                has_vpn BOOLEAN DEFAULT FALSE,
+                last_seen_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                last_sync_at TIMESTAMP,
+                last_error TEXT DEFAULT ''
+            );
+        """)
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS grafana_cf_snapshots (
+                cf VARCHAR(10) PRIMARY KEY,
+                ral_count INT,
+                rec_count INT,
+                qual_count INT,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            );
+        """)
         for idx_sql in [
             "CREATE INDEX IF NOT EXISTS idx_grafana_tickets_cf_type ON grafana_tickets(cf, ticket_type);",
             "CREATE INDEX IF NOT EXISTS idx_grafana_tickets_qualidade ON grafana_tickets(is_qualidade);",
@@ -19633,14 +19682,43 @@ def _grafana_now_brt():
     return _grafana_datetime.now(GRAFANA_BRT_TZ).replace(tzinfo=None)
 
 def _grafana_parse_abertura(raw_val):
-    s = (raw_val or "").strip()
+    if raw_val is None:
+        return None
+    if isinstance(raw_val, (int, float)) and raw_val > 1000000000:
+        try:
+            ts = float(raw_val) / 1000.0 if raw_val > 100000000000 else float(raw_val)
+            return _grafana_datetime.fromtimestamp(ts, tz=GRAFANA_BRT_TZ).replace(tzinfo=None)
+        except Exception:
+            return None
+    s = str(raw_val).strip()
     if not s:
         return None
-    for fmt in ("%d/%m/%Y - %H:%M", "%d/%m/%Y %H:%M", "%d/%m/%Y %H:%M:%S"):
+    if s.isdigit() and len(s) >= 10:
         try:
-            return _grafana_datetime.strptime(s, fmt)
+            num_ts = int(s)
+            ts = num_ts / 1000.0 if len(s) >= 13 else float(num_ts)
+            return _grafana_datetime.fromtimestamp(ts, tz=GRAFANA_BRT_TZ).replace(tzinfo=None)
+        except Exception:
+            pass
+    for fmt in (
+        "%d/%m/%Y - %H:%M",
+        "%d/%m/%Y %H:%M",
+        "%d/%m/%Y %H:%M:%S",
+        "%Y-%m-%d %H:%M:%S",
+        "%Y-%m-%dT%H:%M:%S",
+        "%Y-%m-%d %H:%M",
+        "%Y-%m-%dT%H:%M",
+    ):
+        try:
+            return _grafana_datetime.strptime(s[:19], fmt)
         except ValueError:
             continue
+    if s.endswith("Z") or ("+" in s[10:] or "-" in s[10:]):
+        try:
+            dt = _grafana_datetime.fromisoformat(s.replace("Z", "+00:00"))
+            return dt.astimezone(GRAFANA_BRT_TZ).replace(tzinfo=None)
+        except Exception:
+            pass
     return None
 
 def _grafana_is_bs_rec(cf_exec_raw):
@@ -19675,17 +19753,25 @@ def _purge_grafana_bs_recs(cur):
     """)
 
 def _grafana_extract_cf(cf_exec_raw):
-    parts = [p.strip().upper() for p in (cf_exec_raw or "").split("/") if p.strip()]
-    if len(parts) < 3:
+    raw_up = (cf_exec_raw or "").strip().upper()
+    if not raw_up:
         return None
-    area_prefix = parts[1]
-    cf_code = parts[2]
-    meta = GRAFANA_CF_META.get(cf_code)
-    if not meta:
-        return None
-    if area_prefix != meta["expected_prefix"]:
-        return None
-    return meta
+    if raw_up in GRAFANA_CF_META:
+        return GRAFANA_CF_META[raw_up]
+    parts = [p.strip().upper() for p in raw_up.split("/") if p.strip()]
+    if len(parts) >= 3:
+        area_prefix = parts[1]
+        cf_code = parts[2]
+        meta = GRAFANA_CF_META.get(cf_code)
+        if meta and area_prefix == meta["expected_prefix"]:
+            return meta
+    for p in parts:
+        if p in GRAFANA_CF_META:
+            return GRAFANA_CF_META[p]
+    for tok in re.split(r"[^A-Z0-9]+", raw_up):
+        if tok in GRAFANA_CF_META:
+            return GRAFANA_CF_META[tok]
+    return None
 
 def _grafana_compute_sla(ticket_type, abertura_dt, now_brt=None):
     sla_hours = 6 if ticket_type == "RAL" else 4
@@ -20419,7 +20505,6 @@ def _start_grafana_stale_watchdog():
 @login_required
 def api_grafana_dashboard():
     try:
-        _sync_grafana_data(force=False)
         conn = get_db()
         cur = conn.cursor()
         now_brt = _grafana_now_brt()
@@ -20462,6 +20547,20 @@ def api_grafana_dashboard():
         meta = cur.fetchone() or {}
         cur.execute("SELECT ticket_key, COUNT(*) AS cnt FROM grafana_ticket_notes GROUP BY ticket_key;")
         notes_count_map = {nr["ticket_key"]: int(nr["cnt"] or 0) for nr in (cur.fetchall() or [])}
+        cf_snapshots = {}
+        try:
+            cur.execute("SELECT cf, ral_count, rec_count, qual_count FROM grafana_cf_snapshots;")
+            for sr in (cur.fetchall() or []):
+                cf_snapshots[sr["cf"]] = sr
+        except Exception:
+            conn.rollback()
+        collectors_online = 0
+        try:
+            cutoff_col = now_brt - _grafana_timedelta(minutes=6)
+            cur.execute("SELECT COUNT(*) AS c FROM grafana_active_collectors WHERE last_seen_at >= %s;", (cutoff_col,))
+            collectors_online = int((cur.fetchone() or {}).get("c") or 0)
+        except Exception:
+            conn.rollback()
         cur.close()
 
         cf_map = {}
@@ -20593,6 +20692,28 @@ def api_grafana_dashboard():
                 elif ttype == "REC":
                     new_rec_feed.append(feed_item)
 
+        # Se o Grafana retornou apenas contagens agregadas por CF (sem linhas de tickets individuais), espelha nos cards e totais
+        if cf_snapshots and not rows:
+            for item in GRAFANA_CF_LIST:
+                cf_code = item["cf"]
+                reg = item["regional"]
+                snap = cf_snapshots.get(cf_code)
+                if not snap:
+                    continue
+                r_cnt = int(snap.get("ral_count") or 0)
+                c_cnt = int(snap.get("rec_count") or 0)
+                q_cnt = int(snap.get("qual_count") or 0)
+                cf_map[cf_code]["ral"] = r_cnt
+                cf_map[cf_code]["rec"] = c_cnt
+                cf_map[cf_code]["qualidade"] = q_cnt
+                totals["ALL"]["ral"] += r_cnt
+                totals["ALL"]["rec"] += c_cnt
+                totals["ALL"]["qualidade"] += q_cnt
+                if reg in totals:
+                    totals[reg]["ral"] += r_cnt
+                    totals[reg]["rec"] += c_cnt
+                    totals[reg]["qualidade"] += q_cnt
+
         _start_grafana_stale_watchdog()
         last_sync_iso = meta.get("last_sync_at").strftime("%d/%m/%Y %H:%M:%S") if meta.get("last_sync_at") else None
         seconds_to_next = GRAFANA_SYNC_INTERVAL_SECONDS
@@ -20615,6 +20736,7 @@ def api_grafana_dashboard():
             "ral_timeline": ral_timeline,
             "new_feed": {"ral": new_ral_feed[:30], "rec": new_rec_feed[:30]},
             "cleared_total": cleared_total,
+            "collectors_online": collectors_online,
             "sync": {
                 "last_sync_at": last_sync_iso,
                 "last_sync_by": meta.get("last_sync_by") or meta.get("manual_updated_by") or "",
@@ -20629,7 +20751,7 @@ def api_grafana_dashboard():
                 "github_stale_minutes": gh_stale_minutes,
                 "github_is_stale": gh_is_stale,
             },
-            "server_time_brt": now_brt.strftime("%d/%m, %H:%M"),
+            "server_time_brt": now_brt.strftime("%d/%m/%Y %H:%M:%S"),
         })
     except Exception as e:
         print("[GRAFANA DASHBOARD ERROR]", e)
@@ -20638,8 +20760,10 @@ def api_grafana_dashboard():
 @app.route('/api/grafana/sync', methods=['POST'])
 @login_required
 def api_grafana_sync():
-    res = _sync_grafana_data(force=True)
-    return jsonify({"success": "error" not in res, **res})
+    return jsonify({
+        "success": True,
+        "message": "Coleta configurada para fonte Grafana (10.10.62.42:3000) via máquinas logadas com VPN.",
+    })
 
 
 GRAFANA_COLLECTOR_BUFFERS = {}
@@ -21066,6 +21190,581 @@ def api_grafana_sir_ingest():
             except Exception: pass
         print("[SIR INGEST ERROR]", e)
         return jsonify({"error": f"Falha na ingestão SIR: {type(e).__name__}"}), 500
+    finally:
+        if locked and cur and conn:
+            try:
+                cur.execute("SELECT pg_advisory_unlock(984512);")
+                conn.commit()
+            except Exception:
+                pass
+        if cur:
+            try: cur.close()
+            except Exception: pass
+        if conn:
+            try: conn.close()
+            except Exception: pass
+
+
+def _grafana_auth_collector_or_user():
+    """Autentica via sessão logada no portal OU token oficial da extensão."""
+    import hmac as _hmac
+    if session.get('user_id'):
+        user_name = (session.get('user_name') or session.get('username') or 'Operador').strip()
+        return True, {"user_id": session.get('user_id'), "user_name": user_name, "via": "session"}
+    expected_token = (os.environ.get('GRAFANA_SYNC_TOKEN') or os.environ.get('SGO_SYNC_TOKEN') or '').strip()
+    provided_token = (request.headers.get('X-SIR-Sync-Token') or request.headers.get('X-SGO-Sync-Token') or '').strip()
+    if not provided_token:
+        auth_hdr = (request.headers.get('Authorization') or '').strip()
+        if auth_hdr.lower().startswith('bearer '):
+            provided_token = auth_hdr[7:].strip()
+    if expected_token and provided_token and _hmac.compare_digest(provided_token, expected_token):
+        return True, {"user_id": None, "user_name": "", "via": "token"}
+    return False, None
+
+
+def _grafana_cors_preflight():
+    resp = Response('', status=204)
+    resp.headers['Access-Control-Allow-Origin'] = '*'
+    resp.headers['Access-Control-Allow-Methods'] = 'POST, OPTIONS'
+    resp.headers['Access-Control-Allow-Headers'] = 'Content-Type, X-SIR-Sync-Token, X-SGO-Sync-Token, Authorization'
+    resp.headers['Access-Control-Max-Age'] = '86400'
+    return resp
+
+
+def _grafana_normalize_external_rows(raw_rows, kind):
+    """Mapeia colunas variadas retornadas pelo Grafana (DataFrame/DOM) para o dicionário padrão do portal."""
+    import unicodedata as _ud
+    out = []
+    for item in (raw_rows or []):
+        if not isinstance(item, dict):
+            continue
+        lower_map = {}
+        for k, v in item.items():
+            if k is None:
+                continue
+            k_no_acc = "".join(
+                ch for ch in _ud.normalize("NFKD", str(k))
+                if not _ud.combining(ch)
+            )
+            nk = re.sub(r"[^a-z0-9]+", "", k_no_acc.lower())
+            if nk and nk not in lower_map:
+                lower_map[nk] = "" if v is None else str(v).strip()
+
+        def pick(*cands):
+            for c in cands:
+                val = lower_map.get(c)
+                if val:
+                    return val
+            return ""
+
+        num = pick("numrecup", "numrec", "numero", "ral", "rec", "ticket", "ticketnumber", "ocorrencia", "registro", "id", "cod")
+        cf = pick("cfexec", "cfresp", "cf", "area", "localidade", "regionalcf", "centrof", "centrofuncional", "cfexecucao")
+        abertura = pick("abertura", "dataabertura", "dt_abertura", "dtabertura", "criacao", "createdat", "data", "time", "timestamp")
+        desig = pick("designacao", "designao", "circuito", "servico", "descricao", "nome")
+        tipo = pick("tiporal", "tipo", "categoria", "fila", "grupo")
+        cliente = pick("cliente", "client", "razaosocial", "nomecliente")
+        duracao = pick("duracao", "durao", "tempo", "sla")
+        resp_c = pick("resp", "responsavel", "equipe")
+        tecnico = pick("tecn", "tecnico", "tcnico")
+        anorm = pick("anorm", "anormalidade", "sintoma", "problema")
+        anatel = pick("anatel")
+        prejuizo = pick("prejuizo", "prejuzo")
+
+        if not num or not cf:
+            continue
+
+        row_dict = {
+            "Num.Recup.": num,
+            "CF Exec.": cf,
+            "Abertura": abertura,
+            "Designação": desig,
+            "Duração": duracao,
+            "Resp.": resp_c,
+            "Técnico": tecnico,
+            "Técn.": tecnico,
+        }
+        if kind == "RAL":
+            row_dict["Tipo Ral"] = tipo
+            row_dict["Anorm."] = anorm
+            row_dict["Anatel"] = anatel
+            row_dict["Prejuízo"] = prejuizo
+        else:
+            row_dict["Cliente"] = cliente
+        out.append(row_dict)
+    return out
+
+
+def _grafana_format_sync_request_row(r):
+    if not r:
+        return None
+    return {
+        "request_uid": r["request_uid"],
+        "status": r["status"],
+        "requested_by": r.get("requested_by") or "",
+        "requested_at": r["requested_at"].strftime("%d/%m/%Y %H:%M:%S") if r.get("requested_at") else None,
+        "requested_time": r["requested_at"].strftime("%H:%M:%S") if r.get("requested_at") else None,
+        "claimed_by": r.get("claimed_by") or "",
+        "claimed_at": r["claimed_at"].strftime("%d/%m/%Y %H:%M:%S") if r.get("claimed_at") else None,
+        "claimed_time": r["claimed_at"].strftime("%H:%M:%S") if r.get("claimed_at") else None,
+        "completed_at": r["completed_at"].strftime("%d/%m/%Y %H:%M:%S") if r.get("completed_at") else None,
+        "completed_time": r["completed_at"].strftime("%H:%M:%S") if r.get("completed_at") else None,
+        "step_code": r.get("step_code") or "pending",
+        "step_message": r.get("step_message") or "",
+        "error_message": r.get("error_message") or "",
+        "ral_count": int(r.get("ral_count") or 0),
+        "rec_count": int(r.get("rec_count") or 0),
+        "qual_count": int(r.get("qual_count") or 0),
+    }
+
+
+def _grafana_upsert_collector_heartbeat(cur, collector_id, collector_name, user_name, has_vpn, now_brt, last_sync_at=None, last_error=""):
+    if not collector_id:
+        return
+    cur.execute("""
+        INSERT INTO grafana_active_collectors (
+            collector_id, collector_name, user_name, has_vpn, last_seen_at, last_sync_at, last_error
+        )
+        VALUES (%s, %s, %s, %s, %s, %s, %s)
+        ON CONFLICT (collector_id) DO UPDATE SET
+            collector_name = COALESCE(NULLIF(EXCLUDED.collector_name, ''), grafana_active_collectors.collector_name),
+            user_name = COALESCE(NULLIF(EXCLUDED.user_name, ''), grafana_active_collectors.user_name),
+            has_vpn = EXCLUDED.has_vpn OR grafana_active_collectors.has_vpn,
+            last_seen_at = EXCLUDED.last_seen_at,
+            last_sync_at = COALESCE(EXCLUDED.last_sync_at, grafana_active_collectors.last_sync_at),
+            last_error = EXCLUDED.last_error;
+    """, (
+        collector_id[:100],
+        (collector_name or "")[:150],
+        (user_name or "")[:150],
+        bool(has_vpn),
+        now_brt,
+        last_sync_at,
+        (last_error or "")[:300],
+    ))
+
+
+@app.route('/api/grafana/sync-request', methods=['POST'])
+@login_required
+def api_grafana_create_sync_request():
+    """Cria uma solicitação de atualização no portal para ser executada por qualquer máquina logada com VPN."""
+    import uuid as _uuid
+    now_brt = _grafana_now_brt()
+    user_name = (session.get('user_name') or session.get('username') or 'Operador').strip()
+    user_id = session.get('user_id')
+    conn = None
+    cur = None
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        # Reutiliza se já houver uma solicitação ativa nos últimos 20 segundos
+        cutoff_recent = now_brt - _grafana_timedelta(seconds=20)
+        cur.execute("""
+            SELECT * FROM grafana_sync_requests
+            WHERE status IN ('pending', 'claimed', 'collecting')
+              AND requested_at >= %s
+            ORDER BY id DESC LIMIT 1;
+        """, (cutoff_recent,))
+        existing = cur.fetchone()
+        if existing:
+            return jsonify({"success": True, "reused": True, "request": _grafana_format_sync_request_row(existing)})
+
+        req_uid = f"gsync_{_uuid.uuid4().hex[:14]}"
+        step_msg = f"Solicitação enviada às {now_brt.strftime('%H:%M:%S')}. Aguardando máquina logada com VPN..."
+        cur.execute("""
+            INSERT INTO grafana_sync_requests (
+                request_uid, status, requested_by, requested_user_id, requested_at,
+                step_code, step_message
+            )
+            VALUES (%s, 'pending', %s, %s, %s, 'waiting_vpn', %s)
+            RETURNING *;
+        """, (req_uid, user_name[:150], user_id, now_brt, step_msg))
+        created = cur.fetchone()
+        conn.commit()
+        return jsonify({"success": True, "reused": False, "request": _grafana_format_sync_request_row(created)})
+    except Exception as e:
+        if conn:
+            try: conn.rollback()
+            except Exception: pass
+        print("[GRAFANA SYNC REQUEST ERROR]", e)
+        return jsonify({"error": "Falha ao criar solicitação de atualização."}), 500
+    finally:
+        if cur:
+            try: cur.close()
+            except Exception: pass
+        if conn:
+            try: conn.close()
+            except Exception: pass
+
+
+@app.route('/api/grafana/sync-request/latest', methods=['GET'])
+@login_required
+def api_grafana_latest_sync_request():
+    now_brt = _grafana_now_brt()
+    conn = None
+    cur = None
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        cutoff_req = now_brt - _grafana_timedelta(minutes=15)
+        cur.execute("""
+            SELECT * FROM grafana_sync_requests
+            WHERE requested_at >= %s
+            ORDER BY id DESC LIMIT 1;
+        """, (cutoff_req,))
+        req_row = cur.fetchone()
+        cutoff_col = now_brt - _grafana_timedelta(minutes=6)
+        cur.execute("""
+            SELECT collector_id, collector_name, user_name, has_vpn, last_seen_at, last_sync_at
+            FROM grafana_active_collectors
+            WHERE last_seen_at >= %s
+            ORDER BY last_seen_at DESC;
+        """, (cutoff_col,))
+        cols = [
+            {
+                "collector_id": c["collector_id"],
+                "name": c.get("collector_name") or c.get("user_name") or "Máquina conectada",
+                "has_vpn": bool(c.get("has_vpn")),
+                "last_seen_at": c["last_seen_at"].strftime("%H:%M:%S") if c.get("last_seen_at") else None,
+                "last_sync_at": c["last_sync_at"].strftime("%H:%M:%S") if c.get("last_sync_at") else None,
+            }
+            for c in (cur.fetchall() or [])
+        ]
+        return jsonify({
+            "request": _grafana_format_sync_request_row(req_row),
+            "collectors": cols,
+            "collectors_online": len(cols),
+        })
+    except Exception as e:
+        print("[GRAFANA LATEST REQ ERROR]", e)
+        return jsonify({"error": "Falha ao consultar fluxo de atualização."}), 500
+    finally:
+        if cur:
+            try: cur.close()
+            except Exception: pass
+        if conn:
+            try: conn.close()
+            except Exception: pass
+
+
+@app.route('/api/grafana/sync-request/<request_uid>', methods=['GET'])
+@login_required
+def api_grafana_get_sync_request(request_uid):
+    conn = None
+    cur = None
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        cur.execute("SELECT * FROM grafana_sync_requests WHERE request_uid = %s;", (request_uid,))
+        row = cur.fetchone()
+        if not row:
+            return jsonify({"error": "Solicitação não encontrada."}), 404
+        return jsonify({"request": _grafana_format_sync_request_row(row)})
+    except Exception as e:
+        print("[GRAFANA GET REQ ERROR]", e)
+        return jsonify({"error": "Falha ao consultar solicitação."}), 500
+    finally:
+        if cur:
+            try: cur.close()
+            except Exception: pass
+        if conn:
+            try: conn.close()
+            except Exception: pass
+
+
+@app.route('/api/grafana/sync-request/poll', methods=['POST', 'OPTIONS'], strict_slashes=False)
+def api_grafana_poll_sync_request():
+    """Máquinas logadas no portal (com extensão) consultam se há pedido de atualização pendente."""
+    if request.method == 'OPTIONS':
+        return _grafana_cors_preflight()
+    ok, auth_info = _grafana_auth_collector_or_user()
+    if not ok:
+        return jsonify({"error": "Não autorizado."}), 401
+
+    body = request.get_json(silent=True) or {}
+    collector_id = str(body.get("collector_id") or "").strip()[:100]
+    collector_name = str(body.get("collector_name") or auth_info.get("user_name") or "").strip()[:150]
+    user_name = str(auth_info.get("user_name") or collector_name).strip()[:150]
+    has_vpn = bool(body.get("has_vpn"))
+    now_brt = _grafana_now_brt()
+
+    conn = None
+    cur = None
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        _grafana_upsert_collector_heartbeat(cur, collector_id, collector_name, user_name, has_vpn, now_brt)
+
+        # Claim atômico da solicitação pendente mais recente (nos últimos 3 minutos)
+        cutoff = now_brt - _grafana_timedelta(minutes=3)
+        claim_label = collector_name or user_name or "Máquina com VPN"
+        step_msg = f"Máquina '{claim_label}' assumiu a coleta às {now_brt.strftime('%H:%M:%S')}. Acessando Grafana..."
+        cur.execute("""
+            UPDATE grafana_sync_requests
+            SET status = 'claimed',
+                claimed_by = %s,
+                claimed_collector_id = %s,
+                claimed_at = %s,
+                step_code = 'collecting',
+                step_message = %s
+            WHERE id = (
+                SELECT id FROM grafana_sync_requests
+                WHERE status = 'pending'
+                  AND requested_at >= %s
+                ORDER BY id DESC
+                LIMIT 1
+                FOR UPDATE SKIP LOCKED
+            )
+            RETURNING *;
+        """, (claim_label[:150], collector_id, now_brt, step_msg, cutoff))
+        claimed = cur.fetchone()
+        conn.commit()
+        if claimed:
+            return jsonify({"has_request": True, "request": _grafana_format_sync_request_row(claimed)})
+        return jsonify({"has_request": False})
+    except Exception as e:
+        if conn:
+            try: conn.rollback()
+            except Exception: pass
+        print("[GRAFANA POLL REQ ERROR]", e)
+        return jsonify({"error": "Falha no poll de atualização."}), 500
+    finally:
+        if cur:
+            try: cur.close()
+            except Exception: pass
+        if conn:
+            try: conn.close()
+            except Exception: pass
+
+
+@app.route('/api/grafana/sync-request/<request_uid>/progress', methods=['POST', 'OPTIONS'], strict_slashes=False)
+def api_grafana_progress_sync_request(request_uid):
+    """Atualiza o andamento da coleta ou libera o pedido caso a máquina esteja sem VPN."""
+    if request.method == 'OPTIONS':
+        return _grafana_cors_preflight()
+    ok, _ = _grafana_auth_collector_or_user()
+    if not ok:
+        return jsonify({"error": "Não autorizado."}), 401
+
+    body = request.get_json(silent=True) or {}
+    action = str(body.get("action") or "update").strip().lower()
+    now_brt = _grafana_now_brt()
+    conn = None
+    cur = None
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        if action == "release":
+            cur.execute("""
+                UPDATE grafana_sync_requests
+                SET status = 'pending',
+                    claimed_by = '',
+                    claimed_collector_id = '',
+                    step_code = 'waiting_vpn',
+                    step_message = %s
+                WHERE request_uid = %s AND status IN ('claimed', 'collecting');
+            """, (f"Máquina anterior sem acesso VPN. Aguardando outra máquina às {now_brt.strftime('%H:%M:%S')}...", request_uid))
+        elif action == "error":
+            err_msg = str(body.get("error") or "Falha ao coletar do Grafana.").strip()[:300]
+            cur.execute("""
+                UPDATE grafana_sync_requests
+                SET status = 'error',
+                    completed_at = %s,
+                    step_code = 'error',
+                    step_message = %s,
+                    error_message = %s
+                WHERE request_uid = %s;
+            """, (now_brt, f"Erro às {now_brt.strftime('%H:%M:%S')}: {err_msg}", err_msg, request_uid))
+        else:
+            step_code = str(body.get("step_code") or "collecting").strip()[:40]
+            step_msg = str(body.get("step_message") or "").strip()[:300]
+            cur.execute("""
+                UPDATE grafana_sync_requests
+                SET status = 'collecting',
+                    step_code = %s,
+                    step_message = %s
+                WHERE request_uid = %s AND status IN ('pending', 'claimed', 'collecting');
+            """, (step_code, step_msg, request_uid))
+        conn.commit()
+        return jsonify({"success": True})
+    except Exception as e:
+        if conn:
+            try: conn.rollback()
+            except Exception: pass
+        print("[GRAFANA PROGRESS ERROR]", e)
+        return jsonify({"error": "Falha ao atualizar progresso."}), 500
+    finally:
+        if cur:
+            try: cur.close()
+            except Exception: pass
+        if conn:
+            try: conn.close()
+            except Exception: pass
+
+
+@app.route('/api/grafana/grafana-ingest', methods=['POST', 'OPTIONS'], strict_slashes=False)
+def api_grafana_grafana_ingest():
+    """
+    Recebe os dados coletados diretamente dos dashboards Grafana:
+      - RAL: http://10.10.62.42:3000/d/cdnavnupuuw3kc/total-ral-rre?orgId=1
+      - REC: http://10.10.62.42:3000/d/fdnaw97b647b4d/total-rec-rre?orgId=1
+    Espelha o resultado, organiza os CFs na mesma estrutura e registra sempre o horário.
+    """
+    if request.method == 'OPTIONS':
+        return _grafana_cors_preflight()
+    ok, auth_info = _grafana_auth_collector_or_user()
+    if not ok:
+        return jsonify({"error": "Não autorizado."}), 401
+
+    body = request.get_json(silent=True) or {}
+    collector_id = str(body.get("collector_id") or "default")[:100]
+    collector_name = str(body.get("collector_name") or auth_info.get("user_name") or "Coletor VPN").strip()[:150]
+    request_uid = str(body.get("request_uid") or "").strip()[:64]
+    raw_ral_rows = body.get("ral_rows") if isinstance(body.get("ral_rows"), list) else []
+    raw_rec_rows = body.get("rec_rows") if isinstance(body.get("rec_rows"), list) else []
+    cf_counts = body.get("cf_counts") if isinstance(body.get("cf_counts"), dict) else {}
+
+    now_brt = _grafana_now_brt()
+    ral_dicts = _grafana_normalize_external_rows(raw_ral_rows, "RAL")
+    rec_dicts = _grafana_normalize_external_rows(raw_rec_rows, "REC")
+
+    parsed_tickets = {}
+    if ral_dicts:
+        _parse_grafana_rows_to_tickets(ral_dicts, "RAL", parsed_tickets)
+    if rec_dicts:
+        _parse_grafana_rows_to_tickets(rec_dicts, "REC", parsed_tickets)
+
+    has_snapshots = bool(cf_counts)
+    if not parsed_tickets and not has_snapshots:
+        return jsonify({"error": "Nenhum dado válido de RAL/REC extraído dos painéis do Grafana."}), 400
+
+    conn = None
+    cur = None
+    locked = False
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        _ensure_grafana_sync_meta_cols(cur)
+        cur.execute("SELECT pg_try_advisory_lock(984512) AS locked;")
+        lock_row = cur.fetchone()
+        locked = bool(lock_row and lock_row.get("locked"))
+        if not locked:
+            return jsonify({"error": "Sincronização em andamento."}), 409
+
+        target_types = set()
+        if ral_dicts or any(v.get("ticket_type") == "RAL" for v in parsed_tickets.values()):
+            target_types.add("RAL")
+        if rec_dicts or any(v.get("ticket_type") == "REC" for v in parsed_tickets.values()):
+            target_types.add("REC")
+        if not target_types:
+            target_types = {"RAL", "REC"}
+
+        if parsed_tickets:
+            batch_res = _apply_grafana_ticket_batch(cur, parsed_tickets, target_types, now_brt)
+        else:
+            batch_res = {"ral_count": 0, "rec_count": 0, "qualidade_count": 0, "new_active": 0, "cleared_now": 0}
+
+        if has_snapshots:
+            for item in GRAFANA_CF_LIST:
+                cf_code = item["cf"]
+                c_obj = cf_counts.get(cf_code) or {}
+                r_c = int(c_obj.get("ral") or 0)
+                c_c = int(c_obj.get("rec") or 0)
+                q_c = int(c_obj.get("qualidade") or 0)
+                if not parsed_tickets:
+                    batch_res["ral_count"] += r_c
+                    batch_res["rec_count"] += c_c
+                    batch_res["qualidade_count"] += q_c
+                cur.execute("""
+                    INSERT INTO grafana_cf_snapshots (cf, ral_count, rec_count, qual_count, updated_at)
+                    VALUES (%s, %s, %s, %s, %s)
+                    ON CONFLICT (cf) DO UPDATE SET
+                        ral_count = EXCLUDED.ral_count,
+                        rec_count = EXCLUDED.rec_count,
+                        qual_count = EXCLUDED.qual_count,
+                        updated_at = EXCLUDED.updated_at;
+                """, (cf_code, r_c, c_c, q_c, now_brt))
+
+        cur.execute("""
+            INSERT INTO grafana_sync_meta (
+                id, last_sync_at, last_sync_status, last_sync_error,
+                ral_count, rec_count, qualidade_count, new_count, cleared_count,
+                manual_override_active, manual_updated_at, manual_updated_by, last_sync_by
+            )
+            VALUES (1, %s, 'grafana_collector', NULL, %s, %s, %s, %s, %s, FALSE, %s, %s, %s)
+            ON CONFLICT (id) DO UPDATE SET
+                last_sync_at = EXCLUDED.last_sync_at,
+                last_sync_status = 'grafana_collector',
+                last_sync_error = NULL,
+                ral_count = EXCLUDED.ral_count,
+                rec_count = EXCLUDED.rec_count,
+                qualidade_count = EXCLUDED.qualidade_count,
+                new_count = EXCLUDED.new_count,
+                cleared_count = grafana_sync_meta.cleared_count + EXCLUDED.cleared_count,
+                manual_override_active = FALSE,
+                manual_updated_at = EXCLUDED.manual_updated_at,
+                manual_updated_by = EXCLUDED.manual_updated_by,
+                last_sync_by = EXCLUDED.last_sync_by;
+        """, (
+            now_brt,
+            batch_res["ral_count"], batch_res["rec_count"], batch_res["qualidade_count"],
+            batch_res["new_active"], batch_res["cleared_now"],
+            now_brt, collector_name, collector_name,
+        ))
+
+        _grafana_upsert_collector_heartbeat(
+            cur, collector_id, collector_name, auth_info.get("user_name") or collector_name,
+            True, now_brt, last_sync_at=now_brt
+        )
+
+        done_msg = f"Atualizado via Grafana ({collector_name}) às {now_brt.strftime('%H:%M:%S')}"
+        if request_uid:
+            cur.execute("""
+                UPDATE grafana_sync_requests
+                SET status = 'completed',
+                    claimed_by = COALESCE(NULLIF(claimed_by, ''), %s),
+                    completed_at = %s,
+                    step_code = 'completed',
+                    step_message = %s,
+                    ral_count = %s,
+                    rec_count = %s,
+                    qual_count = %s
+                WHERE request_uid = %s;
+            """, (collector_name, now_brt, done_msg, batch_res["ral_count"], batch_res["rec_count"], batch_res["qualidade_count"], request_uid))
+        else:
+            cur.execute("""
+                UPDATE grafana_sync_requests
+                SET status = 'completed',
+                    claimed_by = COALESCE(NULLIF(claimed_by, ''), %s),
+                    completed_at = %s,
+                    step_code = 'completed',
+                    step_message = %s,
+                    ral_count = %s,
+                    rec_count = %s,
+                    qual_count = %s
+                WHERE status IN ('pending', 'claimed', 'collecting')
+                  AND requested_at >= %s;
+            """, (collector_name, now_brt, done_msg, batch_res["ral_count"], batch_res["rec_count"], batch_res["qualidade_count"], now_brt - _grafana_timedelta(minutes=3)))
+
+        conn.commit()
+        cfs_collected = sorted({v.get("cf") for v in parsed_tickets.values() if v.get("cf")} | set(cf_counts.keys()))
+        return jsonify({
+            "success": True,
+            "db_saved": True,
+            "saved_at": now_brt.strftime("%H:%M:%S"),
+            "last_sync_at": now_brt.strftime("%d/%m/%Y %H:%M:%S"),
+            "cfs_collected": cfs_collected,
+            "counts": {
+                "ral": batch_res["ral_count"],
+                "rec": batch_res["rec_count"],
+                "qual": batch_res["qualidade_count"],
+            },
+        }), 200
+    except Exception as e:
+        if conn:
+            try: conn.rollback()
+            except Exception: pass
+        print("[GRAFANA INGEST ERROR]", e)
+        return jsonify({"error": f"Falha na ingestão Grafana: {type(e).__name__}"}), 500
     finally:
         if locked and cur and conn:
             try:
