@@ -20764,8 +20764,8 @@ def api_grafana_dashboard():
 
 GRAFANA_WEB_BASE_URL = "http://10.10.62.42:3000"
 GRAFANA_WEB_SOURCES = {
-    "RAL": {"uid": "cdnavnupuuw3kc", "url": f"{GRAFANA_WEB_BASE_URL}/d/cdnavnupuuw3kc/total-ral-rre?orgId=1"},
-    "REC": {"uid": "fdnaw97b647b4d", "url": f"{GRAFANA_WEB_BASE_URL}/d/fdnaw97b647b4d/total-rec-rre?orgId=1"},
+    "RAL": {"uid": "cdnavnupuuw3kc", "panel_id": 3, "url": f"{GRAFANA_WEB_BASE_URL}/d/cdnavnupuuw3kc/total-ral-rre?orgId=1&viewPanel=3"},
+    "REC": {"uid": "fdnaw97b647b4d", "panel_id": None, "url": f"{GRAFANA_WEB_BASE_URL}/d/fdnaw97b647b4d/total-rec-rre?orgId=1"},
 }
 
 
@@ -20848,7 +20848,7 @@ def _grafana_frames_to_row_dicts(ds_json):
     return rows
 
 
-def _fetch_grafana_web_dashboard_rows(uid):
+def _fetch_grafana_web_dashboard_rows(uid, panel_id=None):
     import requests as _req
     dash_url = f"{GRAFANA_WEB_BASE_URL}/api/dashboards/uid/{uid}"
     resp = _req.get(dash_url, timeout=(3, 8))
@@ -20856,6 +20856,10 @@ def _fetch_grafana_web_dashboard_rows(uid):
     dash_json = resp.json() or {}
     dashboard = dash_json.get("dashboard") or {}
     panels = _grafana_flatten_panels(dashboard.get("panels") or [])
+    if panel_id is not None:
+        matched = [p for p in panels if str(p.get("id")) == str(panel_id)]
+        if matched:
+            panels = matched
     vars_map = _grafana_build_templating_vars(dashboard)
     t_cfg = dashboard.get("time") or {}
     from_ms = _grafana_resolve_time_ms(t_cfg.get("from") or "now-24h", is_end=False)
@@ -20898,8 +20902,14 @@ def _grafana_sync_from_web(triggered_by="Sistema (5 min)"):
     cur = None
     locked = False
     try:
-        raw_ral = _fetch_grafana_web_dashboard_rows(GRAFANA_WEB_SOURCES["RAL"]["uid"])
-        raw_rec = _fetch_grafana_web_dashboard_rows(GRAFANA_WEB_SOURCES["REC"]["uid"])
+        raw_ral = _fetch_grafana_web_dashboard_rows(
+            GRAFANA_WEB_SOURCES["RAL"]["uid"],
+            panel_id=GRAFANA_WEB_SOURCES["RAL"].get("panel_id"),
+        )
+        raw_rec = _fetch_grafana_web_dashboard_rows(
+            GRAFANA_WEB_SOURCES["REC"]["uid"],
+            panel_id=GRAFANA_WEB_SOURCES["REC"].get("panel_id"),
+        )
         ral_dicts = _grafana_normalize_external_rows(raw_ral, "RAL")
         rec_dicts = _grafana_normalize_external_rows(raw_rec, "REC")
 
