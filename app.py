@@ -20765,7 +20765,7 @@ def api_grafana_dashboard():
 GRAFANA_WEB_BASE_URL = "http://10.10.62.42:3000"
 GRAFANA_WEB_SOURCES = {
     "RAL": {"uid": "cdnavnupuuw3kc", "panel_id": 3, "url": f"{GRAFANA_WEB_BASE_URL}/d/cdnavnupuuw3kc/total-ral-rre?orgId=1&viewPanel=3"},
-    "REC": {"uid": "fdnaw97b647b4d", "panel_id": None, "url": f"{GRAFANA_WEB_BASE_URL}/d/fdnaw97b647b4d/total-rec-rre?orgId=1"},
+    "REC": {"uid": "fdnaw97b647b4d", "panel_id": 3, "url": f"{GRAFANA_WEB_BASE_URL}/d/fdnaw97b647b4d/total-rec-rre?orgId=1&viewPanel=3"},
 }
 
 
