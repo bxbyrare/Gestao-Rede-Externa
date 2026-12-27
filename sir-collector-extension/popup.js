@@ -195,6 +195,7 @@ document.getElementById('btnCollect').addEventListener('click', async () => {
   }
   await chrome.runtime.sendMessage({
     action: 'collectNow',
+    forceRestart: true,
     transientCreds: creds.remember ? null : { sirUser: creds.sirUser, sirPass: creds.sirPass },
   });
   document.getElementById('sirPass').value = '';
@@ -205,8 +206,12 @@ document.getElementById('btnCollect').addEventListener('click', async () => {
 
 document.getElementById('btnToggleCollector').addEventListener('click', async () => {
   const next = !collectorEnabled;
-  await saveFormSettings();
-  await chrome.runtime.sendMessage({ action: 'toggleCollector', enabled: next });
+  const creds = await saveFormSettings();
+  await chrome.runtime.sendMessage({
+    action: 'toggleCollector',
+    enabled: next,
+    transientCreds: creds.remember ? null : { sirUser: creds.sirUser, sirPass: creds.sirPass },
+  });
   await renderState(false);
 });
 

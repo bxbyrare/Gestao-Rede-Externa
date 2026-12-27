@@ -1,21 +1,32 @@
-const SIR_NETWORKS = [
-  { id: 'rede1', label: 'REDE 1', base: 'http://10.13.54.150:20020', entry: '/index.cfm?nofoc=yes' },
-  { id: 'rede2', label: 'REDE 2', base: 'http://10.53.224.155', entry: '/index.cfm?finalizada=sim' },
-  { id: 'rede2_nofoc', label: 'REDE 2 (nofoc)', base: 'http://10.53.224.155', entry: '/index.cfm?nofoc=yes' },
-  { id: 'reserva', label: 'Reserva', base: 'http://172.30.130.133', entry: '/index.cfm?nofoc=yes' },
-];
+import {
+  REC_PATH,
+  RAL_PATH,
+  F_FILTRO,
+  F_LISTA,
+  HEAD_RAL,
+  HEAD_REC,
+  decodificarBytes,
+  juntarUrl,
+  quadros,
+  formularios,
+  ehLogin,
+  linhasTabela,
+  linkDaCelula,
+  ehCfAlvo,
+  extrairRecsDaPagina,
+  formatarAssociadas,
+  filtrarLinhasDados,
+  contarRalQual,
+  ordenarRedes,
+} from './parser.js';
 
-const REC_PATH = '/generico/NOVAlistaDeTarefasItensRecebidos.cfm';
-const RAL_PATH = '/navegacao/NOVAframesetNivel2ListaDeTarefas.cfm';
-const F_FILTRO = 'frameFiltro';
-const F_LISTA = ['framesetNivel2ListaDeTarefas', 'frameNivel3ItensRecebidos', 'frameNivel2ItensRecebidosPrincipal'];
-
-const DEFAULT_PORTAL_URL = 'https://gestaoredeexterna.shardweb.app';
-const DEFAULT_TOKEN = 'sgo_8f4c19a7e2b64d0391f5c8a2d7e4b609';
 const ALARM_NAME = 'gestao_externa_auto_collect';
-const FETCH_TIMEOUT_MS = 30000;
+const CACHE_ASSOC_KEY = 'sir_ext_cache_ass';
+const SESSION_PASS_KEY = 'sirPassSession';
+const FETCH_TIMEOUT_MS = 40000;
 
-let isCollecting = false;
+let activeRunPromise = null;
+let runGeneration = 0;
 
 function formatNowBr() {
   const d = new Date();
@@ -36,66 +47,29 @@ function shortPath(urlStr) {
   }
 }
 
-function decodeSirBytes(buffer) {
-  const bytes = new Uint8Array(buffer);
+function pushLog(logs, msg) {
+  logs.push(String(msg || '').slice(0, 220));
+  if (logs.length > 45) logs.shift();
+}
+
+async function loadBundledConfig() {
   try {
-    const utf8 = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-    if (!utf8.includes('\uFFFD')) return utf8;
+    const res = await fetch(chrome.runtime.getURL('config.json'));
+    const json = await res.json();
+    return {
+      portalUrl: String(json.portalUrl || 'https://gestaoredeexterna.shardweb.app').replace(/\/+$/, ''),
+      syncToken: String(json.syncToken || ''),
+    };
   } catch {
-    // cai para ISO-8859-1 / Windows-1252
+    return {
+      portalUrl: 'https://gestaoredeexterna.shardweb.app',
+      syncToken: 'sgo_8f4c19a7e2b64d0391f5c8a2d7e4b609',
+    };
   }
-  return new TextDecoder('iso-8859-1').decode(bytes);
-}
-
-async function fetchWithTimeout(url, options = {}, timeoutMs = FETCH_TIMEOUT_MS) {
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
-  try {
-    return await fetch(url, { ...options, signal: ctrl.signal });
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-async function sirFetch(url, { method = 'GET', fields = null, referer = null, timeoutMs = FETCH_TIMEOUT_MS } = {}, logs = []) {
-  let finalUrl = url;
-  const opts = {
-    method,
-    credentials: 'include',
-    redirect: 'follow',
-    cache: 'no-store',
-  };
-
-  if (fields && Object.keys(fields).length > 0) {
-    const params = new URLSearchParams();
-    for (const [k, v] of Object.entries(fields)) {
-      params.append(k, String(v ?? ''));
-    }
-    if (method.toUpperCase() === 'GET') {
-      const sep = url.includes('?') ? '&' : '?';
-      finalUrl = `${url}${sep}${params.toString()}`;
-    } else {
-      opts.headers = {
-        'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
-        ...(referer ? { Referer: referer } : {}),
-      };
-      opts.body = params.toString();
-    }
-  } else if (referer) {
-    opts.headers = { Referer: referer };
-  }
-
-  const res = await fetchWithTimeout(finalUrl, opts, timeoutMs);
-  const buf = await res.arrayBuffer();
-  const html = decodeSirBytes(buf);
-  const resUrl = res.url || finalUrl;
-  const loginFlag = isLoginPage(html);
-  const { formCount, tableCount } = extractFormStats(html);
-  logs.push(`${method} ${shortPath(url)} -> ${res.status} ${shortPath(resUrl)} | f:${formCount} t:${tableCount} login:${loginFlag}`);
-  return { html, url: resUrl, status: res.status, ok: res.ok, loginFlag };
 }
 
 async function getConfig() {
+  const defaults = await loadBundledConfig();
   const data = await chrome.storage.local.get([
     'portalUrl',
     'syncToken',
@@ -119,193 +93,137 @@ async function getConfig() {
   let sessionPass = '';
   if (chrome.storage.session) {
     try {
-      const s = await chrome.storage.session.get(['sirPassSession']);
-      sessionPass = s.sirPassSession || '';
+      const s = await chrome.storage.session.get([SESSION_PASS_KEY]);
+      sessionPass = String(s[SESSION_PASS_KEY] || '');
     } catch { /* ignore */ }
   }
 
+  const rememberLogin = data.rememberLogin !== false;
+  const sirPass = (rememberLogin && data.sirPass) ? String(data.sirPass) : sessionPass;
+
   return {
-    portalUrl: (data.portalUrl || DEFAULT_PORTAL_URL).replace(/\/+$/, ''),
-    syncToken: data.syncToken || DEFAULT_TOKEN,
+    portalUrl: String(data.portalUrl || defaults.portalUrl).trim().replace(/\/+$/, ''),
+    syncToken: String(data.syncToken || defaults.syncToken).trim(),
     collectorId,
-    collectorName: (data.collectorName || '').trim(),
+    collectorName: String(data.collectorName || '').trim(),
     authMode: data.authMode === 'session' ? 'session' : 'login',
-    sirUser: (data.sirUser || '').trim(),
-    sirPass: data.sirPass || sessionPass || '',
-    rememberLogin: data.rememberLogin !== false,
+    sirUser: String(data.sirUser || '').trim(),
+    sirPass,
+    rememberLogin,
     sirNetwork: data.sirNetwork || 'auto',
-    rede2Url: (data.rede2Url || '').trim().replace(/\/+$/, ''),
+    rede2Url: String(data.rede2Url || '').trim().replace(/\/+$/, ''),
     collectorEnabled: data.collectorEnabled !== false,
   };
 }
 
-function isLoginPage(html) {
-  const low = (html || '').toLowerCase();
-  return (
-    low.includes('loginexecutar.cfm') ||
-    low.includes('name="senha"') ||
-    low.includes("name='senha'") ||
-    low.includes('name="usuario"') ||
-    low.includes("name='usuario'") ||
-    (low.includes('type="password"') && low.includes('login'))
-  );
+async function setSessionPass(pass) {
+  if (!chrome.storage.session) return;
+  try {
+    if (pass) await chrome.storage.session.set({ [SESSION_PASS_KEY]: pass });
+    else await chrome.storage.session.remove([SESSION_PASS_KEY]);
+  } catch { /* ignore */ }
 }
 
-function extractFormStats(html) {
-  const formCount = (html.match(/<form\b/gi) || []).length;
-  const tableCount = (html.match(/<table\b/gi) || []).length;
-  return { formCount, tableCount };
+async function setBadge(text, color, title) {
+  try {
+    await chrome.action.setBadgeText({ text });
+    await chrome.action.setBadgeBackgroundColor({ color });
+    if (title && chrome.action.setTitle) {
+      await chrome.action.setTitle({ title });
+    }
+  } catch { /* ignore */ }
 }
 
-function extractFrames(html) {
-  const list = [];
-  const re = /<(?:i?frame)\b([^>]*)>/gi;
-  let m;
-  while ((m = re.exec(html || '')) !== null) {
-    const attrs = m[1];
-    const srcM = attrs.match(/\bsrc\s*=\s*["']([^"']+)["']/i);
-    if (!srcM) continue;
-    const nameM = attrs.match(/\bname\s*=\s*["']([^"']+)["']/i) || attrs.match(/\bid\s*=\s*["']([^"']+)["']/i);
-    list.push({
-      name: nameM ? nameM[1].trim() : '',
-      src: srcM[1].trim(),
-    });
+async function sirFetch(url, { method = 'GET', campos = null, referer = null, timeoutMs = FETCH_TIMEOUT_MS } = {}, logs = []) {
+  let targetUrl = url;
+  const opts = {
+    method,
+    credentials: 'include',
+    redirect: 'follow',
+    cache: 'no-store',
+  };
+
+  if (campos && Object.keys(campos).length > 0) {
+    const params = new URLSearchParams();
+    for (const [k, v] of Object.entries(campos)) {
+      params.append(k, String(v ?? ''));
+    }
+    if (method.toUpperCase() === 'GET') {
+      const sep = targetUrl.includes('?') ? '&' : '?';
+      targetUrl = `${targetUrl}${sep}${params.toString()}`;
+    } else {
+      opts.headers = {
+        'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+        ...(referer ? { Referer: referer } : {}),
+      };
+      opts.body = params.toString();
+    }
+  } else if (referer) {
+    opts.headers = { Referer: referer };
   }
-  return list;
-}
 
-function extractForms(html) {
-  const forms = [];
-  const formRe = /<form\b([^>]*)>([\s\S]*?)<\/form>/gi;
-  let fm;
-  while ((fm = formRe.exec(html || '')) !== null) {
-    const attrs = fm[1];
-    const body = fm[2];
-    const actionM = attrs.match(/\baction\s*=\s*["']([^"']*)["']/i);
-    const methodM = attrs.match(/\bmethod\s*=\s*["']([^"']*)["']/i);
-    const fields = {};
-    const buttons = {};
-    const selects = {};
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  opts.signal = ctrl.signal;
 
-    const inputRe = /<input\b([^>]*)>/gi;
-    let im;
-    while ((im = inputRe.exec(body)) !== null) {
-      const ia = im[1];
-      const nameM = ia.match(/\bname\s*=\s*["']([^"']+)["']/i);
-      if (!nameM) continue;
-      const name = nameM[1];
-      const typeM = ia.match(/\btype\s*=\s*["']([^"']+)["']/i);
-      const type = (typeM ? typeM[1] : 'text').toLowerCase();
-      const valM = ia.match(/\bvalue\s*=\s*["']([^"']*)["']/i);
-      const val = valM ? valM[1] : '';
-
-      if (type === 'submit' || type === 'image') {
-        buttons[name] = val || 'Exibir';
-      } else if (type === 'checkbox' || type === 'radio') {
-        if (/\bchecked\b/i.test(ia)) {
-          fields[name] = val || 'on';
-        }
-      } else if (type !== 'reset' && type !== 'button') {
-        fields[name] = val;
-      }
-    }
-
-    const selectRe = /<select\b([^>]*)>([\s\S]*?)<\/select>/gi;
-    let sm;
-    while ((sm = selectRe.exec(body)) !== null) {
-      const sa = sm[1];
-      const sb = sm[2];
-      const nameM = sa.match(/\bname\s*=\s*["']([^"']+)["']/i);
-      if (!nameM) continue;
-      const name = nameM[1];
-      const opts = [];
-      let selectedVal = '';
-      const optRe = /<option\b([^>]*)>([\s\S]*?)<\/option>/gi;
-      let om;
-      while ((om = optRe.exec(sb)) !== null) {
-        const oa = om[1];
-        const ovM = oa.match(/\bvalue\s*=\s*["']([^"']*)["']/i);
-        const ov = ovM ? ovM[1] : om[2].replace(/<[^>]+>/g, '').trim();
-        opts.push(ov);
-        if (/\bselected\b/i.test(oa)) selectedVal = ov;
-      }
-      selects[name] = opts;
-      fields[name] = selectedVal;
-    }
-
-    forms.push({
-      action: actionM ? actionM[1] : '',
-      method: (methodM ? methodM[1] : 'POST').toUpperCase(),
-      fields,
-      buttons,
-      selects,
-    });
+  let res;
+  try {
+    res = await fetch(targetUrl, opts);
+  } finally {
+    clearTimeout(timer);
   }
-  return forms;
+
+  const buf = await res.arrayBuffer();
+  const html = decodificarBytes(buf);
+  const resUrl = res.url || targetUrl;
+  const frameNames = quadros(html).map((q) => q.nome).filter(Boolean).join(',');
+  const tables = (html.match(/<table\b/gi) || []).length;
+  const forms = (html.match(/<form\b/gi) || []).length;
+  const loginFlag = ehLogin(html);
+  pushLog(logs, `${method} ${shortPath(url)} -> ${res.status} ${shortPath(resUrl)} | q:[${frameNames}] f:${forms} t:${tables} login:${loginFlag}`);
+  return { html, url: resUrl, status: res.status, loginFlag };
 }
 
-function hasSirTaskTable(html) {
-  if (!html || !/<table\b/i.test(html)) return false;
-  return (
-    /num\.?\s*recup/i.test(html) ||
-    /itens recebidos pelo centro funcional/i.test(html) ||
-    /\b(?:RAL|REC)-\d{4,10}\/\d{4}\b/i.test(html)
-  );
-}
-
-function buildNetworkCandidates(cfg) {
-  const list = [];
-  if (cfg.sirNetwork === 'rede1') {
-    list.push(SIR_NETWORKS[0]);
-  } else if (cfg.sirNetwork === 'rede2') {
-    if (cfg.rede2Url) {
-      list.push({ id: 'rede2_custom', label: 'REDE 2', base: cfg.rede2Url, entry: '/index.cfm?nofoc=yes' });
-    }
-    list.push(SIR_NETWORKS[1], SIR_NETWORKS[2]);
-  } else {
-    list.push(...SIR_NETWORKS);
-    if (cfg.rede2Url && !SIR_NETWORKS.some((n) => n.base === cfg.rede2Url)) {
-      list.push({ id: 'rede2_custom', label: 'REDE 2', base: cfg.rede2Url, entry: '/index.cfm?nofoc=yes' });
-    }
-  }
-  return list;
-}
-
-async function resolveActiveNetwork(candidates, logs) {
+async function resolveActiveNetwork(pref, customRede2Url, logs) {
+  const candidates = ordenarRedes(pref, customRede2Url);
+  let lastErr = '';
   for (const cand of candidates) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 12000);
     try {
-      const res = await fetchWithTimeout(
-        cand.base + cand.entry,
-        { method: 'GET', credentials: 'include', redirect: 'follow', cache: 'no-store' },
-        9000
-      );
+      const res = await fetch(cand.base + cand.entry, {
+        method: 'GET',
+        credentials: 'include',
+        redirect: 'follow',
+        cache: 'no-store',
+        signal: ctrl.signal,
+      });
+      clearTimeout(timer);
       if (res.status > 0) {
-        const html = decodeSirBytes(await res.arrayBuffer());
-        logs.push(`Base ativa: ${cand.label} (${cand.base}) [${res.status}]`);
-        return { ok: true, network: cand, entryHtml: html, entryUrl: res.url || (cand.base + cand.entry) };
+        pushLog(logs, `Base ativa: ${cand.label} (${cand.base}) [${res.status}]`);
+        return cand;
       }
     } catch (err) {
-      const reason = err?.name === 'AbortError' ? 'timeout' : (err?.message || 'falha de rede');
-      logs.push(`${cand.label} (${cand.base}) indisponível: ${reason}`);
+      clearTimeout(timer);
+      lastErr = err?.name === 'AbortError' ? 'timeout' : (err?.message || String(err));
+      pushLog(logs, `Base falhou: ${cand.label} (${lastErr})`);
     }
   }
-  return { ok: false };
+  throw new Error(`rede:${lastErr || 'nenhum servidor SIR respondeu'}`);
 }
 
-async function findLoginFormRecursive(url, html, depth, logs) {
-  const forms = extractForms(html);
-  for (const f of forms) {
-    const keys = Object.keys(f.fields);
-    if (keys.some((k) => /^(usuario|login|user)/i.test(k)) && keys.some((k) => /^(senha|pass)/i.test(k))) {
-      return { form: f, url };
+async function findLoginForm(url, depth, logs) {
+  const page = await sirFetch(url, {}, logs);
+  for (const form of formularios(page.html)) {
+    const keys = Object.keys(form.campos);
+    if (keys.includes('usuario') || keys.some((k) => /^(usuario|login|user)/i.test(k))) {
+      return { form, url: page.url };
     }
   }
   if (depth < 3) {
-    for (const fr of extractFrames(html)) {
+    for (const q of quadros(page.html)) {
       try {
-        const nextUrl = new URL(fr.src, url).toString();
-        const sub = await sirFetch(nextUrl, {}, logs);
-        const found = await findLoginFormRecursive(sub.url, sub.html, depth + 1, logs);
+        const found = await findLoginForm(juntarUrl(page.url, q.src), depth + 1, logs);
         if (found) return found;
       } catch { /* ignore */ }
     }
@@ -313,555 +231,218 @@ async function findLoginFormRecursive(url, html, depth, logs) {
   return null;
 }
 
-async function performSirLogin(active, cfg, logs) {
-  if (!cfg.sirUser || !cfg.sirPass) {
-    return { ok: false, error: 'Informe Usuário e Senha do SIR para login automático.' };
+async function autenticarSir(usuario, senha, pref, customRede2Url, logs) {
+  if (!usuario || !senha) {
+    throw new Error('credenciais:Informe usuário e senha do SIR, ou troque para "Sessão aberta".');
   }
-  const base = active.network.base;
-  let found = await findLoginFormRecursive(active.entryUrl, active.entryHtml, 0, logs);
+  const rede = await resolveActiveNetwork(pref, customRede2Url, logs);
+  let found = await findLoginForm(rede.base + rede.entry, 0, logs);
   if (!found) {
-    const rootRes = await sirFetch(`${base}/`, {}, logs);
-    found = await findLoginFormRecursive(rootRes.url, rootRes.html, 0, logs);
+    found = await findLoginForm(rede.base + '/', 0, logs);
   }
   if (!found) {
-    // Verifica se já está autenticado no navegador
-    const testRec = await sirFetch(`${base}${REC_PATH}`, {}, logs);
-    if (!testRec.loginFlag && hasSirTaskTable(testRec.html)) {
-      logs.push('Sessão SIR já estava autenticada neste navegador.');
-      return { ok: true };
+    const testRec = await sirFetch(rede.base + REC_PATH, {}, logs);
+    if (!testRec.loginFlag && /<table\b/i.test(testRec.html)) {
+      pushLog(logs, 'Sessão SIR já estava autenticada neste navegador.');
+      return rede;
     }
-    return { ok: false, error: 'Tela de login do SIR não encontrada.' };
+    throw new Error('estrutura:não achei a tela de login do SIR');
   }
 
   const f = found.form;
-  const fields = { ...f.fields };
-  const keys = Object.keys(fields);
+  const campos = { ...f.campos };
+  const keys = Object.keys(campos);
   const uKey = keys.find((k) => /^(usuario|login|user)/i.test(k));
   const pKey = keys.find((k) => /^(senha|pass)/i.test(k));
-  fields[uKey] = cfg.sirUser;
-  fields[pKey] = cfg.sirPass;
-  const btns = Object.entries(f.buttons);
+  if (!uKey || !pKey) {
+    throw new Error('estrutura:campos de usuário/senha não encontrados');
+  }
+  campos[uKey] = usuario;
+  campos[pKey] = senha;
+  const btns = Object.entries(f.botoes);
   if (btns.length > 0) {
-    fields[btns[0][0]] = btns[0][1];
+    campos[btns[0][0]] = btns[0][1];
   }
 
-  const actionUrl = f.action ? new URL(f.action, found.url).toString() : `${base}/generico/loginExecutar.cfm`;
-  await sirFetch(actionUrl, { method: f.method, fields, referer: found.url }, logs);
-
-  const checkRec = await sirFetch(`${base}${REC_PATH}`, {}, logs);
+  await sirFetch(juntarUrl(found.url, f.action), { method: f.method, campos, referer: found.url }, logs);
+  const checkRec = await sirFetch(rede.base + REC_PATH, {}, logs);
   if (checkRec.loginFlag) {
-    return { ok: false, error: 'Usuário ou senha do SIR inválidos ou bloqueados.' };
+    throw new Error('login:Usuário ou senha do SIR recusados.');
   }
-  return { ok: true };
+  return rede;
 }
 
-async function findRalListHtmlRecursive(html, url, depth, logs) {
-  if (hasSirTaskTable(html)) {
-    return html;
+async function validarSessaoSir(pref, customRede2Url, logs) {
+  const rede = await resolveActiveNetwork(pref, customRede2Url, logs);
+  const testRec = await sirFetch(rede.base + REC_PATH, {}, logs);
+  if (testRec.loginFlag || !/<table\b/i.test(testRec.html)) {
+    throw new Error('login:Sessão do SIR não está aberta ou expirou no navegador.');
+  }
+  return rede;
+}
+
+async function coletarRec(baseUrl, isRetry, logs) {
+  const res = await sirFetch(baseUrl + REC_PATH, {}, logs);
+  if (res.loginFlag) throw new Error('sessao');
+  if (!/<table\b/i.test(res.html)) {
+    throw isRetry ? new Error('vazio:REC (página sem tabela mesmo após reconectar)') : new Error('sessao');
+  }
+  const tab = linhasTabela(res.html);
+  const linhas = filtrarLinhasDados(tab, HEAD_REC);
+  return { linhas, n: linhas.length };
+}
+
+async function acharTabelaRal(html, url, depth, logs) {
+  const tab = linhasTabela(html);
+  if (tab.cols === HEAD_RAL.length && tab.linhas.length > 0) {
+    tab.url = url;
+    return tab;
   }
   if (depth >= 4) return null;
-  const frames = extractFrames(html);
+  const frames = quadros(html);
   const ordered = [
-    ...frames.filter((fr) => F_LISTA.includes(fr.name)),
-    ...frames.filter((fr) => !F_LISTA.includes(fr.name) && fr.name !== F_FILTRO),
+    ...frames.filter((q) => F_LISTA.includes(q.nome)),
+    ...frames.filter((q) => !F_LISTA.includes(q.nome) && q.nome !== F_FILTRO),
   ];
-  for (const fr of ordered) {
-    try {
-      const nextUrl = new URL(fr.src, url).toString();
-      const sub = await sirFetch(nextUrl, { referer: url }, logs);
-      if (sub.loginFlag) throw new Error('sessao');
-      const found = await findRalListHtmlRecursive(sub.html, sub.url, depth + 1, logs);
-      if (found) return found;
-    } catch (e) {
-      if (e?.message === 'sessao') throw e;
-    }
+  for (const q of ordered) {
+    const sub = await sirFetch(juntarUrl(url, q.src), { referer: url }, logs);
+    if (sub.loginFlag) throw new Error('sessao');
+    const found = await acharTabelaRal(sub.html, sub.url, depth + 1, logs);
+    if (found) return found;
   }
   return null;
 }
 
-function cleanFilterFields(form, tipoTarget) {
-  const fields = {};
-  for (const [k, v] of Object.entries(form.fields || {})) {
-    const low = k.toLowerCase();
-    if (
-      low.includes('cf') ||
-      low.includes('centro') ||
-      low.includes('regional') ||
-      low.includes('area') ||
-      low.includes('cliente') ||
-      low.includes('login') ||
-      low.includes('segmento') ||
-      low.includes('abertura') ||
-      low.includes('data') ||
-      low.startsWith('dt') ||
-      low.includes('responsavel') ||
-      low.includes('prioridade') ||
-      low.includes('tecnico')
-    ) {
-      fields[k] = '';
-    } else if (low === 'durini' || low === 'durfim') {
-      fields[k] = '0';
-    } else if (low === 'n_assumidos') {
-      fields[k] = 'N';
-    } else if (low.includes('receb')) {
-      fields[k] = v || 'on';
-    } else if (low.includes('ocult') || low.includes('meus') || low.includes('enviad')) {
-      // Mantém desmarcado
-    } else {
-      fields[k] = v;
-    }
-  }
-
-  for (const [selName, opts] of Object.entries(form.selects || {})) {
-    const selLow = selName.toLowerCase();
-    if (selName === 'indic_tipo_recup' || selLow.includes('tipo') || opts.some((o) => /^(RAL|REC)$/i.test(o))) {
-      const match = opts.find((o) => o.toUpperCase() === tipoTarget) || tipoTarget;
-      fields[selName] = match;
-    } else if (
-      selLow.includes('cf') ||
-      selLow.includes('centro') ||
-      selLow.includes('regional') ||
-      selLow.includes('area') ||
-      selLow.includes('responsavel') ||
-      selLow.includes('prioridade') ||
-      selLow.includes('tecnico')
-    ) {
-      fields[selName] = '';
-    }
-  }
-
-  if (form.buttons && Object.prototype.hasOwnProperty.call(form.buttons, 'confirma')) {
-    fields.confirma = form.buttons.confirma;
-  } else if (form.buttons && Object.keys(form.buttons).length > 0) {
-    const [bk, bv] = Object.entries(form.buttons)[0];
-    fields[bk] = bv;
-  }
-  return fields;
-}
-
-async function fetchTipoViaFiltro(baseUrl, tipoTarget, logs) {
-  let tipoHtml = null;
-  try {
-    const frameRes = await sirFetch(`${baseUrl}${RAL_PATH}`, {}, logs);
-    if (frameRes.loginFlag) return { loginRequired: true, html: null };
-    const filtroFrame = extractFrames(frameRes.html).find((fr) => fr.name === F_FILTRO || fr.src.toLowerCase().includes('filtro'));
-    if (filtroFrame) {
-      const filtroUrl = new URL(filtroFrame.src, frameRes.url).toString();
-      const filtroPage = await sirFetch(filtroUrl, { referer: frameRes.url }, logs);
-      if (filtroPage.loginFlag) return { loginRequired: true, html: null };
-      const forms = extractForms(filtroPage.html);
-      const tipoForm = forms.find((f) => Object.prototype.hasOwnProperty.call(f.selects, 'indic_tipo_recup'))
-        || forms.find((f) => Object.values(f.selects).some((opts) => opts.some((o) => /^(RAL|REC)$/i.test(o))));
-      if (tipoForm) {
-        const fields = cleanFilterFields(tipoForm, tipoTarget);
-        const actionUrl = tipoForm.action ? new URL(tipoForm.action, filtroPage.url).toString() : `${baseUrl}${RAL_PATH}`;
-        const postRes = await sirFetch(actionUrl, { method: tipoForm.method, fields, referer: filtroPage.url }, logs);
-        if (postRes.loginFlag) return { loginRequired: true, html: null };
-        tipoHtml = await findRalListHtmlRecursive(postRes.html, postRes.url, 0, logs);
-        if (!tipoHtml) {
-          const retryFrame = await sirFetch(`${baseUrl}${RAL_PATH}`, {}, logs);
-          if (retryFrame.loginFlag) return { loginRequired: true, html: null };
-          tipoHtml = await findRalListHtmlRecursive(retryFrame.html, retryFrame.url, 0, logs);
-        }
-      }
-    }
-  } catch (e) {
-    if (e?.message === 'sessao') return { loginRequired: true, html: null };
-    logs.push(`${tipoTarget} via filtro falhou: ${e?.message || 'erro'}`);
-  }
-  return { loginRequired: false, html: tipoHtml };
-}
-
-async function readSirTabDom(tabId) {
-  const resArr = await chrome.scripting.executeScript({
-    target: { tabId, allFrames: true },
-    func: () => {
-      const html = document.documentElement ? document.documentElement.outerHTML : '';
-      const rows = [];
-      const trs = document.querySelectorAll('tr');
-      for (const tr of trs) {
-        const cells = Array.from(tr.cells || []).map((c) => (c.innerText || c.textContent || '').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim());
-        if (cells.length >= 3 && cells.some((c) => c !== '')) {
-          rows.push(cells);
-        }
-      }
-      return { html, rows };
-    },
-  }).catch(() => []);
-  return (resArr || []).map((r) => r?.result).filter(Boolean);
-}
-
-async function collectTipoViaHiddenTab(baseUrl, tipoTarget, logs) {
-  if (!chrome.tabs || !chrome.scripting) return null;
-  let tempTab = null;
-  try {
-    tempTab = await chrome.tabs.create({
-      url: `${baseUrl}/navegacao/framesetNivel1Aplicacao.cfm`,
-      active: false,
-    });
-    if (!tempTab?.id) return null;
-
-    // Aguarda carregar o filtro com select de Tipo (REC/RAL) até 8s
-    let formSubmitted = false;
-    for (let i = 0; i < 16; i++) {
-      await new Promise((r) => setTimeout(r, 500));
-      const execRes = await chrome.scripting.executeScript({
-        target: { tabId: tempTab.id, allFrames: true },
-        func: (target) => {
-          const selects = Array.from(document.querySelectorAll('select'));
-          const sel = selects.find((s) => (s.name || '').toLowerCase().includes('tipo') || Array.from(s.options).some((o) => /^(RAL|REC)$/i.test((o.value || o.text || '').trim())));
-          if (!sel || !sel.form) return { found: false };
-          const opt = Array.from(sel.options).find((o) => ((o.value || o.text || '').trim().toUpperCase() === target));
-          if (opt) sel.value = opt.value;
-          else sel.value = target;
-          sel.dispatchEvent(new Event('change', { bubbles: true }));
-          const btn = sel.form.querySelector('input[type="submit"], button[type="submit"], input[value*="Exibir" i], a[onclick*="submit" i]');
-          if (btn) btn.click();
-          else sel.form.submit();
-          return { found: true };
-        },
-        args: [tipoTarget],
-      }).catch(() => []);
-      if ((execRes || []).some((r) => r?.result?.found)) {
-        formSubmitted = true;
-        break;
-      }
-    }
-    if (!formSubmitted) {
-      logs.push(`Aba oculta ${tipoTarget}: filtro não encontrado.`);
-      return null;
-    }
-
-    // Aguarda tabela renderizar no frame de lista até 8s
-    for (let i = 0; i < 16; i++) {
-      await new Promise((r) => setTimeout(r, 500));
-      const framesDom = await readSirTabDom(tempTab.id);
-      for (const fr of framesDom) {
-        if (!fr.html || isLoginPage(fr.html) || !hasSirTaskTable(fr.html)) continue;
-        const c = countTasksFromHtml(fr.html);
-        const wanted = tipoTarget === 'REC' ? c.rec : (c.ral + c.qual);
-        if (wanted > 0) {
-          logs.push(`${tipoTarget} lida via aba do navegador: ${c.rec} REC / ${c.ral} RAL / ${c.qual} QUAL`);
-          return fr;
-        }
-      }
-    }
-  } catch (e) {
-    logs.push(`Aba oculta ${tipoTarget} falhou: ${e?.message || 'erro'}`);
-  } finally {
-    if (tempTab?.id) {
-      try { await chrome.tabs.remove(tempTab.id); } catch { /* ignore */ }
-    }
-  }
-  return null;
-}
-
-async function fetchSirTasksHtml(baseUrl, logs) {
-  const collectedParts = [];
-  const domRows = [];
-  let totalTables = 0;
-
-  // 1) Coleta REC explicitamente via filtro limpo (padrão da base manual: todas as CFs)
-  let recHtml = null;
-  const recFiltro = await fetchTipoViaFiltro(baseUrl, 'REC', logs);
-  if (recFiltro.loginRequired) {
-    return { loginRequired: true, html: '', domRows: [], recRows: [], ralRows: [], hasRecTable: false, hasRalTable: false };
-  }
-  recHtml = recFiltro.html;
-  const recCheck1 = recHtml ? countTasksFromHtml(recHtml) : { rec: 0, qual: 0 };
-  if (!recHtml || recCheck1.rec === 0) {
-    for (const recUrl of [
-      `${baseUrl}${REC_PATH}?indic_tipo_recup=REC&responsavel=&respCF=&dataIni=&dataFim=&prioridade=&durIni=0&durFim=0&tecnico=&n_assumidos=N&cliente=`,
-      `${baseUrl}${REC_PATH}?indic_tipo_recup=REC`,
-      `${baseUrl}${REC_PATH}`,
-    ]) {
+async function explorarAssociadas(html, url, numRal, depth, foundMap, logs) {
+  const res = extrairRecsDaPagina(html, numRal, foundMap);
+  if (depth < 3) {
+    for (const q of res.quadros) {
       try {
-        const recRes = await sirFetch(recUrl, {}, logs);
-        if (recRes.loginFlag) return { loginRequired: true, html: '', domRows: [], recRows: [], ralRows: [], hasRecTable: false, hasRalTable: false };
-        if (hasSirTaskTable(recRes.html)) {
-          const c = countTasksFromHtml(recRes.html);
-          if (c.rec > 0) {
-            recHtml = recRes.html;
-            break;
-          }
-          if (!recHtml) recHtml = recRes.html;
-        }
-      } catch { /* ignore */ }
+        const sub = await sirFetch(juntarUrl(url, q.src), { referer: url }, logs);
+        if (sub.loginFlag) throw new Error('sessao');
+        await explorarAssociadas(sub.html, sub.url, numRal, depth + 1, foundMap, logs);
+      } catch (err) {
+        if (err?.message === 'sessao') throw err;
+      }
     }
   }
-  if (!recHtml || countTasksFromHtml(recHtml).rec === 0) {
-    const hiddenRec = await collectTipoViaHiddenTab(baseUrl, 'REC', logs);
-    if (hiddenRec) {
-      recHtml = hiddenRec.html;
-      if (hiddenRec.rows?.length) domRows.push(...hiddenRec.rows);
-    }
-  }
+}
 
-  // 2) Coleta RAL (+ QUALIDADE) explicitamente via filtro limpo -> indic_tipo_recup=RAL
-  let ralHtml = null;
-  const ralFiltro = await fetchTipoViaFiltro(baseUrl, 'RAL', logs);
-  if (ralFiltro.loginRequired) {
-    return { loginRequired: true, html: '', domRows: [], recRows: [], ralRows: [], hasRecTable: false, hasRalTable: false };
-  }
-  ralHtml = ralFiltro.html;
+async function coletarAssociadas(tabelaRal, logs) {
+  const cached = (await chrome.storage.local.get([CACHE_ASSOC_KEY]))[CACHE_ASSOC_KEY] || { ciclo: 0, itens: {} };
+  const ciclo = (cached.ciclo || 0) + 1;
+  const itens = cached.itens || {};
+  const linhasOut = [];
+  let nRalAss = 0;
+  let nRecAss = 0;
 
-  // Garante que ralHtml realmente contém linhas RAL/QUALIDADE; se não, consulta direto listaDeTarefasItensRecebidosRAL.cfm
-  const ralCountsCheck = ralHtml ? countTasksFromHtml(ralHtml) : { ral: 0, qual: 0 };
-  if (!ralHtml || (ralCountsCheck.ral + ralCountsCheck.qual === 0)) {
-    const ralCandidates = [
-      `${baseUrl}/generico/listaDeTarefasItensRecebidosRAL.cfm?responsavel=&respCF=&dataIni=&dataFim=&prioridade=&durIni=0&durFim=0&tecnico=&n_assumidos=N&cliente=`,
-      `${baseUrl}/generico/listaDeTarefasItensRecebidosRAL.cfm?responsavel=&respCF=&dataIni=&dataFim=&prioridade=&durIni=0&durFim=0&tecnico=&n_assumidos=&cliente=&indic_tipo_recup=RAL`,
-      `${baseUrl}/generico/NOVAlistaDeTarefasItensRecebidos.cfm?indic_tipo_recup=RAL&responsavel=&respCF=&dataIni=&dataFim=&prioridade=&durIni=0&durFim=0&tecnico=&n_assumidos=N&cliente=`,
-    ];
-    for (const ralDirectUrl of ralCandidates) {
-      try {
-        const dRes = await sirFetch(ralDirectUrl, {}, logs);
-        if (!dRes.loginFlag && hasSirTaskTable(dRes.html)) {
-          const dCheck = countTasksFromHtml(dRes.html);
-          if (dCheck.ral + dCheck.qual > 0) {
-            ralHtml = dRes.html;
-            break;
-          }
-          if (!ralHtml) ralHtml = dRes.html;
-        }
-      } catch { /* ignore */ }
-    }
-  }
+  for (let i = 0; i < tabelaRal.linhas.length; i++) {
+    const row = tabelaRal.linhas[i];
+    if (row[0] === HEAD_RAL[0] && row[1] === HEAD_RAL[1]) continue;
 
-  // Fallback para RAL direto no frameFiltro / NOVAlistaDeTarefasItensRecebidos se frameset não respondeu
-  if (!ralHtml) {
-    try {
-      const fDirect = await sirFetch(`${baseUrl}/generico/frameFiltro.cfm`, {}, logs);
-      if (!fDirect.loginFlag) {
-        const forms = extractForms(fDirect.html);
-        const tipoForm = forms[0];
-        if (tipoForm) {
-          const fields = cleanFilterFields(tipoForm, 'RAL');
-          const pRes = await sirFetch(`${baseUrl}${REC_PATH}`, { method: 'POST', fields, referer: fDirect.url }, logs);
-          if (hasSirTaskTable(pRes.html)) {
-            ralHtml = pRes.html;
+    let assocStr = '';
+    const numRal = row[3] || '';
+    const qtdAss = parseInt(String(row[8] || '').replace(/\D/g, ''), 10) || 0;
+    const cfAlvo = ehCfAlvo(row[7] || '');
+
+    if (qtdAss > 0 && cfAlvo && /^RAL/i.test(numRal)) {
+      nRalAss++;
+      const prev = itens[numRal];
+      if (prev && prev.n === qtdAss && (ciclo - prev.ciclo) < 7) {
+        assocStr = prev.val;
+      } else {
+        const href = linkDaCelula(tabelaRal.brutas[i]?.[8] || '');
+        if (!href) {
+          if (prev) assocStr = prev.val;
+        } else {
+          try {
+            const det = await sirFetch(juntarUrl(tabelaRal.url, href), { referer: tabelaRal.url }, logs);
+            if (det.loginFlag) throw new Error('sessao');
+            const foundMap = {};
+            await explorarAssociadas(det.html, det.url, numRal, 0, foundMap, logs);
+            assocStr = formatarAssociadas(foundMap);
+            itens[numRal] = { n: qtdAss, val: assocStr, ciclo };
+          } catch (err) {
+            if (err?.message === 'sessao') throw err;
+            if (prev) assocStr = prev.val;
           }
         }
       }
-    } catch { /* ignore */ }
-  }
-
-  // Fallback: aba oculta no navegador
-  const ralCheckFinal = ralHtml ? countTasksFromHtml(ralHtml) : { ral: 0, qual: 0 };
-  if (!ralHtml || (ralCheckFinal.ral + ralCheckFinal.qual === 0)) {
-    const hiddenRal = await collectTipoViaHiddenTab(baseUrl, 'RAL', logs);
-    if (hiddenRal) {
-      ralHtml = hiddenRal.html;
-      if (hiddenRal.rows?.length) domRows.push(...hiddenRal.rows);
-    }
-  }
-
-  // 3) Último fallback: lê aba SIR aberta no navegador somente para o tipo que ainda não retornou
-  let openRecFrame = null;
-  let openRalFrame = null;
-  if (!recHtml || !ralHtml) {
-    try {
-      if (chrome.tabs && chrome.scripting) {
-        const originPattern = `${new URL(baseUrl).origin}/*`;
-        const tabs = await chrome.tabs.query({ url: [originPattern, 'http://10.13.54.150:20020/*'] });
-        for (const tab of tabs) {
-          if (!tab?.id) continue;
-          const framesDom = await readSirTabDom(tab.id);
-          for (const fr of framesDom) {
-            if (!fr.html || isLoginPage(fr.html) || !hasSirTaskTable(fr.html)) continue;
-            const c = countTasksFromHtml(fr.html);
-            if (!recHtml && !openRecFrame && c.rec > 0) {
-              openRecFrame = fr;
-              recHtml = fr.html;
-              if (fr.rows?.length) domRows.push(...fr.rows);
-              logs.push(`REC lida via fallback da aba aberta (tab ${tab.id}): ${c.rec} REC`);
-            }
-            if (!ralHtml && !openRalFrame && (c.ral + c.qual) > 0) {
-              openRalFrame = fr;
-              ralHtml = fr.html;
-              if (fr.rows?.length) domRows.push(...fr.rows);
-              logs.push(`RAL lida via fallback da aba aberta (tab ${tab.id}): ${c.ral} RAL / ${c.qual} QUAL`);
-            }
-          }
-        }
+      if (assocStr) {
+        nRecAss += assocStr.split(' | ').length;
       }
-    } catch { /* ignore */ }
+    }
+    linhasOut.push([...row, assocStr]);
   }
 
-  const hasRecTable = Boolean(recHtml && hasSirTaskTable(recHtml));
-  const hasRalTable = Boolean(ralHtml && hasSirTaskTable(ralHtml));
-
-  if (hasRecTable) {
-    collectedParts.push(recHtml);
-    totalTables += extractFormStats(recHtml).tableCount;
+  const activeRals = new Set(tabelaRal.linhas.map((r) => r[3]));
+  for (const key of Object.keys(itens)) {
+    if (!activeRals.has(key)) delete itens[key];
   }
-  if (ralHtml) {
-    collectedParts.push(ralHtml);
-    totalTables += extractFormStats(ralHtml).tableCount;
+  await chrome.storage.local.set({ [CACHE_ASSOC_KEY]: { ciclo, itens } });
+  pushLog(logs, `Associadas: ${nRecAss} RECs em ${nRalAss} RALs`);
+  return { linhas: linhasOut, nRalAss, nRecAss };
+}
+
+async function coletarRal(baseUrl, logs) {
+  const framePage = await sirFetch(baseUrl + RAL_PATH, {}, logs);
+  if (framePage.loginFlag) throw new Error('sessao');
+
+  const filtroFrame = quadros(framePage.html).find((q) => q.nome === F_FILTRO || q.src.toLowerCase().includes('filtro'));
+  if (!filtroFrame) {
+    throw new Error(`estrutura:quadro ${F_FILTRO} não encontrado`);
   }
 
-  const recRows = openRecFrame?.rows?.length
-    ? openRecFrame.rows
-    : (recHtml ? extractSirRowsFromHtml(recHtml) : []);
-  const ralRows = openRalFrame?.rows?.length
-    ? openRalFrame.rows
-    : (ralHtml ? extractSirRowsFromHtml(ralHtml) : []);
+  const filtroPage = await sirFetch(juntarUrl(framePage.url, filtroFrame.src), { referer: framePage.url }, logs);
+  if (filtroPage.loginFlag) throw new Error('sessao');
+
+  const form = formularios(filtroPage.html).find((f) => Object.prototype.hasOwnProperty.call(f.selects, 'indic_tipo_recup'));
+  if (!form) {
+    throw new Error('estrutura:filtro de tipo (indic_tipo_recup) não encontrado');
+  }
+
+  const opts = form.selects.indic_tipo_recup || [];
+  if (!opts.includes('RAL')) {
+    throw new Error(`estrutura:opção RAL não existe no filtro (${opts.join(',')})`);
+  }
+
+  const campos = { ...form.campos, indic_tipo_recup: 'RAL' };
+  if (Object.prototype.hasOwnProperty.call(form.botoes, 'confirma')) {
+    campos.confirma = form.botoes.confirma;
+  } else if (Object.keys(form.botoes).length > 0) {
+    const [bk, bv] = Object.entries(form.botoes)[0];
+    campos[bk] = bv;
+  }
+
+  const postRes = await sirFetch(juntarUrl(filtroPage.url, form.action), {
+    method: form.method,
+    campos,
+    referer: filtroPage.url,
+  }, logs);
+  if (postRes.loginFlag) throw new Error('sessao');
+
+  let tabela = await acharTabelaRal(postRes.html, postRes.url, 0, logs);
+  if (!tabela) {
+    const retry = await sirFetch(baseUrl + RAL_PATH, {}, logs);
+    if (retry.loginFlag) throw new Error('sessao');
+    tabela = await acharTabelaRal(retry.html, retry.url, 0, logs);
+  }
+  if (!tabela) {
+    throw new Error('estrutura:lista de RAL (13 colunas) não encontrada após o filtro');
+  }
+
+  // Valida que há linhas válidas além do cabeçalho
+  const ralDados = filtrarLinhasDados(tabela, HEAD_RAL);
+  const { ral, qual } = contarRalQual(ralDados);
+  const assoc = await coletarAssociadas(tabela, logs);
 
   return {
-    loginRequired: false,
-    html: collectedParts.join('\n'),
-    domRows,
-    recRows,
-    ralRows,
-    hasRecTable,
-    hasRalTable,
-    tableCount: totalTables,
+    linhas: assoc.linhas,
+    ral,
+    qual,
+    nRalAss: assoc.nRalAss,
+    nRecAss: assoc.nRecAss,
   };
-}
-
-function splitSirTableRows(html) {
-  const clean = String(html || '')
-    .replace(/<!--[\s\S]*?-->/g, ' ')
-    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ' ')
-    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, ' ');
-  const trChunks = clean.split(/<tr\b[^>]*>/i).slice(1);
-  return trChunks.map((chunk) => chunk.split(/<\/tr>|<\/table>/i)[0]);
-}
-
-function decodeHtmlEntitiesBasic(str) {
-  return String(str || '')
-    .replace(/&nbsp;/gi, ' ')
-    .replace(/&amp;/gi, '&')
-    .replace(/&lt;/gi, '<')
-    .replace(/&gt;/gi, '>')
-    .replace(/&quot;/gi, '"')
-    .replace(/&#39;/gi, "'")
-    .replace(/\u00a0/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
-function extractSirRowsFromHtml(html) {
-  const rows = [];
-  for (const rowChunk of splitSirTableRows(html)) {
-    const cellChunks = rowChunk.split(/<t[dh]\b[^>]*>/i).slice(1);
-    if (cellChunks.length < 3) continue;
-    const cells = cellChunks.map((c) => {
-      const inner = c.split(/<\/t[dh]>/i)[0];
-      return decodeHtmlEntitiesBasic(inner.replace(/<br\s*\/?>/gi, ' ').replace(/<[^>]+>/g, ' '));
-    });
-    if (cells.some((c) => c !== '')) {
-      rows.push(cells);
-    }
-  }
-  return rows;
-}
-
-const PANEL_CF_REGEX = /(?:RT|RC)\s*\/\s*(?:RJO|VTA)\s*\/\s*(?:SUF|SEF|NOF|LGS|BX1|BXD|MTP|NO1|NO2|NO3|OE1|CZS|SU2|SUL2|MTN|MTS|NOR|SUL|JM)\b/i;
-
-function isPanelCfText(txt) {
-  return PANEL_CF_REGEX.test(String(txt || ''));
-}
-
-function isBsRecText(txt) {
-  return /(?:^|\/|\s)BS(?:\/|\s|$)/i.test(String(txt || ''));
-}
-
-async function getOpenSirTabs(baseUrl) {
-  try {
-    if (!chrome.tabs) return [];
-    const patterns = [
-      'http://10.13.54.150:20020/*',
-      'http://10.53.224.155/*',
-      'http://172.30.130.133/*',
-    ];
-    if (baseUrl) {
-      try {
-        const originPattern = `${new URL(baseUrl).origin}/*`;
-        if (!patterns.includes(originPattern)) patterns.push(originPattern);
-      } catch { /* ignore */ }
-    }
-    return await chrome.tabs.query({ url: patterns });
-  } catch {
-    return [];
-  }
-}
-
-function countTasksFromRows(recRows, ralRows, fallbackHtml) {
-  const recIds = new Set();
-  const ralIds = new Set();
-  const qualIds = new Set();
-  const assocIds = new Set();
-
-  const extractTicketKey = (txt, prefix) => {
-    const mFull = txt.match(/\b(?:RAL|REC)-\d{3,10}\/\d{4}\b/);
-    if (mFull) return mFull[0];
-    const mNum = txt.match(/\b\d{4,10}\/\d{4}\b/);
-    if (mNum) return `${prefix}-${mNum[0]}`;
-    return null;
-  };
-
-  for (const cells of (recRows || [])) {
-    const txt = (Array.isArray(cells) ? cells.join(' ') : Object.values(cells || {}).join(' ')).toUpperCase();
-    const id = extractTicketKey(txt, 'REC');
-    if (!id) continue;
-    // Aplica o mesmo filtro da base manual: exige CF válido do painel e ignora BS
-    if (!isPanelCfText(txt) || isBsRecText(txt)) continue;
-    recIds.add(id);
-    if (txt.includes('ASSOC')) assocIds.add(id);
-  }
-
-  for (const cells of (ralRows || [])) {
-    const txt = (Array.isArray(cells) ? cells.join(' ') : Object.values(cells || {}).join(' ')).toUpperCase();
-    const id = extractTicketKey(txt, 'RAL');
-    if (!id) continue;
-    // Aplica o mesmo filtro da base manual: exige CF válido do painel
-    if (!isPanelCfText(txt)) continue;
-    if (txt.includes('ASSOC')) assocIds.add(id);
-    if (txt.includes('QUALIDADE') || txt.includes('QUAL.')) qualIds.add(id);
-    else ralIds.add(id);
-  }
-
-  if (recIds.size === 0 && ralIds.size === 0 && qualIds.size === 0 && fallbackHtml) {
-    return countTasksFromHtml(fallbackHtml);
-  }
-  return { ral: ralIds.size, rec: recIds.size, qual: qualIds.size, assoc: assocIds.size };
-}
-
-function countTasksFromHtml(html) {
-  const rowChunks = splitSirTableRows(html);
-  let ral = 0;
-  let rec = 0;
-  let qual = 0;
-  let assoc = 0;
-  for (const tr of rowChunks) {
-    const txt = decodeHtmlEntitiesBasic(tr.replace(/<[^>]+>/g, ' ')).toUpperCase();
-    const hasTicketId = /\b(?:RAL|REC)-\d{4,10}\/\d{4}\b/.test(txt) || /\b\d{5,8}\/\d{4}\b/.test(txt);
-    if (!hasTicketId) continue;
-    const isQual = txt.includes('QUALIDADE') || txt.includes('QUAL.');
-    const isRec = /\bREC-\d{4,10}\/\d{4}\b/.test(txt) || txt.includes(' REC ') || txt.includes('REC/') || /\bREC\b/.test(txt);
-    const isRal = /\bRAL-\d{4,10}\/\d{4}\b/.test(txt) || txt.includes(' RAL ') || txt.includes('RAL/') || /\bRAL\b/.test(txt);
-    if (txt.includes('ASSOC')) assoc++;
-    if (isQual) qual++;
-    else if (isRec) rec++;
-    else if (isRal) ral++;
-  }
-  return { ral, rec, qual, assoc };
-}
-
-function encodeHtmlForIngest(rawHtml) {
-  // Remove scripts, styles e handlers mantendo tabelas aninhadas intactas (ColdFusion usa <table> aninhadas)
-  const cleanHtml = String(rawHtml || '')
-    .replace(/<script[\s\S]*?<\/script>/gi, '')
-    .replace(/<style[\s\S]*?<\/style>/gi, '')
-    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '');
-  const bytes = new TextEncoder().encode(cleanHtml);
-  let bin = '';
-  const chunk = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunk) {
-    bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
-  }
-  return btoa(bin);
 }
 
 async function postIngestViaOpenPortalTab(payload, syncToken, logs) {
@@ -895,48 +476,125 @@ async function postIngestViaOpenPortalTab(payload, syncToken, logs) {
         });
         const r = resArr?.[0]?.result;
         if (r) {
-          logs.push(`Relay via aba do portal (tab ${tab.id}) -> HTTP ${r.status}`);
+          pushLog(logs, `Relay via aba do portal (tab ${tab.id}) -> HTTP ${r.status}`);
           let parsed = {};
           try { parsed = JSON.parse(r.text || '{}'); } catch { /* ignore */ }
-          return { ok: r.ok, status: r.status, data: parsed, rawText: r.text || '' };
+          return { ok: r.ok, status: r.status, data: parsed };
         }
       } catch (e) {
-        logs.push(`Relay na aba ${tab.id} falhou: ${e?.message || 'erro'}`);
+        pushLog(logs, `Relay na aba ${tab.id} falhou: ${e?.message || 'erro'}`);
       }
     }
   } catch (e) {
-    logs.push(`Busca de aba do portal falhou: ${e?.message || 'erro'}`);
+    pushLog(logs, `Busca de aba do portal falhou: ${e?.message || 'erro'}`);
   }
   return null;
 }
 
-async function setBadge(text, color, title) {
-  try {
-    await chrome.action.setBadgeText({ text });
-    await chrome.action.setBadgeBackgroundColor({ color });
-    if (title) {
-      await chrome.action.setTitle({ title });
-    }
-  } catch { /* ignore */ }
-}
+async function enviarAoPortal(cfg, payload, logs) {
+  const candidates = [];
+  if (cfg.portalUrl) candidates.push(cfg.portalUrl);
+  for (const u of [
+    'https://gestaoredeexterna.shardweb.app',
+    'https://gestaoredeexterna.com.br',
+    'https://www.gestaoredeexterna.com.br',
+  ]) {
+    if (!candidates.includes(u)) candidates.push(u);
+  }
 
-async function runCollection(manual = false, transientCreds = null) {
-  const cfg = await getConfig();
-  if (transientCreds) {
-    if (transientCreds.sirUser) cfg.sirUser = transientCreds.sirUser;
-    if (transientCreds.sirPass) {
-      cfg.sirPass = transientCreds.sirPass;
-      if (chrome.storage.session) {
-        try { await chrome.storage.session.set({ sirPassSession: transientCreds.sirPass }); } catch { /* ignore */ }
-      }
+  let resp = null;
+  let data = {};
+  let lastErr = null;
+  const bodyStr = JSON.stringify(payload);
+
+  for (const basePortal of candidates) {
+    const ingestUrl = `${basePortal}/api/grafana/sir-ingest`;
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 45000);
+    try {
+      resp = await fetch(ingestUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-SIR-Sync-Token': cfg.syncToken,
+        },
+        body: bodyStr,
+        signal: ctrl.signal,
+      });
+      clearTimeout(timer);
+      const text = await resp.text().catch(() => '');
+      try { data = JSON.parse(text || '{}'); } catch { data = {}; }
+      pushLog(logs, `POST ${ingestUrl} -> ${resp.status} | CFs:[${(data.cfs_collected || []).join(',')}] ativos:${data.active_collectors || 1}`);
+      if (resp.ok || resp.status === 401 || resp.status === 409 || resp.status === 503) break;
+    } catch (e) {
+      clearTimeout(timer);
+      lastErr = e;
+      pushLog(logs, `Falha em ${ingestUrl}: ${e?.name === 'AbortError' ? 'timeout' : (e?.message || 'erro')}`);
     }
   }
+
+  if (!resp || resp.status === 403) {
+    const relay = await postIngestViaOpenPortalTab(payload, cfg.syncToken, logs);
+    if (relay && relay.ok) {
+      return { ok: true, status: relay.status, data: relay.data || {} };
+    }
+  }
+
+  if (!resp) {
+    throw new Error(`portal:rede ${lastErr?.message || 'Portal inacessível'}`);
+  }
+  if (!resp.ok) {
+    if (resp.status === 403) {
+      throw new Error('portal:HTTP 403 (Cloudflare/VPN). Abra o portal em uma aba e clique em Atualizar agora.');
+    }
+    if (resp.status === 401) {
+      throw new Error('portal:Token de sincronização inválido (HTTP 401).');
+    }
+    throw new Error(`portal:${data?.error || `Portal retornou HTTP ${resp.status}`}`);
+  }
+  return { ok: true, status: resp.status, data };
+}
+
+function formatFriendlyError(rawErr, authMode) {
+  const s = String(rawErr || '');
+  const [kind, ...rest] = s.split(':');
+  const detail = rest.join(':').trim();
+  switch (kind) {
+    case 'credenciais':
+      return detail || 'Informe usuário e senha do SIR, ou troque para "Sessão aberta".';
+    case 'login':
+      return authMode === 'session'
+        ? 'Sessão do SIR não está aberta ou expirou no navegador. Entre no SIR em uma aba ou use "Login do SIR".'
+        : (detail || 'O SIR recusou seu usuário ou senha.');
+    case 'rede':
+      return 'Não foi possível alcançar o SIR na intranet. Verifique se está na rede Claro ou VPN.';
+    case 'estrutura':
+      return `A tela do SIR veio diferente do esperado (${detail}).`;
+    case 'formato':
+      return `A tabela do SIR veio com formato inesperado (${detail}).`;
+    case 'vazio':
+      return `A lista (${detail}) veio vazia. Tentaremos novamente em 60s.`;
+    case 'portal':
+      return detail || 'Erro ao enviar dados para o portal Gestão Rede Externa.';
+    default:
+      return s || 'Erro inesperado durante a coleta.';
+  }
+}
+
+async function runCollection(manual = false, transientCreds = null, gen = runGeneration) {
+  const cfg = await getConfig();
+  if (transientCreds) {
+    if (transientCreds.sirUser) cfg.sirUser = String(transientCreds.sirUser).trim();
+    if (transientCreds.sirPass) {
+      cfg.sirPass = String(transientCreds.sirPass);
+      await setSessionPass(cfg.sirPass);
+    }
+  }
+
   if (!cfg.collectorEnabled && !manual) {
     return { ok: false, skipped: true };
   }
-  if (isCollecting) {
-    return { ok: false, error: 'Coleta já em andamento.' };
-  }
+
   if (cfg.collectorEnabled) {
     const existingAlarm = await chrome.alarms.get(ALARM_NAME);
     if (!existingAlarm || existingAlarm.periodInMinutes !== 1) {
@@ -944,10 +602,9 @@ async function runCollection(manual = false, transientCreds = null) {
     }
   }
 
-  isCollecting = true;
   const logs = [];
   const pipeline = [
-    { key: 'conn', label: '1. Conexão SIR', state: 'run', detail: 'Testando VPN/rede...' },
+    { key: 'conn', label: '1. Conexão SIR', state: 'run', detail: 'Testando rede...' },
     { key: 'auth', label: '2. Login / Sessão', state: 'wait', detail: 'Aguardando' },
     { key: 'extract', label: '3. Retirada da Base', state: 'wait', detail: 'Aguardando' },
     { key: 'send', label: '4. Envio ao Portal', state: 'wait', detail: 'Aguardando' },
@@ -966,7 +623,7 @@ async function runCollection(manual = false, transientCreds = null) {
     statusKey: 'collecting',
     statusLabel: 'COLETANDO...',
     statusTitle: 'Coletando e enviando dados...',
-    statusDesc: 'Validando conexão, sessão, extração e gravação no banco.',
+    statusDesc: 'Lendo REC, RAL, Qualidade e Associadas no SIR.',
     warningMsg: '',
     lastError: '',
     pipelineSteps: pipeline.map((s) => ({ ...s })),
@@ -974,225 +631,84 @@ async function runCollection(manual = false, transientCreds = null) {
   await setBadge('...', '#f59e0b', 'Gestão Rede Externa: Coletando SIR...');
 
   try {
-    const candidates = buildNetworkCandidates(cfg);
-    const active = await resolveActiveNetwork(candidates, logs);
-
-    if (!active.ok) {
-      const msg = 'Não foi possível alcançar o SIR na intranet (REDE 1 / REDE 2 / Reserva). Verifique VPN ou rede Claro.';
-      await setPipe('conn', 'err', 'Sem resposta VPN/SIR');
-      await chrome.storage.local.set({
-        statusKey: 'error',
-        statusLabel: 'SEM REDE SIR',
-        statusTitle: 'SIR inacessível no momento',
-        statusDesc: 'Verifique se o computador está conectado na rede/VPN da Claro.',
-        warningMsg: msg,
-        lastError: msg,
-        diagnosticLog: logs.join('\n'),
-      });
-      await setBadge('ERR', '#ef4444', 'Gestão Rede Externa: SIR inacessível');
-      return { ok: false, error: msg };
-    }
-    await setPipe('conn', 'ok', `${active.network.label} ativa`);
-    await setPipe('auth', 'run', 'Verificando sessão...');
-
-    if (cfg.authMode === 'login') {
-      if (isLoginPage(active.entryHtml)) {
-        logs.push('Sessão SIR ausente; autenticando com credenciais...');
-        const loginRes = await performSirLogin(active, cfg, logs);
-        if (!loginRes.ok) {
-          await setPipe('auth', 'err', 'Login recusado');
-          await chrome.storage.local.set({
-            statusKey: 'expired',
-            statusLabel: 'LOGIN FALHOU',
-            statusTitle: 'Falha ao autenticar no SIR',
-            statusDesc: loginRes.error,
-            warningMsg: loginRes.error,
-            lastError: loginRes.error,
-            activeNetwork: active.network.label,
-            diagnosticLog: logs.join('\n'),
-          });
-          await setBadge('OFF', '#ef4444', `Gestão Rede Externa: ${loginRes.error}`);
-          return { ok: false, error: loginRes.error };
-        }
+    let rede;
+    const conectar = async () => {
+      if (cfg.authMode === 'session') {
+        return validarSessaoSir(cfg.sirNetwork, cfg.rede2Url, logs);
       }
-    }
+      return autenticarSir(cfg.sirUser, cfg.sirPass, cfg.sirNetwork, cfg.rede2Url, logs);
+    };
+
+    rede = await conectar();
+    if (gen !== runGeneration) return { ok: false, cancelled: true };
+
+    await setPipe('conn', 'ok', `${rede.label} ativa`);
     await setPipe('auth', 'ok', 'Sessão SIR ativa');
+    await setPipe('extract', 'run', 'Extraindo REC e RAL...');
 
-    // Regra operacional: se somente 1 aba do SIR estiver aberta, não atualizar e avisar o usuário
-    const openSirTabs = await getOpenSirTabs(active.network.base);
-    if (openSirTabs.length === 1) {
-      const msg = 'As duas abas do SIR (RAL e REC) precisam estar abertas para atualizar o portal.';
-      logs.push(`BLOQUEADO: apenas 1 aba do SIR aberta (${openSirTabs[0]?.url || ''}).`);
-      await setPipe('extract', 'err', 'Apenas 1 aba SIR aberta');
-      await chrome.storage.local.set({
-        statusKey: 'warning',
-        statusLabel: '2 ABAS SIR',
-        statusTitle: 'As duas abas do SIR precisam estar abertas',
-        statusDesc: msg,
-        warningMsg: msg,
-        lastError: msg,
-        activeNetwork: active.network.label,
-        diagnosticLog: logs.join('\n'),
-      });
-      await setBadge('2ABAS', '#f59e0b', `Gestão Rede Externa: ${msg}`);
-      return { ok: false, error: msg };
-    }
-
-    await setPipe('extract', 'run', 'Lendo REC e RAL...');
-
-    let tasksRes = await fetchSirTasksHtml(active.network.base, logs);
-
-    if (tasksRes.loginRequired && cfg.authMode === 'login') {
-      logs.push('Sessão SIR expirou; reconectando...');
-      const reLogin = await performSirLogin(active, cfg, logs);
-      if (reLogin.ok) {
-        tasksRes = await fetchSirTasksHtml(active.network.base, logs);
+    let recData;
+    let ralData;
+    try {
+      recData = await coletarRec(rede.base, false, logs);
+      ralData = await coletarRal(rede.base, logs);
+    } catch (err) {
+      if (err?.message === 'sessao') {
+        pushLog(logs, 'Sessão SIR expirou durante a coleta; reconectando...');
+        rede = await conectar();
+        recData = await coletarRec(rede.base, true, logs);
+        ralData = await coletarRal(rede.base, logs);
+      } else {
+        throw err;
       }
     }
 
-    if (tasksRes.loginRequired) {
-      const msg = cfg.authMode === 'session'
-        ? `Sessão SIR expirada. Faça login em ${active.network.base}/index.cfm ou use a aba "Login do SIR".`
-        : 'Sessão SIR expirada — verifique usuário e senha.';
-      await setPipe('auth', 'err', 'Sessão expirada');
-      await chrome.storage.local.set({
-        statusKey: 'expired',
-        statusLabel: 'SESSÃO EXPIRADA',
-        statusTitle: 'Sessão SIR expirada',
-        statusDesc: msg,
-        warningMsg: msg,
-        lastError: msg,
-        activeNetwork: active.network.label,
-        diagnosticLog: logs.join('\n'),
-      });
-      await setBadge('OFF', '#ef4444', 'Gestão Rede Externa: Sessão SIR expirada');
-      return { ok: false, error: msg };
-    }
+    if (gen !== runGeneration) return { ok: false, cancelled: true };
 
-    if (!tasksRes.hasRecTable || !tasksRes.hasRalTable) {
-      const msg = 'As duas abas do SIR (RAL e REC) precisam estar abertas e carregadas para atualizar o portal.';
-      logs.push(`BLOQUEADO: coleta incompleta (hasRec:${tasksRes.hasRecTable} hasRal:${tasksRes.hasRalTable}).`);
-      await setPipe('extract', 'err', 'RAL e REC obrigatórias');
-      await chrome.storage.local.set({
-        statusKey: 'warning',
-        statusLabel: '2 ABAS SIR',
-        statusTitle: 'As duas abas do SIR precisam estar abertas',
-        statusDesc: msg,
-        warningMsg: msg,
-        lastError: msg,
-        activeNetwork: active.network.label,
-        diagnosticLog: logs.join('\n'),
-      });
-      await setBadge('2ABAS', '#f59e0b', `Gestão Rede Externa: ${msg}`);
-      return { ok: false, error: msg };
-    }
-
-    const counts = countTasksFromRows(tasksRes.recRows, tasksRes.ralRows, tasksRes.html);
-    if ((tasksRes.tableCount || 0) === 0 || !hasSirTaskTable(tasksRes.html)) {
-      const warn = 'A lista veio sem tabela de tarefas após consultar o SIR. Tentaremos novamente em 60s.';
-      logs.push(`AVISO: ${warn}`);
-      await setPipe('extract', 'err', 'Tabela vazia no SIR');
-      await chrome.storage.local.set({
-        statusKey: 'warning',
-        statusLabel: 'LISTA VAZIA',
-        statusTitle: 'Aguardando retorno da tabela SIR',
-        statusDesc: 'O SIR respondeu sem linhas nesta tentativa.',
-        warningMsg: warn,
-        activeNetwork: active.network.label,
-        diagnosticLog: logs.join('\n'),
-      });
-      await setBadge('0', '#f59e0b', 'Gestão Rede Externa: Lista vazia do SIR');
-      return { ok: false, error: warn };
-    }
+    const counts = {
+      ral: ralData.ral,
+      rec: recData.n,
+      qual: ralData.qual,
+      assoc: ralData.nRecAss || 0,
+    };
 
     await setPipe('extract', 'ok', `${counts.rec} REC · ${counts.ral} RAL · ${counts.qual} QUAL`);
     await setPipe('send', 'run', 'Enviando para o portal...');
 
-    const portalCandidates = ['https://gestaoredeexterna.shardweb.app'];
-    if (cfg.portalUrl && !portalCandidates.includes(cfg.portalUrl)) {
-      portalCandidates.push(cfg.portalUrl);
+    // Monta rows limpas exatamente no formato que _sir_table_rows_to_dicts do app.py espera
+    const cleanRows = [];
+    if (recData.linhas.length > 0) {
+      cleanRows.push(HEAD_REC, ...recData.linhas);
     }
-    if (!portalCandidates.includes('https://gestaoredeexterna.com.br')) {
-      portalCandidates.push('https://gestaoredeexterna.com.br');
-    }
-    if (!portalCandidates.includes('https://www.gestaoredeexterna.com.br')) {
-      portalCandidates.push('https://www.gestaoredeexterna.com.br');
+    if (ralData.linhas.length > 0) {
+      cleanRows.push([...HEAD_RAL, 'RECs Assoc.'], ...ralData.linhas);
     }
 
-    let resp = null;
-    let data = {};
-    let lastPortalErr = null;
-    const htmlB64 = encodeHtmlForIngest(tasksRes.html);
-    const extractedRows = (tasksRes.domRows && tasksRes.domRows.length > 0)
-      ? [...tasksRes.domRows, ...extractSirRowsFromHtml(tasksRes.html)]
-      : extractSirRowsFromHtml(tasksRes.html);
     const ingestPayload = {
       collector_id: cfg.collectorId,
       collector_name: cfg.collectorName || cfg.sirUser || undefined,
       collector_kind: 'extension',
-      sir_network: active.network.label,
-      html_b64: htmlB64,
-      rows: extractedRows,
-      rec_rows: tasksRes.recRows || [],
-      ral_rows: tasksRes.ralRows || [],
-      has_rec_table: Boolean(tasksRes.hasRecTable),
-      has_ral_table: Boolean(tasksRes.hasRalTable),
+      sir_network: rede.label,
+      rows: cleanRows,
       counts,
       manual,
     };
 
-    for (const basePortal of portalCandidates) {
-      const ingestUrl = `${basePortal}/api/grafana/sir-ingest`;
-      try {
-        resp = await fetchWithTimeout(ingestUrl, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'X-SIR-Sync-Token': cfg.syncToken,
-          },
-          body: JSON.stringify(ingestPayload),
-        });
-        const rawText = await resp.text().catch(() => '');
-        try { data = JSON.parse(rawText || '{}'); } catch { data = {}; }
-        logs.push(`POST ${ingestUrl} -> ${resp.status} | CFs:[${(data.cfs_collected || []).join(',')}] ativos:${data.active_collectors || 1}`);
-        break;
-      } catch (e) {
-        lastPortalErr = e;
-        logs.push(`Falha ao conectar em ${ingestUrl}: ${e?.name === 'AbortError' ? 'timeout' : (e?.message || 'erro')}`);
-      }
-    }
+    const portalRes = await enviarAoPortal(cfg, ingestPayload, logs);
+    if (gen !== runGeneration) return { ok: false, cancelled: true };
 
-    if (!resp || resp.status === 403) {
-      const relay = await postIngestViaOpenPortalTab(ingestPayload, cfg.syncToken, logs);
-      if (relay && relay.ok) {
-        resp = { ok: true, status: relay.status };
-        data = relay.data || {};
-      }
-    }
-
-    if (!resp) {
-      throw lastPortalErr || new Error('Portal inacessível');
-    }
-
-    if (!resp.ok) {
-      await setPipe('send', 'err', `HTTP ${resp.status}`);
-      if (resp.status === 403) {
-        throw new Error('HTTP 403 (Cloudflare/VPN). Abra gestaoredeexterna.com.br em uma aba e clique em Atualizar agora.');
-      }
-      throw new Error(data?.error || `Portal retornou HTTP ${resp.status}`);
-    }
-    await setPipe('send', 'ok', `HTTP ${resp.status} enviado`);
+    await setPipe('send', 'ok', `HTTP ${portalRes.status} enviado`);
     await setPipe('db', 'run', 'Validando gravação...');
 
-    const finalCounts = data.counts || counts;
+    const data = portalRes.data || {};
+    const finalCounts = data.counts ? { ...counts, ...data.counts } : counts;
     const total = (finalCounts.ral || 0) + (finalCounts.rec || 0) + (finalCounts.qual || 0);
     const cfsList = data.cfs_collected || [];
     const nowStr = formatNowBr();
 
     if ((total === 0 && cfsList.length === 0) || data.db_saved === false) {
       const warn = data.warning || 'Tabela recebida sem linhas válidas de RAL/REC (CFs vazias).';
-      logs.push(`AVISO: ${warn} (raw_rows:${data.raw_rows_count ?? '?'})`);
-      await setPipe('db', 'err', 'CFs vazias (0 gravado)');
+      pushLog(logs, `AVISO: ${warn}`);
+      await setPipe('db', 'err', '0 gravado (CFs vazias)');
       await chrome.storage.local.set({
         statusKey: 'warning',
         statusLabel: 'SEM DADOS SIR',
@@ -1202,7 +718,7 @@ async function runCollection(manual = false, transientCreds = null) {
         counts: finalCounts,
         cfsCollected: [],
         activeCollectors: data.active_collectors || 1,
-        activeNetwork: active.network.label,
+        activeNetwork: rede.label,
         diagnosticLog: logs.join('\n'),
       });
       await setBadge('0', '#f59e0b', 'Gestão Rede Externa: Nenhuma tarefa extraída');
@@ -1214,14 +730,14 @@ async function runCollection(manual = false, transientCreds = null) {
       statusKey: 'ok',
       statusLabel: 'SINCRONIZADO',
       statusTitle: 'Coletor ativo e sincronizado',
-      statusDesc: `Atualização automática a cada 60 segundos (${active.network.label}).`,
+      statusDesc: `Atualização automática a cada 60 segundos (${rede.label}).`,
       warningMsg: '',
       lastSyncAt: nowStr,
       lastError: '',
       counts: finalCounts,
       cfsCollected: cfsList,
       activeCollectors: data.active_collectors || 1,
-      activeNetwork: active.network.label,
+      activeNetwork: rede.label,
       diagnosticLog: logs.join('\n'),
     });
 
@@ -1233,28 +749,45 @@ async function runCollection(manual = false, transientCreds = null) {
 
     return { ok: true, data };
   } catch (err) {
-    const rawMsg = err?.name === 'AbortError'
-      ? 'Tempo esgotado ao conectar com o portal Gestão Rede Externa.'
-      : (err?.message || 'Erro ao conectar com o portal.');
-    const friendly = rawMsg === 'Failed to fetch'
-      ? `Falha de rede ao enviar para ${cfg.portalUrl}. Verifique sua internet ou URL do portal.`
-      : rawMsg;
+    if (gen !== runGeneration) return { ok: false, cancelled: true };
+    const rawMsg = err?.name === 'AbortError' ? 'rede:Tempo esgotado na conexão' : (err?.message || String(err));
+    const friendly = formatFriendlyError(rawMsg, cfg.authMode);
+    pushLog(logs, `ERRO: ${rawMsg}`);
 
-    logs.push(`ERRO: ${friendly}`);
+    const kind = String(rawMsg).split(':')[0];
+    if (kind === 'rede') await setPipe('conn', 'err', 'Sem resposta SIR');
+    else if (kind === 'credenciais' || kind === 'login') await setPipe('auth', 'err', 'Falha de login/sessão');
+    else if (kind === 'portal') await setPipe('send', 'err', 'Erro no envio');
+    else await setPipe('extract', 'err', 'Erro na extração');
+
+    const isExpired = kind === 'login' || kind === 'credenciais';
     await chrome.storage.local.set({
-      statusKey: 'error',
-      statusLabel: 'ERRO',
-      statusTitle: 'Erro na sincronização',
+      statusKey: isExpired ? 'expired' : 'error',
+      statusLabel: isExpired ? 'LOGIN / SESSÃO' : 'ERRO',
+      statusTitle: isExpired ? 'Falha de autenticação no SIR' : 'Erro na sincronização',
       statusDesc: friendly,
       warningMsg: friendly,
       lastError: friendly,
       diagnosticLog: logs.join('\n'),
     });
-    await setBadge('ERR', '#f59e0b', `Gestão Rede Externa: ${friendly}`);
+    await setBadge('ERR', '#ef4444', `Gestão Rede Externa: ${friendly}`);
     return { ok: false, error: friendly };
-  } finally {
-    isCollecting = false;
   }
+}
+
+function triggerCollection(manual = false, transientCreds = null, forceRestart = false) {
+  if (forceRestart) {
+    runGeneration++;
+  } else if (activeRunPromise) {
+    return activeRunPromise;
+  }
+  const gen = runGeneration;
+  activeRunPromise = runCollection(manual, transientCreds, gen).finally(() => {
+    if (runGeneration === gen) {
+      activeRunPromise = null;
+    }
+  });
+  return activeRunPromise;
 }
 
 async function syncAlarmState() {
@@ -1270,30 +803,33 @@ async function syncAlarmState() {
 
 chrome.runtime.onInstalled.addListener(async () => {
   if (await syncAlarmState()) {
-    await runCollection(false);
+    await triggerCollection(false);
   }
 });
 
 chrome.runtime.onStartup.addListener(async () => {
   if (await syncAlarmState()) {
-    await runCollection(false);
+    await triggerCollection(false);
   }
 });
 
 chrome.alarms.onAlarm.addListener(async (alarm) => {
   if (alarm.name === ALARM_NAME) {
-    await runCollection(false);
+    await triggerCollection(false);
   }
 });
 
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
-  if (msg?.action === 'collectNow') {
-    runCollection(true, msg.transientCreds || null).then(sendResponse);
-    return true;
-  }
-  if (msg?.action === 'toggleCollector') {
-    (async () => {
+  (async () => {
+    if (msg?.action === 'collectNow') {
+      const res = await triggerCollection(true, msg.transientCreds || null, Boolean(msg.forceRestart));
+      sendResponse(res);
+      return;
+    }
+
+    if (msg?.action === 'toggleCollector') {
       const enabled = Boolean(msg.enabled);
+      runGeneration++;
       await chrome.storage.local.set({
         collectorEnabled: enabled,
         ...(enabled
@@ -1312,24 +848,26 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       });
       await syncAlarmState();
       if (enabled) {
-        const res = await runCollection(true);
+        const res = await triggerCollection(true, msg.transientCreds || null, true);
         sendResponse({ ok: true, enabled, res });
       } else {
         sendResponse({ ok: true, enabled });
       }
-    })();
-    return true;
-  }
-  if (msg?.action === 'forgetLogin') {
-    (async () => {
-      await chrome.storage.local.remove(['sirUser', 'sirPass', 'collectorName']);
-      if (chrome.storage.session) {
-        try { await chrome.storage.session.remove(['sirPassSession']); } catch { /* ignore */ }
-      }
+      return;
+    }
+
+    if (msg?.action === 'forgetLogin') {
+      runGeneration++;
+      await chrome.storage.local.remove(['sirUser', 'sirPass', 'collectorName', CACHE_ASSOC_KEY]);
+      await setSessionPass('');
       await chrome.storage.local.set({ rememberLogin: false });
       sendResponse({ ok: true });
-    })();
-    return true;
-  }
-  return false;
+      return;
+    }
+
+    sendResponse({ ok: false, error: 'Ação desconhecida' });
+  })().catch((err) => {
+    sendResponse({ ok: false, error: err?.message || String(err) });
+  });
+  return true;
 });

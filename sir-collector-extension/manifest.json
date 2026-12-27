@@ -1,8 +1,9 @@
 {
   "manifest_version": 3,
   "name": "Gestão Rede Externa — Coletor Automático",
-  "version": "3.2.0",
-  "description": "Coleta automaticamente tarefas RAL, REC, QUALIDADE e ASSOC do SIR (multi-rede), com login seguro e sincronização contínua no portal Gestão Rede Externa.",
+  "short_name": "Coletor SIR",
+  "version": "4.0.0",
+  "description": "Coleta automática de RAL, REC, QUALIDADE e associadas do SIR (multi-rede) para o portal Gestão Rede Externa.",
   "content_scripts": [
     {
       "matches": [
@@ -42,7 +43,8 @@
     "128": "icon-128.png"
   },
   "background": {
-    "service_worker": "background.js"
+    "service_worker": "background.js",
+    "type": "module"
   },
   "action": {
     "default_popup": "popup.html",
