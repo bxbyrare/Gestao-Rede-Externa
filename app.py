@@ -25695,6 +25695,20 @@ def _ensure_wfc_tables(cur):
         """)
         cur.execute("CREATE INDEX IF NOT EXISTS idx_wfc_rows_upload ON wfc_rows(upload_id, row_index);")
         cur.execute("CREATE INDEX IF NOT EXISTS idx_wfc_rows_uf_date ON wfc_rows(upload_id, uf, ref_date);")
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS wfc_daily_snapshots (
+                id SERIAL PRIMARY KEY,
+                snapshot_date DATE NOT NULL UNIQUE,
+                total_rj INTEGER NOT NULL DEFAULT 0,
+                capital_rj INTEGER NOT NULL DEFAULT 0,
+                interior_rj INTEGER NOT NULL DEFAULT 0,
+                total_es INTEGER NOT NULL DEFAULT 0,
+                total_geral INTEGER NOT NULL DEFAULT 0,
+                note VARCHAR(255) NOT NULL DEFAULT '',
+                recorded_by VARCHAR(150) NOT NULL DEFAULT '',
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            );
+        """)
         _WFC_TABLES_READY = True
     except Exception as e:
         print("Warning ensuring WFC tables:", e)
@@ -26007,6 +26021,34 @@ def api_upload_wfc_csv():
             template="(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb)",
             page_size=500,
         )
+
+        # Registra automaticamente o snapshot diário de pendências WFC (FFA) para o gráfico histórico
+        snap_totals = _compute_wfc_snapshot_totals(parsed_rows)
+        today_brt = _grafana_now_brt().date()
+        cur.execute("""
+            INSERT INTO wfc_daily_snapshots (
+                snapshot_date, total_rj, capital_rj, interior_rj, total_es, total_geral, note, recorded_by, updated_at
+            )
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, CURRENT_TIMESTAMP)
+            ON CONFLICT (snapshot_date) DO UPDATE SET
+                total_rj = EXCLUDED.total_rj,
+                capital_rj = EXCLUDED.capital_rj,
+                interior_rj = EXCLUDED.interior_rj,
+                total_es = EXCLUDED.total_es,
+                total_geral = EXCLUDED.total_geral,
+                note = CASE WHEN wfc_daily_snapshots.note <> '' THEN wfc_daily_snapshots.note ELSE EXCLUDED.note END,
+                recorded_by = EXCLUDED.recorded_by,
+                updated_at = CURRENT_TIMESTAMP;
+        """, (
+            today_brt,
+            snap_totals['total_rj'],
+            snap_totals['capital_rj'],
+            snap_totals['interior_rj'],
+            snap_totals['total_es'],
+            snap_totals['total_geral'],
+            f"Upload CSV ({fname[:80]})",
+            session.get('username', ''),
+        ))
         conn.commit()
         cur.close()
         conn.close()
@@ -26099,6 +26141,161 @@ def api_export_wfc_csv():
     except Exception as e:
         print("Error exporting WFC CSV:", e)
         return jsonify({"error": "Erro ao exportar base WFC."}), 500
+
+
+_WFC_SNAP_MONTH_ABBR = ('jan', 'fev', 'mar', 'abr', 'mai', 'jun', 'jul', 'ago', 'set', 'out', 'nov', 'dez')
+
+
+def _compute_wfc_snapshot_totals(parsed_rows):
+    has_ffa = any(_norm_wfc_text(item[3]) == 'ffa infra estrutura' for item in parsed_rows)
+    capital_areas = {'no1', 'no2', 'no3', 'oe1', 'czs', 'su2', 'capital'}
+    es_areas = {'vta', 'vta-mtn', 'vta-mts', 'vta-sul', 'vta-nor', 'es', 'vitoria', 'vila velha', 'serra', 'cariacica', 'cachoeiro', 'linhares', 'guarapari', 'colatina'}
+    cap_cnt = 0
+    int_cnt = 0
+    es_cnt = 0
+    for item in parsed_rows:
+        # item: (r_idx, status_v, area_v, construtora_v, classe_v, cidade_v, uf_v, ...)
+        status_n = _norm_wfc_text(item[1])
+        area_n = _norm_wfc_text(item[2])
+        constr_n = _norm_wfc_text(item[3])
+        classe_n = _norm_wfc_text(item[4])
+        cidade_n = _norm_wfc_text(item[5])
+        uf_n = _norm_wfc_text(item[6]).upper()
+        if has_ffa and constr_n != 'ffa infra estrutura':
+            continue
+        if not ('pendente' in status_n and 'tecnico' in status_n):
+            continue
+        if not any(tok in classe_n for tok in ('fo', 'fibra', 'coaxial', 'hfc')):
+            continue
+        if uf_n == 'ES' or area_n in es_areas or area_n.startswith('vta'):
+            es_cnt += 1
+        elif area_n in capital_areas or 'rio de janeiro' in cidade_n:
+            cap_cnt += 1
+        else:
+            int_cnt += 1
+    total_rj = cap_cnt + int_cnt
+    return {
+        'capital_rj': cap_cnt,
+        'interior_rj': int_cnt,
+        'total_rj': total_rj,
+        'total_es': es_cnt,
+        'total_geral': total_rj + es_cnt,
+    }
+
+
+def _format_wfc_snapshot_row(r):
+    d = r['snapshot_date']
+    label = f"{d.day:02d}/{_WFC_SNAP_MONTH_ABBR[d.month - 1]}" if d else ''
+    return {
+        "id": r["id"],
+        "snapshot_date": d.isoformat() if d else "",
+        "label": label,
+        "total_rj": int(r.get("total_rj") or 0),
+        "capital_rj": int(r.get("capital_rj") or 0),
+        "interior_rj": int(r.get("interior_rj") or 0),
+        "total_es": int(r.get("total_es") or 0),
+        "total_geral": int(r.get("total_geral") or 0),
+        "note": r.get("note") or "",
+        "recorded_by": r.get("recorded_by") or "",
+        "updated_at": r["updated_at"].strftime('%d/%m/%Y %H:%M') if r.get("updated_at") else "",
+    }
+
+
+@app.route('/api/relatorio/wfc/snapshots', methods=['GET'], strict_slashes=False)
+@login_required
+def api_get_wfc_snapshots():
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        _ensure_wfc_tables(cur)
+        conn.commit()
+        cur.execute("""
+            SELECT id, snapshot_date, total_rj, capital_rj, interior_rj, total_es, total_geral, note, recorded_by, updated_at
+            FROM wfc_daily_snapshots
+            ORDER BY snapshot_date ASC, id ASC;
+        """)
+        rows = cur.fetchall()
+        cur.close()
+        conn.close()
+        return jsonify({"snapshots": [_format_wfc_snapshot_row(r) for r in rows]}), 200
+    except Exception as e:
+        print("Error fetching WFC snapshots:", e)
+        return jsonify({"error": "Erro ao carregar histórico diário de WFC."}), 500
+
+
+@app.route('/api/relatorio/wfc/snapshots', methods=['POST'], strict_slashes=False)
+@login_required
+def api_save_wfc_snapshot():
+    data = request.get_json(silent=True) or {}
+    raw_date = str(data.get('snapshot_date') or '').strip()[:10]
+    try:
+        snap_date = datetime.date.fromisoformat(raw_date) if raw_date else _grafana_now_brt().date()
+    except ValueError:
+        return jsonify({"error": "Data inválida. Use o formato AAAA-MM-DD."}), 400
+
+    try:
+        capital_rj = max(0, int(data.get('capital_rj') or 0))
+        interior_rj = max(0, int(data.get('interior_rj') or 0))
+        total_rj = max(0, int(data.get('total_rj') if data.get('total_rj') not in (None, '') else (capital_rj + interior_rj)))
+        total_es = max(0, int(data.get('total_es') or 0))
+        total_geral = max(0, int(data.get('total_geral') if data.get('total_geral') not in (None, '') else (total_rj + total_es)))
+    except (ValueError, TypeError):
+        return jsonify({"error": "Valores numéricos inválidos."}), 400
+
+    note = str(data.get('note') or '').strip()[:255]
+    recorded_by = (session.get('user_name') or session.get('username') or 'Operador').strip()[:150]
+
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        _ensure_wfc_tables(cur)
+        cur.execute("""
+            INSERT INTO wfc_daily_snapshots (
+                snapshot_date, total_rj, capital_rj, interior_rj, total_es, total_geral, note, recorded_by, updated_at
+            )
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, CURRENT_TIMESTAMP)
+            ON CONFLICT (snapshot_date) DO UPDATE SET
+                total_rj = EXCLUDED.total_rj,
+                capital_rj = EXCLUDED.capital_rj,
+                interior_rj = EXCLUDED.interior_rj,
+                total_es = EXCLUDED.total_es,
+                total_geral = EXCLUDED.total_geral,
+                note = EXCLUDED.note,
+                recorded_by = EXCLUDED.recorded_by,
+                updated_at = CURRENT_TIMESTAMP
+            RETURNING id, snapshot_date, total_rj, capital_rj, interior_rj, total_es, total_geral, note, recorded_by, updated_at;
+        """, (snap_date, total_rj, capital_rj, interior_rj, total_es, total_geral, note, recorded_by))
+        row = cur.fetchone()
+        conn.commit()
+        cur.close()
+        conn.close()
+        return jsonify({"success": True, "snapshot": _format_wfc_snapshot_row(row)}), 200
+    except Exception as e:
+        print("Error saving WFC snapshot:", e)
+        return jsonify({"error": "Erro ao salvar registro diário de WFC."}), 500
+
+
+@app.route('/api/relatorio/wfc/snapshots/<int:snap_id>', methods=['DELETE'], strict_slashes=False)
+@login_required
+def api_delete_wfc_snapshot(snap_id):
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        _ensure_wfc_tables(cur)
+        cur.execute("DELETE FROM wfc_daily_snapshots WHERE id = %s RETURNING id;", (snap_id,))
+        deleted = cur.fetchone()
+        if not deleted:
+            conn.rollback()
+            cur.close()
+            conn.close()
+            return jsonify({"error": "Registro não encontrado."}), 404
+        conn.commit()
+        cur.close()
+        conn.close()
+        return jsonify({"success": True}), 200
+    except Exception as e:
+        print("Error deleting WFC snapshot:", e)
+        return jsonify({"error": "Erro ao excluir registro diário de WFC."}), 500
 
 
 # ==============================================================================

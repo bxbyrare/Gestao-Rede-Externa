@@ -5,6 +5,7 @@ import {
   ArrowUp,
   ArrowUpDown,
   BarChart3,
+  Calendar,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -17,8 +18,11 @@ import {
   Layers,
   Loader2,
   MessageSquareText,
+  Pencil,
+  Plus,
   Save,
   Search,
+  Trash2,
   TrendingUp,
   Users,
   X,
@@ -36,6 +40,20 @@ interface WfcUploadMeta {
   row_count: number;
   uploaded_by_name: string;
   uploaded_at: string;
+}
+
+interface WfcDailySnapshot {
+  id: number;
+  snapshot_date: string;
+  label: string;
+  total_rj: number;
+  capital_rj: number;
+  interior_rj: number;
+  total_es: number;
+  total_geral: number;
+  note: string;
+  recorded_by: string;
+  updated_at: string;
 }
 
 interface WfcRow {
@@ -400,6 +418,178 @@ function LineChart15Days({
   );
 }
 
+function WfcDailyHistoryChart({
+  snapshots,
+  metric,
+}: {
+  snapshots: WfcDailySnapshot[];
+  metric: 'total_rj' | 'total_geral' | 'total_es';
+}) {
+  const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
+  const titleMap = {
+    total_rj: 'WFC RJ - Pendências - FFA',
+    total_geral: 'Total de WFC Aberto (RJ + ES)',
+    total_es: 'WFC ES - Pendências - FFA',
+  };
+  const accentColor = metric === 'total_es' ? '#38bdf8' : metric === 'total_geral' ? '#10b981' : '#38bdf8';
+  const values = snapshots.map((s) => s[metric]);
+  const latest = values.length > 0 ? values[values.length - 1] : 0;
+  const peak = values.reduce((m, v) => Math.max(m, v), 0);
+  const minVal = values.length > 0 ? Math.max(0, Math.floor(Math.min(...values) * 0.75 / 100) * 100) : 0;
+  const maxVal = Math.max(peak > 0 ? Math.ceil((peak * 1.15) / 100) * 100 : 100, minVal + 100);
+  const span = Math.max(1, maxVal - minVal);
+
+  const width = 760;
+  const height = 260;
+  const padL = 48;
+  const padR = 26;
+  const padT = 28;
+  const padB = 36;
+  const plotW = width - padL - padR;
+  const plotH = height - padT - padB;
+
+  const coords = snapshots.map((s, idx) => {
+    const val = s[metric];
+    const x = padL + (snapshots.length > 1 ? (idx / (snapshots.length - 1)) * plotW : plotW / 2);
+    const y = padT + plotH - ((val - minVal) / span) * plotH;
+    return { ...s, val, x, y };
+  });
+
+  const linePath = coords.map((c, i) => `${i === 0 ? 'M' : 'L'} ${c.x.toFixed(1)} ${c.y.toFixed(1)}`).join(' ');
+  const areaPath =
+    coords.length > 0
+      ? `${linePath} L ${coords[coords.length - 1].x.toFixed(1)} ${(padT + plotH).toFixed(1)} L ${coords[0].x.toFixed(1)} ${(padT + plotH).toFixed(1)} Z`
+      : '';
+
+  return (
+    <div className="space-y-3">
+      <div className="flex items-center justify-between gap-3 flex-wrap">
+        <div>
+          <h3 className="text-base font-bold text-white">{titleMap[metric]}</h3>
+          <p className="text-xs text-slate-400">
+            Evolução diária de pendências anotadas com referência da tabela WFC
+          </p>
+        </div>
+        <div className="flex items-center gap-4 text-right">
+          <div>
+            <div className="text-[10px] uppercase tracking-wider text-slate-400">Último</div>
+            <div className="text-lg font-extrabold text-white font-mono">{latest}</div>
+          </div>
+          <div className="h-7 w-px bg-white/10" />
+          <div>
+            <div className="text-[10px] uppercase tracking-wider text-slate-400">Pico</div>
+            <div className="text-lg font-extrabold font-mono" style={{ color: accentColor }}>
+              {peak}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {snapshots.length === 0 ? (
+        <div className="py-10 text-center text-xs text-slate-400 border border-dashed border-white/10 rounded-xl">
+          Nenhum valor diário anotado ainda. Clique em <strong className="text-slate-200">Registrar Hoje da Tabela</strong> ou adicione os dias abaixo para gerar o gráfico.
+        </div>
+      ) : (
+        <div className="w-full overflow-x-auto">
+          <svg viewBox={`0 0 ${width} ${height}`} className="w-full h-64 min-w-[540px] select-none">
+            <defs>
+              <linearGradient id={`wfc-daily-grad-${metric}`} x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stopColor={accentColor} stopOpacity="0.28" />
+                <stop offset="100%" stopColor={accentColor} stopOpacity="0.02" />
+              </linearGradient>
+            </defs>
+
+            {[0, 0.25, 0.5, 0.75, 1].map((frac, idx) => {
+              const y = padT + plotH * (1 - frac);
+              const labelVal = Math.round(minVal + span * frac);
+              return (
+                <g key={idx}>
+                  <line
+                    x1={padL}
+                    y1={y}
+                    x2={width - padR}
+                    y2={y}
+                    stroke="rgba(255,255,255,0.08)"
+                    strokeDasharray="3 3"
+                  />
+                  <text
+                    x={padL - 8}
+                    y={y + 3.5}
+                    textAnchor="end"
+                    fill="#94a3b8"
+                    fontSize="10"
+                    fontFamily="monospace"
+                  >
+                    {labelVal}
+                  </text>
+                </g>
+              );
+            })}
+
+            {areaPath && <path d={areaPath} fill={`url(#wfc-daily-grad-${metric})`} />}
+            {linePath && (
+              <path
+                d={linePath}
+                fill="none"
+                stroke={accentColor}
+                strokeWidth="3"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            )}
+
+            {coords.map((c, idx) => {
+              const isHot = hoveredIdx === idx;
+              const step = Math.max(1, Math.ceil(coords.length / 10));
+              const showXLabel = idx % step === 0 || idx === coords.length - 1 || isHot;
+              return (
+                <g
+                  key={c.id || c.snapshot_date}
+                  onMouseEnter={() => setHoveredIdx(idx)}
+                  onMouseLeave={() => setHoveredIdx(null)}
+                  className="cursor-pointer"
+                >
+                  <circle
+                    cx={c.x}
+                    cy={c.y}
+                    r={isHot ? 5.5 : 3.5}
+                    fill={isHot ? '#ffffff' : accentColor}
+                    stroke={accentColor}
+                    strokeWidth="2"
+                  />
+                  <text
+                    x={c.x}
+                    y={c.y - 9}
+                    textAnchor="middle"
+                    fill={isHot ? '#ffffff' : '#e2e8f0'}
+                    fontSize="10.5"
+                    fontWeight="bold"
+                    fontFamily="monospace"
+                  >
+                    {c.val}
+                  </text>
+                  {showXLabel && (
+                    <text
+                      x={c.x}
+                      y={height - 10}
+                      textAnchor="middle"
+                      fill={isHot ? '#ffffff' : '#94a3b8'}
+                      fontSize="10"
+                      fontFamily="monospace"
+                    >
+                      {c.label}
+                    </text>
+                  )}
+                </g>
+              );
+            })}
+          </svg>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function RelatorioPage() {
   const { user } = useAuth();
   const canUpload = hasPermission(user, 'relatorio.create') || hasPermission(user, 'relatorio.edit');
@@ -421,6 +611,24 @@ export default function RelatorioPage() {
   const [baseSearch, setBaseSearch] = useState('');
   const [page, setPage] = useState(1);
   const PAGE_SIZE = 50;
+
+  // Histórico Diário de WFC Aberto (Gráfico Diário)
+  const [snapshots, setSnapshots] = useState<WfcDailySnapshot[]>([]);
+  const [snapMetric, setSnapMetric] = useState<'total_rj' | 'total_geral' | 'total_es'>('total_rj');
+  const [snapDate, setSnapDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [snapTotalRj, setSnapTotalRj] = useState('');
+  const [snapCapital, setSnapCapital] = useState('');
+  const [snapInterior, setSnapInterior] = useState('');
+  const [snapEs, setSnapEs] = useState('');
+  const [snapNote, setSnapNote] = useState('');
+  const [savingSnap, setSavingSnap] = useState(false);
+
+  function loadWfcSnapshots() {
+    api
+      .get<{ snapshots: WfcDailySnapshot[] }>('/api/relatorio/wfc/snapshots')
+      .then((res) => setSnapshots(Array.isArray(res?.snapshots) ? res.snapshots : []))
+      .catch(() => {});
+  }
 
   function loadWfcData(preserveFilters = false) {
     setLoading(true);
@@ -454,7 +662,66 @@ export default function RelatorioPage() {
 
   useEffect(() => {
     loadWfcData(false);
+    loadWfcSnapshots();
   }, []);
+
+  async function handleSaveSnapshot(e?: React.FormEvent) {
+    if (e) e.preventDefault();
+    if (!snapDate) return;
+    const cap = parseInt(snapCapital || '0', 10) || 0;
+    const intg = parseInt(snapInterior || '0', 10) || 0;
+    const rj = snapTotalRj.trim() !== '' ? (parseInt(snapTotalRj, 10) || 0) : cap + intg;
+    const es = parseInt(snapEs || '0', 10) || 0;
+    setSavingSnap(true);
+    try {
+      await api.post('/api/relatorio/wfc/snapshots', {
+        snapshot_date: snapDate,
+        total_rj: rj,
+        capital_rj: cap,
+        interior_rj: intg,
+        total_es: es,
+        total_geral: rj + es,
+        note: snapNote.trim(),
+      });
+      setSnapNote('');
+      loadWfcSnapshots();
+    } catch (err) {
+      alert(err instanceof ApiError ? err.message : 'Erro ao salvar anotação diária.');
+    } finally {
+      setSavingSnap(false);
+    }
+  }
+
+  async function handleRecordTodayFromTable() {
+    const todayIso = new Date().toISOString().slice(0, 10);
+    setSavingSnap(true);
+    try {
+      await api.post('/api/relatorio/wfc/snapshots', {
+        snapshot_date: todayIso,
+        total_rj: regionalReport.resumoRj.total,
+        capital_rj: regionalReport.resumoRj.capital,
+        interior_rj: regionalReport.resumoRj.interior,
+        total_es: regionalReport.resumoEs.es,
+        total_geral: regionalReport.resumoRj.total + regionalReport.resumoEs.es,
+        note: 'Referência da tabela WFC',
+      });
+      loadWfcSnapshots();
+    } catch (err) {
+      alert(err instanceof ApiError ? err.message : 'Erro ao registrar total da tabela.');
+    } finally {
+      setSavingSnap(false);
+    }
+  }
+
+  async function handleDeleteSnapshot(snapId: number) {
+    if (!confirm('Excluir este registro diário?')) return;
+    try {
+      await api.delete(`/api/relatorio/wfc/snapshots/${snapId}`);
+      loadWfcSnapshots();
+    } catch (err) {
+      alert(err instanceof ApiError ? err.message : 'Erro ao excluir registro.');
+    }
+  }
 
   async function handlePrioridadeChange(rowId: number, nextValue: 'sim' | 'não') {
     setSavingRowId(rowId);
@@ -1354,6 +1621,192 @@ export default function RelatorioPage() {
                   />
                 </div>
               </div>
+
+              {/* Gráfico Diário — Total de WFC Aberto (WFC RJ - Pendências - FFA) */}
+              <Card className="p-5 bg-[#0F1422] border-white/10 space-y-5">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-200">
+                    <Calendar className="w-4 h-4 text-sky-400" />
+                    Gráfico Diário — Total de WFC Aberto (Referência da Tabela)
+                  </div>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <div className="flex gap-1 p-1 bg-[#090D16] border border-white/10 rounded-xl text-xs">
+                      {(
+                        [
+                          { id: 'total_rj', label: 'WFC RJ (FFA)' },
+                          { id: 'total_geral', label: 'Total Geral (RJ+ES)' },
+                          { id: 'total_es', label: 'ES' },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => setSnapMetric(opt.id)}
+                          className={`px-3 py-1 rounded-lg font-bold transition-colors ${
+                            snapMetric === opt.id
+                              ? 'bg-sky-500/20 text-sky-300 border border-sky-500/35'
+                              : 'text-slate-400 hover:text-slate-200'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                    {canEdit && (
+                      <Button
+                        type="button"
+                        onClick={handleRecordTodayFromTable}
+                        disabled={savingSnap}
+                        className="h-8 px-3 text-xs font-bold bg-emerald-600 hover:bg-emerald-500 text-white gap-1.5"
+                        title="Anotar automaticamente o valor de hoje usando os totais da tabela atual"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        Registrar Hoje da Tabela (RJ: {regionalReport.resumoRj.total})
+                      </Button>
+                    )}
+                  </div>
+                </div>
+
+                <WfcDailyHistoryChart snapshots={snapshots} metric={snapMetric} />
+
+                {canEdit && (
+                  <form
+                    onSubmit={handleSaveSnapshot}
+                    className="grid grid-cols-2 sm:grid-cols-7 gap-2.5 items-end p-3.5 rounded-xl bg-[#090D16] border border-white/10"
+                  >
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">Data</label>
+                      <Input
+                        type="date"
+                        value={snapDate}
+                        onChange={(e) => setSnapDate(e.target.value)}
+                        className="h-9 text-xs bg-[#0F1422] border-white/10 text-slate-100"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">Total RJ</label>
+                      <Input
+                        type="number"
+                        value={snapTotalRj}
+                        onChange={(e) => setSnapTotalRj(e.target.value)}
+                        placeholder={String(regionalReport.resumoRj.total)}
+                        className="h-9 text-xs bg-[#0F1422] border-white/10 text-slate-100"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">Capital</label>
+                      <Input
+                        type="number"
+                        value={snapCapital}
+                        onChange={(e) => setSnapCapital(e.target.value)}
+                        placeholder={String(regionalReport.resumoRj.capital)}
+                        className="h-9 text-xs bg-[#0F1422] border-white/10 text-slate-100"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">Interior</label>
+                      <Input
+                        type="number"
+                        value={snapInterior}
+                        onChange={(e) => setSnapInterior(e.target.value)}
+                        placeholder={String(regionalReport.resumoRj.interior)}
+                        className="h-9 text-xs bg-[#0F1422] border-white/10 text-slate-100"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">ES</label>
+                      <Input
+                        type="number"
+                        value={snapEs}
+                        onChange={(e) => setSnapEs(e.target.value)}
+                        placeholder={String(regionalReport.resumoEs.es)}
+                        className="h-9 text-xs bg-[#0F1422] border-white/10 text-slate-100"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">Observação</label>
+                      <Input
+                        value={snapNote}
+                        onChange={(e) => setSnapNote(e.target.value)}
+                        placeholder="Opcional"
+                        className="h-9 text-xs bg-[#0F1422] border-white/10 text-slate-100"
+                      />
+                    </div>
+                    <Button
+                      type="submit"
+                      disabled={savingSnap}
+                      className="h-9 text-xs font-bold bg-sky-600 hover:bg-sky-500 text-white gap-1.5"
+                    >
+                      <Save className="w-3.5 h-3.5" /> Anotar
+                    </Button>
+                  </form>
+                )}
+
+                {snapshots.length > 0 && (
+                  <div className="overflow-x-auto border border-white/10 rounded-xl max-h-64">
+                    <table className="w-full text-xs text-left border-collapse">
+                      <thead className="sticky top-0 bg-[#141A2C] text-slate-300 border-b border-white/10">
+                        <tr>
+                          <th className="py-2 px-3 font-bold">Data</th>
+                          <th className="py-2 px-3 font-bold text-right">Total RJ</th>
+                          <th className="py-2 px-3 font-bold text-right">Capital</th>
+                          <th className="py-2 px-3 font-bold text-right">Interior</th>
+                          <th className="py-2 px-3 font-bold text-right">ES</th>
+                          <th className="py-2 px-3 font-bold text-right">Total Geral</th>
+                          <th className="py-2 px-3 font-bold">Obs. / Responsável</th>
+                          {canEdit && <th className="py-2 px-3 font-bold text-right">Ações</th>}
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-white/5">
+                        {[...snapshots].reverse().map((s) => (
+                          <tr key={s.id} className="hover:bg-white/[0.03]">
+                            <td className="py-2 px-3 font-mono font-semibold text-slate-200">
+                              {s.label} <span className="text-slate-500 text-[10px]">({s.snapshot_date})</span>
+                            </td>
+                            <td className="py-2 px-3 text-right font-mono font-bold text-sky-300">{s.total_rj}</td>
+                            <td className="py-2 px-3 text-right font-mono text-slate-300">{s.capital_rj}</td>
+                            <td className="py-2 px-3 text-right font-mono text-slate-300">{s.interior_rj}</td>
+                            <td className="py-2 px-3 text-right font-mono text-slate-300">{s.total_es}</td>
+                            <td className="py-2 px-3 text-right font-mono font-bold text-emerald-300">{s.total_geral}</td>
+                            <td className="py-2 px-3 text-slate-400 truncate max-w-[200px]">
+                              {s.note ? `${s.note} · ` : ''}{s.recorded_by}
+                            </td>
+                            {canEdit && (
+                              <td className="py-2 px-3 text-right">
+                                <div className="inline-flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setSnapDate(s.snapshot_date);
+                                      setSnapTotalRj(String(s.total_rj));
+                                      setSnapCapital(String(s.capital_rj));
+                                      setSnapInterior(String(s.interior_rj));
+                                      setSnapEs(String(s.total_es));
+                                      setSnapNote(s.note || '');
+                                    }}
+                                    title="Carregar para edição"
+                                    className="p-1 rounded text-slate-400 hover:text-white hover:bg-white/10"
+                                  >
+                                    <Pencil className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteSnapshot(s.id)}
+                                    title="Excluir registro"
+                                    className="p-1 rounded text-slate-400 hover:text-red-400 hover:bg-red-500/10"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              </td>
+                            )}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </Card>
             </div>
           ) : (
             /* Aba Base: tabela com coluna editável Prioridade ("sim" / "não") */
