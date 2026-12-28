@@ -293,6 +293,54 @@ function getStatusBadgeInlineStyle(st: StatusStyleConfig): CSSProperties {
   } as CSSProperties;
 }
 
+function formatCountdown(sec: number): string {
+  const s = Math.max(0, sec);
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  return `${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
+}
+
+function GrafanaCountdownBadge({
+  syncSeconds,
+  syncTick,
+  onRefresh,
+}: {
+  syncSeconds: number;
+  syncTick: number;
+  onRefresh: () => void;
+}) {
+  const [sec, setSec] = useState(syncSeconds);
+  const onRefreshRef = useRef(onRefresh);
+
+  useEffect(() => {
+    onRefreshRef.current = onRefresh;
+  }, [onRefresh]);
+
+  useEffect(() => {
+    setSec(syncSeconds);
+  }, [syncSeconds, syncTick]);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      setSec((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    if (sec === 0) {
+      onRefreshRef.current();
+      setSec(300);
+    }
+  }, [sec]);
+
+  return (
+    <span>
+      Próxima em <strong className="font-mono text-slate-900">{formatCountdown(sec)}</strong>
+    </span>
+  );
+}
+
 function getCountTone(count: number, type: QueueType): string {
   if (count === 0) return 'bg-white/[0.03] border-white/5 text-slate-500';
   if (type === 'QUALIDADE') {
@@ -361,6 +409,8 @@ export default function GrafanaPage() {
     interval_seconds: 300,
     seconds_to_next: 300,
   });
+  const [syncSeconds, setSyncSeconds] = useState(300);
+  const [syncTick, setSyncTick] = useState(0);
   const [serverTime, setServerTime] = useState('');
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
   const [syncFlow, setSyncFlow] = useState<{
@@ -497,6 +547,8 @@ export default function GrafanaPage() {
       setClearedTotal(data.cleared_total || 0);
       if (data.sync) {
         setSyncMeta(data.sync);
+        setSyncSeconds(data.sync.seconds_to_next ?? 300);
+        setSyncTick((n) => n + 1);
       }
       if (data.server_time_brt) setServerTime(data.server_time_brt);
     } catch (err) {
@@ -545,7 +597,12 @@ export default function GrafanaPage() {
     fetchPeople();
   }, [fetchDashboard, fetchPeople]);
 
-  const handleAutoRefresh = useCallback(() => {
+  const handleAutoRefresh = useCallback(async () => {
+    try {
+      await api.post('/api/grafana/sync');
+    } catch {
+      // Se o servidor estiver fora da rede interna, apenas recarrega o painel atual
+    }
     fetchDashboard(true);
     if (selectedCf) fetchTickets(selectedCf, selectedQueue);
     if (showCleared) fetchCleared(clearedSearch);
@@ -1852,88 +1909,46 @@ export default function GrafanaPage() {
         </div>
       </div>
 
-      {/* Fluxo de atualização em tempo real (VPN via máquinas logadas) */}
-      {syncFlow && (
-        <div className="rounded-2xl border border-sky-500/30 bg-[#0b1220]/90 px-4 py-3.5 shadow-lg space-y-2.5">
-          <div className="flex items-center justify-between gap-2 flex-wrap">
-            <div className="flex items-center gap-2 text-xs font-bold text-sky-200">
-              <RefreshCw className={`w-3.5 h-3.5 text-sky-400 ${syncFlow.status !== 'completed' && syncFlow.status !== 'error' ? 'animate-spin' : ''}`} />
-              <span>Fluxo de Atualização · Grafana (10.10.62.42:3000)</span>
-              {syncFlow.requested_time && (
-                <span className="px-2 py-0.5 rounded-full bg-white/5 border border-white/10 text-[10px] font-mono text-slate-300">
-                  Início {syncFlow.requested_time}
-                </span>
-              )}
-              {syncFlow.completed_time && (
-                <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-500/35 text-[10px] font-mono text-emerald-300">
-                  Concluído {syncFlow.completed_time}
-                </span>
-              )}
-            </div>
-            <button
-              type="button"
-              onClick={() => setSyncFlow(null)}
-              className="text-[11px] px-2 py-0.5 rounded-lg bg-white/5 hover:bg-white/15 text-slate-300 cursor-pointer"
-            >
-              Ocultar
-            </button>
-          </div>
-          <div className="grid grid-cols-1 sm:grid-cols-4 gap-2 text-[11px]">
-            <div className="rounded-xl px-3 py-2 border border-emerald-500/30 bg-emerald-500/10 text-emerald-200">
-              <div className="font-bold">1. Solicitado</div>
-              <div className="text-[10px] opacity-85 truncate">
-                {syncFlow.requested_by || 'Operador'} · {syncFlow.requested_time || '--:--:--'}
-              </div>
-            </div>
-            <div className={`rounded-xl px-3 py-2 border ${
-              syncFlow.status === 'completed'
-                ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-200'
-                : syncFlow.status === 'error'
-                ? 'border-red-500/30 bg-red-500/10 text-red-200'
-                : 'border-sky-500/30 bg-sky-500/10 text-sky-200'
-            }`}>
-              <div className="font-bold">2. Conexão WEB</div>
-              <div className="text-[10px] opacity-85 truncate">
-                {syncFlow.status === 'completed'
-                  ? 'Conectado em 10.10.62.42:3000'
-                  : syncFlow.status === 'error'
-                  ? 'Sem rota direta para 10.10.62.42:3000'
-                  : 'Conectando em 10.10.62.42:3000...'}
-              </div>
-            </div>
-            <div className={`rounded-xl px-3 py-2 border ${
-              syncFlow.status === 'completed'
-                ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-200'
-                : syncFlow.status === 'collecting' || syncFlow.status === 'claimed'
-                ? 'border-amber-500/35 bg-amber-500/10 text-amber-200'
-                : syncFlow.status === 'error'
-                ? 'border-red-500/30 bg-red-500/10 text-red-200'
-                : 'border-white/10 bg-white/[0.03] text-slate-400'
-            }`}>
-              <div className="font-bold">3. Coleta RAL &amp; REC</div>
-              <div className="text-[10px] opacity-85 truncate">
-                {syncFlow.step_message || 'Lendo painéis 10.10.62.42:3000'}
-              </div>
-            </div>
-            <div className={`rounded-xl px-3 py-2 border ${
-              syncFlow.status === 'completed'
-                ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-200'
-                : syncFlow.status === 'error'
-                ? 'border-red-500/40 bg-red-500/15 text-red-200'
-                : 'border-white/10 bg-white/[0.03] text-slate-400'
-            }`}>
-              <div className="font-bold">4. Espelhado</div>
-              <div className="text-[10px] opacity-85 truncate">
-                {syncFlow.status === 'completed'
-                  ? `RAL ${syncFlow.ral_count ?? 0} · REC ${syncFlow.rec_count ?? 0} · QUA ${syncFlow.qual_count ?? 0} (${syncFlow.completed_time || ''})`
-                  : syncFlow.status === 'error'
-                  ? syncFlow.error_message || 'Falha na coleta'
-                  : 'Aguardando conclusão...'}
-              </div>
-            </div>
-          </div>
+      {/* Barra de status da atualização minimalista e fundo branco */}
+      <div className="rounded-xl border border-slate-200 bg-white px-4 py-2.5 shadow-sm flex flex-wrap items-center justify-between gap-3 text-xs text-slate-700">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <span
+            className={`w-2 h-2 rounded-full shrink-0 ${
+              syncing || syncFlow?.status === 'collecting'
+                ? 'bg-amber-500 animate-pulse'
+                : syncFlow?.status === 'error' || syncMeta.status === 'error'
+                ? 'bg-red-500'
+                : 'bg-emerald-500'
+            }`}
+          />
+          <span className="font-semibold text-slate-900 truncate">
+            {syncing || syncFlow?.status === 'collecting'
+              ? 'Atualizando via WEB (10.10.62.42:3000)...'
+              : syncFlow?.status === 'error'
+              ? syncFlow.error_message || 'Falha na coleta direta'
+              : syncMeta.last_sync_at
+              ? `Atualizado em ${syncMeta.last_sync_at}`
+              : 'Aguardando primeira atualização'}
+          </span>
+          {(syncMeta.last_sync_by || syncMeta.manual_updated_by) && !syncing && (
+            <span className="text-slate-500 hidden sm:inline">
+              · {syncMeta.last_sync_by || syncMeta.manual_updated_by}
+            </span>
+          )}
         </div>
-      )}
+
+        <div className="flex items-center gap-3 flex-wrap text-[11px] text-slate-600">
+          {syncFlow?.status === 'completed' && (
+            <span className="px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-700 font-semibold">
+              RAL {syncFlow.ral_count ?? 0} · REC {syncFlow.rec_count ?? 0} · QUA {syncFlow.qual_count ?? 0}
+            </span>
+          )}
+          <span className="inline-flex items-center gap-1 text-slate-600">
+            <Clock className="w-3.5 h-3.5 text-slate-400" />
+            <GrafanaCountdownBadge syncSeconds={syncSeconds} syncTick={syncTick} onRefresh={handleAutoRefresh} />
+          </span>
+        </div>
+      </div>
 
       {/* Alerta de sincronização / extensão */}
       {syncNotice && (

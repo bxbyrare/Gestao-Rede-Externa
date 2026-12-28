@@ -19757,21 +19757,28 @@ def _grafana_extract_cf(cf_exec_raw):
     raw_up = (cf_exec_raw or "").strip().upper()
     if not raw_up:
         return None
+    # Regra ES: RT/VTA /MTN/FFA/FO e RT/VTA /MTS/FFA/FO -> VTA-MTN -> MTN
+    if raw_up in ("MTS", "VTA-MTS", "VTA_MTS"):
+        return GRAFANA_CF_META.get("MTN")
     if raw_up in GRAFANA_CF_META:
         return GRAFANA_CF_META[raw_up]
     parts = [p.strip().upper() for p in raw_up.split("/") if p.strip()]
     if len(parts) >= 3:
         area_prefix = parts[1]
         cf_code = parts[2]
+        if area_prefix == "VTA" and cf_code == "MTS":
+            cf_code = "MTN"
         meta = GRAFANA_CF_META.get(cf_code)
         if meta and area_prefix == meta["expected_prefix"]:
             return meta
     for p in parts:
-        if p in GRAFANA_CF_META:
-            return GRAFANA_CF_META[p]
+        p_norm = "MTN" if p == "MTS" else p
+        if p_norm in GRAFANA_CF_META:
+            return GRAFANA_CF_META[p_norm]
     for tok in re.split(r"[^A-Z0-9]+", raw_up):
-        if tok in GRAFANA_CF_META:
-            return GRAFANA_CF_META[tok]
+        tok_norm = "MTN" if tok == "MTS" else tok
+        if tok_norm in GRAFANA_CF_META:
+            return GRAFANA_CF_META[tok_norm]
     return None
 
 def _grafana_compute_sla(ticket_type, abertura_dt, now_brt=None):
@@ -20765,7 +20772,7 @@ def api_grafana_dashboard():
 GRAFANA_WEB_BASE_URL = "http://10.10.62.42:3000"
 GRAFANA_WEB_SOURCES = {
     "RAL": {"uid": "cdnavnupuuw3kc", "panel_id": 3, "url": f"{GRAFANA_WEB_BASE_URL}/d/cdnavnupuuw3kc/total-ral-rre?orgId=1&viewPanel=3"},
-    "REC": {"uid": "fdnaw97b647b4d", "panel_id": 3, "url": f"{GRAFANA_WEB_BASE_URL}/d/fdnaw97b647b4d/total-rec-rre?orgId=1&viewPanel=3"},
+    "REC": {"uid": "fdnaw97b647b4d", "panel_id": None, "url": f"{GRAFANA_WEB_BASE_URL}/d/fdnaw97b647b4d/total-rec-rre?orgId=1"},
 }
 
 
@@ -21506,11 +21513,13 @@ def _grafana_normalize_external_rows(raw_rows, kind):
         num = pick("numrecup", "numrec", "numero", "ral", "rec", "ticket", "ticketnumber", "ocorrencia", "registro", "id", "cod", "col0")
         cf_resp_val = pick("cfresp", "cfexec", "cfexecucao", "centrof", "centrofuncional", "col8")
         area_val = pick("area", "cf", "localidade", "regionalcf", "col9")
-        # Prioriza CF_RESP para manter MTN (MTP NOR) e MTS (MTP SUL) separados e filtrar REC /BS; cai para ÁREA (col 10) se necessário
-        if cf_resp_val and (_grafana_extract_cf(cf_resp_val) or (kind == "REC" and _grafana_is_bs_rec(cf_resp_val))):
+        # Para REC /BS preserva cf_resp_val; caso contrário, prioriza coluna 10 (ÁREA) quando válida
+        if kind == "REC" and _grafana_is_bs_rec(cf_resp_val):
             cf = cf_resp_val
+        elif area_val and _grafana_extract_cf(area_val):
+            cf = area_val
         else:
-            cf = area_val or cf_resp_val
+            cf = cf_resp_val or area_val
         abertura = pick("abertura", "dataabertura", "dt_abertura", "dtabertura", "criacao", "createdat", "data", "time", "timestamp", "col1")
         desig = pick("designacao", "designao", "circuito", "servico", "descricao", "nome") or (pick("col7") if kind == "RAL" else pick("col6"))
         tipo = pick("tiporal", "tipo", "categoria", "fila", "grupo") or (pick("col3") or pick("col2"))
