@@ -1011,6 +1011,33 @@ export default function GrafanaPage() {
     }
   }
 
+  async function handleUnlinkSelectedTickets() {
+    const linkedTargets = tickets
+      .filter((t) => selectedTicketIds.includes(t.id))
+      .map((t) => ({
+        ticketKey: t.ticket_key,
+        linkInfo: ticketLinkMap.get(t.ticket_key),
+      }))
+      .filter((item): item is { ticketKey: string; linkInfo: { event: LinkedEvent; groupNumber: number } } =>
+        Boolean(item.linkInfo)
+      );
+    if (linkedTargets.length === 0) return;
+    setLinkingEvents(true);
+    try {
+      for (const item of linkedTargets) {
+        await api.post(`/api/grafana/linked-events/${item.linkInfo.event.id}/unlink`, {
+          ticket_key: item.ticketKey,
+        });
+      }
+      setSelectedTicketIds([]);
+      await fetchLinkedEvents();
+    } catch (err) {
+      console.error('Erro ao desligar falhas selecionadas:', err);
+    } finally {
+      setLinkingEvents(false);
+    }
+  }
+
   async function handleBulkAssociate(person: PersonOption | null) {
     const targetIds =
       selectedTicketIds.length > 0
@@ -3026,17 +3053,36 @@ export default function GrafanaPage() {
                 </button>
               </div>
 
-              {selectedTicketIds.length > 0 && (
+              {selectedTicketIds.length > 0 && (() => {
+                const selectedLinkedCount = tickets.filter(
+                  (t) => selectedTicketIds.includes(t.id) && ticketLinkMap.has(t.ticket_key)
+                ).length;
+                return (
                 <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-red-500/10 border border-red-500/30 text-xs">
                   <div className="flex items-center gap-2 text-red-400 font-semibold">
                     <Link2 className="w-4 h-4 shrink-0" />
                     <span>
                       {selectedTicketIds.length === 1
-                        ? '1 falha selecionada — selecione mais falhas para interligar'
-                        : `${selectedTicketIds.length} falhas selecionadas para interligar`}
+                        ? selectedLinkedCount === 1
+                          ? '1 falha ligada selecionada — clique em Desligar ou selecione mais para interligar'
+                          : '1 falha selecionada — selecione mais falhas para interligar'
+                        : `${selectedTicketIds.length} falhas selecionadas`}
                     </span>
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    {selectedLinkedCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={handleUnlinkSelectedTickets}
+                        disabled={linkingEvents}
+                        className="h-7 px-3 rounded-lg bg-slate-700 hover:bg-slate-600 text-white font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 transition"
+                      >
+                        <Unlink className="w-3.5 h-3.5" />
+                        {linkingEvents
+                          ? 'Desligando...'
+                          : `Desligar (${selectedLinkedCount})`}
+                      </button>
+                    )}
                     {selectedTicketIds.length >= 2 && (
                       <button
                         type="button"
@@ -3059,7 +3105,8 @@ export default function GrafanaPage() {
                     </button>
                   </div>
                 </div>
-              )}
+                );
+              })()}
 
               {showFilterBar && (
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
