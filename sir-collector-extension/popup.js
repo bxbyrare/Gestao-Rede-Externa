@@ -115,11 +115,10 @@ async function renderState(populateInputs = false) {
   const pipeEl = document.getElementById('pipelineBox');
   if (pipeEl) {
     const defaultSteps = [
-      { key: 'conn', label: '1. Conexão SIR', state: 'wait', detail: 'Aguardando' },
-      { key: 'auth', label: '2. Login / Sessão', state: 'wait', detail: 'Aguardando' },
-      { key: 'extract', label: '3. Retirada da Base', state: 'wait', detail: 'Aguardando' },
-      { key: 'send', label: '4. Envio ao Portal', state: 'wait', detail: 'Aguardando' },
-      { key: 'db', label: '5. Chegada no Banco', state: 'wait', detail: 'Aguardando' },
+      { key: 'conn', label: '1. Conectado', state: 'wait', detail: 'Aguardando' },
+      { key: 'base', label: '2. Base salva', state: 'wait', detail: 'Aguardando' },
+      { key: 'send', label: '3. Conectado com o servidor', state: 'wait', detail: 'Aguardando' },
+      { key: 'db', label: '4. Grafana atualizado', state: 'wait', detail: 'Aguardando' },
     ];
     const steps = Array.isArray(data.pipelineSteps) && data.pipelineSteps.length ? data.pipelineSteps : defaultSteps;
     pipeEl.textContent = '';
@@ -195,7 +194,6 @@ document.getElementById('btnCollect').addEventListener('click', async () => {
   }
   await chrome.runtime.sendMessage({
     action: 'collectNow',
-    forceRestart: true,
     transientCreds: creds.remember ? null : { sirUser: creds.sirUser, sirPass: creds.sirPass },
   });
   document.getElementById('sirPass').value = '';
@@ -206,12 +204,8 @@ document.getElementById('btnCollect').addEventListener('click', async () => {
 
 document.getElementById('btnToggleCollector').addEventListener('click', async () => {
   const next = !collectorEnabled;
-  const creds = await saveFormSettings();
-  await chrome.runtime.sendMessage({
-    action: 'toggleCollector',
-    enabled: next,
-    transientCreds: creds.remember ? null : { sirUser: creds.sirUser, sirPass: creds.sirPass },
-  });
+  await saveFormSettings();
+  await chrome.runtime.sendMessage({ action: 'toggleCollector', enabled: next });
   await renderState(false);
 });
 

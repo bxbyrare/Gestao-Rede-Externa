@@ -1901,6 +1901,16 @@ export default function GrafanaPage() {
             {syncing ? 'Sincronizando...' : 'Atualizar Agora'}
           </button>
 
+          <a
+            href="/api/grafana/sir-extension.zip"
+            download="sir-collector-extension.zip"
+            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/40 text-emerald-200 transition"
+            title="Baixar extensão Chrome/Edge Coletor Grafana (v4.1.0) para teste e coleta automática de 5 em 5 min"
+          >
+            <Download className="w-3.5 h-3.5" />
+            Extensão Coletor (.zip)
+          </a>
+
           <button
             onClick={() => setShowClassSummary(true)}
             className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold bg-white/5 hover:bg-white/10 border border-white/10 text-slate-200 transition"

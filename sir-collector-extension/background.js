@@ -87,11 +87,10 @@ async function setBadge(text, color, title) {
 
 async function resetPipeline() {
   const steps = [
-    { key: 'conn', label: '1. Conexão VPN / Grafana', state: 'wait', detail: 'Aguardando' },
-    { key: 'ral', label: '2. Coleta RAL (Grafana)', state: 'wait', detail: 'Aguardando' },
-    { key: 'rec', label: '3. Coleta REC (Grafana)', state: 'wait', detail: 'Aguardando' },
-    { key: 'send', label: '4. Envio ao Portal', state: 'wait', detail: 'Aguardando' },
-    { key: 'db', label: '5. Espelhamento no Banco', state: 'wait', detail: 'Aguardando' },
+    { key: 'conn', label: '1. Conectado', state: 'wait', detail: 'Aguardando' },
+    { key: 'base', label: '2. Base salva', state: 'wait', detail: 'Aguardando' },
+    { key: 'send', label: '3. Conectado com o servidor', state: 'wait', detail: 'Aguardando' },
+    { key: 'db', label: '4. Grafana atualizado', state: 'wait', detail: 'Aguardando' },
   ];
   await chrome.storage.local.set({ pipelineSteps: steps });
   return steps;
@@ -607,15 +606,15 @@ async function runCollection(manual = false, requestUid = null, preferredOrigin 
     await setBadge('...', '#f59e0b', 'Coletando dados do Grafana...');
     await setPipe('conn', 'run', 'Testando VPN / Grafana...');
 
-    // 1. Verifica acesso ao Grafana na VPN
+    // 1. Verifica acesso ao Grafana na VPN / rede interna
     try {
       const ping = await fetchWithTimeout(`${GRAFANA_BASE}/api/health`, { method: 'GET', cache: 'no-store' }, 8000);
       logs.push(`GET /api/health -> ${ping.status}`);
-      await setPipe('conn', 'ok', `Grafana acessível (${formatTimeBr()})`);
+      await setPipe('conn', 'ok', `10.10.62.42:3000 (${formatTimeBr()})`);
     } catch (netErr) {
-      const msg = 'Sem acesso ao Grafana (10.10.62.42:3000). Conecte a VPN corporativa.';
+      const msg = 'Sem acesso ao Grafana (10.10.62.42:3000). Conecte a VPN ou rede da empresa.';
       logs.push(`ERRO VPN: ${netErr?.message || msg}`);
-      await setPipe('conn', 'err', 'Sem acesso VPN');
+      await setPipe('conn', 'err', 'Sem acesso');
       if (requestUid) {
         await reportSyncProgress(requestUid, { action: 'release' }, cfg, preferredOrigin);
       }
@@ -631,8 +630,8 @@ async function runCollection(manual = false, requestUid = null, preferredOrigin 
       return { ok: false, error: msg };
     }
 
-    // 2. Coleta RAL (prioriza aba aberta na máquina)
-    await setPipe('ral', 'run', 'Lendo total-ral-rre...');
+    // 2. Abre / lê as páginas RAL e REC e salva base local
+    await setPipe('base', 'run', 'Lendo páginas RAL e REC...');
     if (requestUid) {
       await reportSyncProgress(requestUid, {
         step_code: 'collecting_ral',
@@ -640,10 +639,7 @@ async function runCollection(manual = false, requestUid = null, preferredOrigin 
       }, cfg, preferredOrigin);
     }
     const ralRes = await collectSourcePreferringOpenTab(GRAFANA_SOURCES[0], logs);
-    await setPipe('ral', ralRes.rows.length > 0 ? 'ok' : 'err', `${ralRes.rows.length} linhas RAL`);
 
-    // 3. Coleta REC (prioriza aba aberta na máquina)
-    await setPipe('rec', 'run', 'Lendo total-rec-rre...');
     if (requestUid) {
       await reportSyncProgress(requestUid, {
         step_code: 'collecting_rec',
@@ -651,7 +647,6 @@ async function runCollection(manual = false, requestUid = null, preferredOrigin 
       }, cfg, preferredOrigin);
     }
     const recRes = await collectSourcePreferringOpenTab(GRAFANA_SOURCES[1], logs);
-    await setPipe('rec', recRes.rows.length > 0 ? 'ok' : 'err', `${recRes.rows.length} linhas REC`);
 
     const cfCounts = {};
     extractCfCountsFromRows(ralRes.rows, 'RAL', cfCounts);
@@ -660,6 +655,7 @@ async function runCollection(manual = false, requestUid = null, preferredOrigin 
     if (ralRes.rows.length === 0 && recRes.rows.length === 0 && Object.keys(cfCounts).length === 0) {
       const warn = 'Nenhuma linha ou contagem extraída dos painéis RAL/REC do Grafana.';
       logs.push(`AVISO: ${warn}`);
+      await setPipe('base', 'err', '0 linhas extraídas');
       if (requestUid) {
         await reportSyncProgress(requestUid, { action: 'error', error: warn }, cfg, preferredOrigin);
       }
@@ -674,9 +670,10 @@ async function runCollection(manual = false, requestUid = null, preferredOrigin 
       await setBadge('0', '#f59e0b', warn);
       return { ok: false, error: warn };
     }
+    await setPipe('base', 'ok', `RAL ${ralRes.rows.length} · REC ${recRes.rows.length}`);
 
-    // 4. Envia ao portal
-    await setPipe('send', 'run', 'Enviando para o portal...');
+    // 3. Conecta e envia ao servidor do portal
+    await setPipe('send', 'run', 'Conectando com o servidor...');
     if (requestUid) {
       await reportSyncProgress(requestUid, {
         step_code: 'saving',
@@ -703,14 +700,14 @@ async function runCollection(manual = false, requestUid = null, preferredOrigin 
       throw new Error(errMsg);
     }
 
-    await setPipe('send', 'ok', `HTTP ${ingestRes.status} enviado`);
+    await setPipe('send', 'ok', `HTTP ${ingestRes.status} OK`);
     const data = ingestRes.data || {};
     const finalCounts = data.counts || { ral: 0, rec: 0, qual: 0 };
     const total = (finalCounts.ral || 0) + (finalCounts.rec || 0) + (finalCounts.qual || 0);
     const cfsList = data.cfs_collected || Object.keys(cfCounts);
     const nowStr = formatNowBr();
 
-    await setPipe('db', 'ok', `Espelhado (${cfsList.length} CFs · ${data.saved_at || formatTimeBr()})`);
+    await setPipe('db', 'ok', `${cfsList.length} CFs · ${data.saved_at || formatTimeBr()}`);
     await chrome.storage.local.set({
       statusKey: 'ok',
       statusLabel: 'SINCRONIZADO',
