@@ -207,6 +207,7 @@ export interface UserNote {
   title: string;
   responsible_name: string;
   content: string;
+  due_date?: string | null;
   created_at: string;
   updated_at: string;
 }

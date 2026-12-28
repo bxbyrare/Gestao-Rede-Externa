@@ -49,7 +49,15 @@ const emptyNoteForm = {
   title: '',
   responsible_name: '',
   content: '',
+  due_date: '',
 };
+
+function formatNoteDueDateBr(isoDate?: string | null): string {
+  if (!isoDate) return '';
+  const parts = isoDate.slice(0, 10).split('-');
+  if (parts.length !== 3) return isoDate;
+  return `${parts[2]}/${parts[1]}/${parts[0]}`;
+}
 
 async function copyTextToClipboard(text: string): Promise<boolean> {
   try {
@@ -328,6 +336,7 @@ export default function WorkspacePage() {
       title: '',
       responsible_name: defaultResponsible === 'Sem responsável' ? '' : defaultResponsible,
       content: '',
+      due_date: '',
     });
     setNoteError(null);
     setNoteModalOpen(true);
@@ -339,6 +348,7 @@ export default function WorkspacePage() {
       title: n.title || '',
       responsible_name: n.responsible_name || '',
       content: n.content || '',
+      due_date: n.due_date || '',
     });
     setNoteError(null);
     setNoteModalOpen(true);
@@ -375,7 +385,8 @@ export default function WorkspacePage() {
 
   function formatSingleNoteText(n: UserNote) {
     const resp = (n.responsible_name || '').trim() || 'Sem responsável';
-    const header = n.title?.trim() ? `[${resp}] ${n.title.trim()}` : `[${resp}]`;
+    const duePart = n.due_date ? ` · Prazo: ${formatNoteDueDateBr(n.due_date)}` : '';
+    const header = n.title?.trim() ? `[${resp}] ${n.title.trim()}${duePart}` : `[${resp}]${duePart}`;
     return [header, n.content?.trim() || ''].filter(Boolean).join('\n');
   }
 
@@ -395,8 +406,10 @@ export default function WorkspacePage() {
       .map(([resp, items]) => {
         const body = items
           .map((n) => {
-            const titlePart = n.title?.trim() ? `*${n.title.trim()}*\n` : '';
-            return `${titlePart}${n.content?.trim() || ''}`.trim();
+            const titlePart = n.title?.trim() ? `*${n.title.trim()}*` : '';
+            const duePart = n.due_date ? `Prazo: ${formatNoteDueDateBr(n.due_date)}` : '';
+            const metaLine = [titlePart, duePart].filter(Boolean).join(' · ');
+            return [metaLine, n.content?.trim() || ''].filter(Boolean).join('\n');
           })
           .filter(Boolean)
           .join('\n---\n');
@@ -890,8 +903,10 @@ export default function WorkspacePage() {
                 const groupCopyText = `📌 ${respName} (${respNotes.length})\n` +
                   respNotes
                     .map((n) => {
-                      const titlePart = n.title?.trim() ? `*${n.title.trim()}*\n` : '';
-                      return `${titlePart}${n.content?.trim() || ''}`.trim();
+                      const titlePart = n.title?.trim() ? `*${n.title.trim()}*` : '';
+                      const duePart = n.due_date ? `Prazo: ${formatNoteDueDateBr(n.due_date)}` : '';
+                      const metaLine = [titlePart, duePart].filter(Boolean).join(' · ');
+                      return [metaLine, n.content?.trim() || ''].filter(Boolean).join('\n');
                     })
                     .filter(Boolean)
                     .join('\n---\n');
@@ -949,9 +964,16 @@ export default function WorkspacePage() {
                                 <span className="px-2 py-0.5 rounded bg-slate-800 text-[11px] font-semibold text-slate-200 border border-white/10">
                                   {n.responsible_name?.trim() || 'Sem responsável'}
                                 </span>
-                                <span className="text-[11px] text-slate-500">
-                                  {n.updated_at || n.created_at}
-                                </span>
+                                <div className="flex items-center gap-2 flex-wrap justify-end">
+                                  {n.due_date && (
+                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-500/10 border border-amber-500/30 text-[11px] font-semibold text-amber-300">
+                                      <Clock className="w-3 h-3" /> {formatNoteDueDateBr(n.due_date)}
+                                    </span>
+                                  )}
+                                  <span className="text-[11px] text-slate-500">
+                                    {n.updated_at || n.created_at}
+                                  </span>
+                                </div>
                               </div>
                               {n.title?.trim() && (
                                 <h4 className="font-bold text-sm text-slate-100">{n.title}</h4>
@@ -1024,9 +1046,16 @@ export default function WorkspacePage() {
                         <span className="px-2 py-0.5 rounded bg-slate-800 text-[11px] font-semibold text-slate-200 border border-white/10">
                           {n.responsible_name?.trim() || 'Sem responsável'}
                         </span>
-                        <span className="text-[11px] text-slate-500">
-                          {n.updated_at || n.created_at}
-                        </span>
+                        <div className="flex items-center gap-2 flex-wrap justify-end">
+                          {n.due_date && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-500/10 border border-amber-500/30 text-[11px] font-semibold text-amber-300">
+                              <Clock className="w-3 h-3" /> {formatNoteDueDateBr(n.due_date)}
+                            </span>
+                          )}
+                          <span className="text-[11px] text-slate-500">
+                            {n.updated_at || n.created_at}
+                          </span>
+                        </div>
                       </div>
                       {n.title?.trim() && (
                         <h4 className="font-bold text-sm text-slate-100">{n.title}</h4>
@@ -1279,20 +1308,30 @@ export default function WorkspacePage() {
           </div>
         )}
         <div className="space-y-4">
-          <Field label="Responsável (para organizar suas notas)">
-            <Input
-              list="note-responsibles-list"
-              value={noteForm.responsible_name}
-              onChange={(e) => setNoteForm((f) => ({ ...f, responsible_name: e.target.value }))}
-              placeholder="Selecione ou digite o nome do responsável..."
-              className="bg-[#090D16] border-white/10 text-slate-100"
-            />
-            <datalist id="note-responsibles-list">
-              {responsibleSuggestions.map((name) => (
-                <option key={name} value={name} />
-              ))}
-            </datalist>
-          </Field>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <Field label="Responsável (para organizar suas notas)">
+              <Input
+                list="note-responsibles-list"
+                value={noteForm.responsible_name}
+                onChange={(e) => setNoteForm((f) => ({ ...f, responsible_name: e.target.value }))}
+                placeholder="Selecione ou digite o nome do responsável..."
+                className="bg-[#090D16] border-white/10 text-slate-100"
+              />
+              <datalist id="note-responsibles-list">
+                {responsibleSuggestions.map((name) => (
+                  <option key={name} value={name} />
+                ))}
+              </datalist>
+            </Field>
+            <Field label="Prazo (opcional)">
+              <Input
+                type="date"
+                value={noteForm.due_date}
+                onChange={(e) => setNoteForm((f) => ({ ...f, due_date: e.target.value }))}
+                className="bg-[#090D16] border-white/10 text-slate-100"
+              />
+            </Field>
+          </div>
 
           <Field label="Título / Assunto (opcional)">
             <Input
