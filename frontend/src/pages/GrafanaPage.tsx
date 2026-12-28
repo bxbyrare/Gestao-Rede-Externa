@@ -14,7 +14,6 @@ import {
   FileSpreadsheet,
   Layers,
   LayoutGrid,
-  Link2,
   MapPin,
   MoreHorizontal,
   Pencil,
@@ -25,7 +24,6 @@ import {
   Sparkles,
   Tag,
   Ticket,
-  Unlink,
   Upload,
   UserCheck,
   UserPlus,
@@ -182,31 +180,6 @@ interface RalTimelineItem {
   cliente?: string;
   abertura_raw: string;
   elapsed_minutes: number | null;
-}
-
-interface LinkedEventItem {
-  id: number;
-  ticket_key: string;
-  ticket_type: QueueType;
-  ticket_number: string;
-  cf: string;
-  regional: string;
-  designation: string;
-  cliente: string;
-  is_qualidade: boolean;
-  abertura_raw: string;
-  status_andamento: string;
-  responsible_name: string;
-  sla_status: string;
-  sla_label: string;
-}
-
-interface LinkedEvent {
-  id: number;
-  title: string;
-  created_by: string;
-  created_at: string;
-  items: LinkedEventItem[];
 }
 
 type QueueType = 'RAL' | 'REC' | 'QUALIDADE';
@@ -475,9 +448,6 @@ export default function GrafanaPage() {
 
   // Buscador estilo Google para Sanadas
   const [globalClearedQuery, setGlobalClearedQuery] = useState('');
-  const [linkedEvents, setLinkedEvents] = useState<LinkedEvent[]>([]);
-  const [linkEventTitle, setLinkEventTitle] = useState('');
-  const [linkingEvents, setLinkingEvents] = useState(false);
   const [globalClearedLoading, setGlobalClearedLoading] = useState(false);
   const [globalActiveResults, setGlobalActiveResults] = useState<GrafanaTicket[] | null>(null);
   const [globalClearedResults, setGlobalClearedResults] = useState<ClearedTicket[] | null>(null);
@@ -622,20 +592,10 @@ export default function GrafanaPage() {
     }
   }, []);
 
-  const fetchLinkedEvents = useCallback(async () => {
-    try {
-      const res = await api.get<{ events: LinkedEvent[] }>('/api/grafana/linked-events');
-      setLinkedEvents(Array.isArray(res?.events) ? res.events : []);
-    } catch {
-      // ignora erro silenciosamente
-    }
-  }, []);
-
   useEffect(() => {
     fetchDashboard();
     fetchPeople();
-    fetchLinkedEvents();
-  }, [fetchDashboard, fetchPeople, fetchLinkedEvents]);
+  }, [fetchDashboard, fetchPeople]);
 
   const handleAutoRefresh = useCallback(async () => {
     try {
@@ -1002,43 +962,6 @@ export default function GrafanaPage() {
     setSelectedTicketIds((prev) =>
       prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
     );
-  }
-
-  async function handleCreateLinkedEvent() {
-    if (selectedTicketIds.length < 2) return;
-    setLinkingEvents(true);
-    try {
-      await api.post('/api/grafana/linked-events', {
-        ticket_ids: selectedTicketIds,
-        title: linkEventTitle.trim(),
-      });
-      setSelectedTicketIds([]);
-      setLinkEventTitle('');
-      await fetchLinkedEvents();
-    } catch (err) {
-      console.error('Erro ao ligar falhas:', err);
-    } finally {
-      setLinkingEvents(false);
-    }
-  }
-
-  async function handleDeleteLinkedEvent(eventId: number) {
-    if (!confirm('Desligar todas as falhas deste evento?')) return;
-    try {
-      await api.delete(`/api/grafana/linked-events/${eventId}`);
-      await fetchLinkedEvents();
-    } catch (err) {
-      console.error('Erro ao desligar evento:', err);
-    }
-  }
-
-  async function handleUnlinkEventItem(eventId: number, ticketKey: string) {
-    try {
-      await api.post(`/api/grafana/linked-events/${eventId}/unlink`, { ticket_key: ticketKey });
-      await fetchLinkedEvents();
-    } catch (err) {
-      console.error('Erro ao remover falha do evento:', err);
-    }
   }
 
   async function handleBulkAssociate(person: PersonOption | null) {
@@ -2319,131 +2242,6 @@ export default function GrafanaPage() {
         )}
       </div>
 
-      {/* Eventos com Falhas Ligadas na parte superior */}
-      {linkedEvents.length > 0 && (
-        <div className="space-y-2.5">
-          <div className="flex items-center justify-between gap-2 px-1">
-            <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-indigo-300">
-              <Link2 className="w-4 h-4 text-indigo-400" />
-              Eventos com Falhas Ligadas ({linkedEvents.length})
-            </div>
-          </div>
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-            {linkedEvents.map((ev) => {
-              const count = ev.items.length;
-              const eventSummaryText =
-                `🔗 EVENTO COM ${count} FALHAS LIGADAS${ev.title ? ` — ${ev.title}` : ''}\n` +
-                ev.items
-                  .map(
-                    (it) =>
-                      `• ${it.ticket_type}-${it.ticket_number} (${it.cf}) | ${it.status_andamento} | ${it.designation || it.cliente || '-'}${it.responsible_name ? ` | ${it.responsible_name}` : ''}`
-                  )
-                  .join('\n');
-              return (
-                <div
-                  key={ev.id}
-                  className="rounded-2xl border border-indigo-500/40 bg-[#0d1221]/95 p-4 space-y-3 shadow-lg"
-                >
-                  <div className="flex items-start justify-between gap-2 flex-wrap">
-                    <div className="space-y-1">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-extrabold uppercase bg-indigo-500/20 border border-indigo-400/40 text-indigo-200">
-                          <Link2 className="w-3 h-3" />
-                          Evento com {count} {count === 1 ? 'falha ligada' : 'falhas ligadas'}
-                        </span>
-                        {ev.title && (
-                          <span className="text-xs font-bold text-white">{ev.title}</span>
-                        )}
-                      </div>
-                      <div className="text-[11px] text-slate-400">
-                        Ligado por {ev.created_by || 'Operador'} · {ev.created_at}
-                      </div>
-                    </div>
-
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => copyText(`linked-ev-${ev.id}`, eventSummaryText)}
-                        className="px-2.5 py-1 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-[11px] font-semibold text-slate-200 inline-flex items-center gap-1 cursor-pointer"
-                      >
-                        {copiedId === `linked-ev-${ev.id}` ? (
-                          <>
-                            <Check className="w-3 h-3 text-emerald-400" /> Copiado
-                          </>
-                        ) : (
-                          <>
-                            <Copy className="w-3 h-3" /> Copiar
-                          </>
-                        )}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteLinkedEvent(ev.id)}
-                        className="px-2.5 py-1 rounded-lg bg-red-500/15 hover:bg-red-500/25 border border-red-500/35 text-[11px] font-semibold text-red-300 inline-flex items-center gap-1 cursor-pointer"
-                        title="Desligar evento"
-                      >
-                        <Unlink className="w-3 h-3" /> Desligar
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    {ev.items.map((it) => (
-                      <div
-                        key={it.ticket_key}
-                        onClick={() => {
-                          setPendingFocusTicketId(it.id);
-                          handleSelectQueue(it.cf, it.is_qualidade ? 'QUALIDADE' : it.ticket_type);
-                        }}
-                        className="rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 p-2.5 space-y-1 cursor-pointer transition"
-                      >
-                        <div className="flex items-center justify-between gap-1.5">
-                          <div className="flex items-center gap-1.5 min-w-0">
-                            <span className="px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-300 text-[10px] font-bold">
-                              {it.cf}
-                            </span>
-                            <span className="text-xs font-extrabold text-white truncate">
-                              {it.ticket_type}-{it.ticket_number}
-                            </span>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleUnlinkEventItem(ev.id, it.ticket_key);
-                            }}
-                            title="Remover falha deste evento"
-                            className="p-0.5 rounded text-slate-400 hover:text-red-300 hover:bg-red-500/15"
-                          >
-                            <X className="w-3 h-3" />
-                          </button>
-                        </div>
-                        <div className="text-[11px] text-slate-300 truncate">
-                          {it.designation || it.cliente || '-'}
-                        </div>
-                        <div className="flex items-center justify-between gap-1 text-[10px]">
-                          <span className="text-slate-400 truncate">
-                            {it.status_andamento}
-                            {it.responsible_name ? ` · ${it.responsible_name}` : ''}
-                          </span>
-                          <span
-                            className={`font-semibold shrink-0 ${
-                              it.sla_status === 'overdue' ? 'text-red-400' : 'text-emerald-400'
-                            }`}
-                          >
-                            {it.sla_label}
-                          </span>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      )}
-
       {/* Top KPI Cards */}
       <div className="grafana-board-contrast grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5">
         {(isMyAreasFiltered
@@ -3161,54 +2959,6 @@ export default function GrafanaPage() {
                   <LayoutGrid className="w-4 h-4" />
                 </button>
               </div>
-
-              {selectedTicketIds.length > 0 && (
-                <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl bg-indigo-500/15 border border-indigo-500/35 text-xs">
-                  <div className="flex items-center gap-2 text-indigo-200 font-semibold">
-                    <Link2 className="w-4 h-4 text-indigo-400 shrink-0" />
-                    <span>
-                      {selectedTicketIds.length}{' '}
-                      {selectedTicketIds.length === 1
-                        ? 'falha selecionada — selecione mais uma para ligar em um evento'
-                        : 'falhas selecionadas'}
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-2 flex-wrap">
-                    {selectedTicketIds.length >= 2 && (
-                      <>
-                        <input
-                          type="text"
-                          value={linkEventTitle}
-                          onChange={(e) => setLinkEventTitle(e.target.value)}
-                          placeholder="Nome do evento (opcional)"
-                          className="h-8 px-2.5 rounded-lg bg-[#0d111a] border border-white/15 text-xs text-white placeholder-slate-400 focus:outline-none focus:border-indigo-400"
-                        />
-                        <button
-                          type="button"
-                          onClick={handleCreateLinkedEvent}
-                          disabled={linkingEvents}
-                          className="h-8 px-3 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                        >
-                          <Link2 className="w-3.5 h-3.5" />
-                          {linkingEvents
-                            ? 'Ligando...'
-                            : `Ligar Falhas (${selectedTicketIds.length})`}
-                        </button>
-                      </>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSelectedTicketIds([]);
-                        setLinkEventTitle('');
-                      }}
-                      className="h-8 px-2.5 rounded-lg bg-white/5 hover:bg-white/10 text-slate-300 font-semibold cursor-pointer"
-                    >
-                      Limpar
-                    </button>
-                  </div>
-                </div>
-              )}
 
               {showFilterBar && (
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
