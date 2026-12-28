@@ -712,6 +712,44 @@ export default function GrafanaPage() {
     return () => document.removeEventListener('mousedown', handleOutsideClick);
   }, []);
 
+  async function triggerLocalBridgeSync(requestUid?: string): Promise<{ handled: boolean; ok: boolean; error?: string }> {
+    return new Promise((resolve) => {
+      const reqId = `sync_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      let detected = false;
+      let settled = false;
+
+      const finish = (res: { handled: boolean; ok: boolean; error?: string }) => {
+        if (settled) return;
+        settled = true;
+        window.removeEventListener('message', onMsg);
+        clearTimeout(pingTimer);
+        clearTimeout(collectTimer);
+        resolve(res);
+      };
+
+      const onMsg = (ev: MessageEvent) => {
+        if (ev.source !== window || !ev.data || typeof ev.data !== 'object') return;
+        if (ev.data.type === 'GESTAO_EXTERNA_PONG') {
+          detected = true;
+          clearTimeout(pingTimer);
+          window.postMessage({ type: 'GESTAO_EXTERNA_COLLECT_NOW', reqId, requestUid }, window.location.origin);
+        } else if (ev.data.type === 'GESTAO_EXTERNA_COLLECT_DONE' && ev.data.reqId === reqId) {
+          finish({ handled: true, ok: Boolean(ev.data.ok), error: ev.data.error || undefined });
+        }
+      };
+
+      window.addEventListener('message', onMsg);
+      const pingTimer = window.setTimeout(() => {
+        if (!detected) finish({ handled: false, ok: false });
+      }, 500);
+      const collectTimer = window.setTimeout(() => {
+        finish({ handled: detected, ok: false, error: 'Tempo esgotado na coleta local.' });
+      }, 30000);
+
+      window.postMessage({ type: 'GESTAO_EXTERNA_PING' }, window.location.origin);
+    });
+  }
+
   async function handleManualSync() {
     setSyncing(true);
     setSyncNotice(null);
@@ -721,42 +759,94 @@ export default function GrafanaPage() {
       status: 'collecting',
       requested_by: 'Você',
       requested_time: nowTime,
-      step_message: 'Coletando diretamente de 10.10.62.42:3000 (RAL e REC)...',
+      step_message: 'Conectando em 10.10.62.42:3000 (RAL e REC)...',
     });
     try {
-      const res = await api.post<{
+      type DirectSyncResponse = {
         success: boolean;
         last_sync_at?: string;
         last_sync_by?: string;
         counts?: { ral: number; rec: number; qual: number };
+        unreachable?: boolean;
         error?: string;
-      }>('/api/grafana/sync');
+      };
+      // 1. Tenta coleta direta pelo servidor (funciona se o servidor estiver na rede da empresa/VPN)
+      const directRes: DirectSyncResponse = await api
+        .post<DirectSyncResponse>('/api/grafana/sync')
+        .catch((err: any): DirectSyncResponse => ({
+          success: false,
+          unreachable: err?.status === 503,
+          error: err?.message || 'Sem rota direta do servidor para 10.10.62.42:3000.',
+        }));
 
-      if (res?.success) {
+      if (directRes?.success) {
         const doneTime = new Date().toLocaleTimeString('pt-BR');
         setSyncFlow({
           request_uid: 'web_direct',
           status: 'completed',
-          requested_by: res.last_sync_by || 'Você',
+          requested_by: directRes.last_sync_by || 'Você',
           requested_time: nowTime,
           completed_time: doneTime,
-          ral_count: res.counts?.ral ?? 0,
-          rec_count: res.counts?.rec ?? 0,
-          qual_count: res.counts?.qual ?? 0,
-          step_message: `Espelhado com sucesso às ${doneTime}`,
+          ral_count: directRes.counts?.ral ?? 0,
+          rec_count: directRes.counts?.rec ?? 0,
+          qual_count: directRes.counts?.qual ?? 0,
+          step_message: `Atualizado às ${doneTime}`,
         });
         await fetchDashboard(true);
         if (selectedCf) await fetchTickets(selectedCf, selectedQueue);
-      } else {
-        setSyncFlow((prev) =>
-          prev
-            ? { ...prev, status: 'error', error_message: res?.error || 'Falha ao coletar do Grafana.' }
-            : null
-        );
-        setSyncNotice(res?.error || 'Falha ao coletar dados do Grafana (10.10.62.42:3000).');
+        return;
       }
+
+      // 2. Se o servidor na nuvem não tem rota direta (IP interno), aciona máquinas logadas na VPN / rede da empresa
+      const reqRes = await api.post<{ success: boolean; request: any }>('/api/grafana/sync-request').catch(() => null);
+      const reqObj = reqRes?.request || null;
+      const requestUid: string | undefined = reqObj?.request_uid;
+
+      const localPromise = triggerLocalBridgeSync(requestUid);
+
+      if (requestUid) {
+        setSyncFlow({
+          ...(reqObj || {}),
+          status: 'collecting',
+          step_message: 'Aguardando máquina na VPN / rede da empresa coletar 10.10.62.42:3000...',
+        });
+
+        let finished = false;
+        const startedAt = Date.now();
+        while (!finished && Date.now() - startedAt < 35000) {
+          await new Promise((r) => setTimeout(r, 1500));
+          const stRes = await api.get<{ request: any }>(`/api/grafana/sync-request/${encodeURIComponent(requestUid)}`).catch(() => null);
+          const st = stRes?.request;
+          if (st) {
+            setSyncFlow(st);
+            if (st.status === 'completed') {
+              finished = true;
+              await fetchDashboard(true);
+              if (selectedCf) await fetchTickets(selectedCf, selectedQueue);
+              return;
+            }
+            if (st.status === 'error') {
+              finished = true;
+              setSyncNotice(st.error_message || 'Erro ao coletar dados do Grafana.');
+              return;
+            }
+          }
+        }
+      }
+
+      const localRes = await localPromise;
+      if (localRes.handled && localRes.ok) {
+        await fetchDashboard(true);
+        if (selectedCf) await fetchTickets(selectedCf, selectedQueue);
+        return;
+      }
+
+      const msg =
+        'Nenhuma máquina conectada à VPN ou rede da empresa respondeu. Mantenha uma máquina com acesso a 10.10.62.42:3000 ativa ou use Atualizar Base Manual.';
+      setSyncFlow((prev) => (prev ? { ...prev, status: 'error', error_message: msg } : null));
+      setSyncNotice(msg);
     } catch (err: any) {
-      const msg = err?.message || 'Não foi possível conectar diretamente a http://10.10.62.42:3000.';
+      const msg = err?.message || 'Falha ao atualizar o painel Grafana.';
       setSyncFlow((prev) => (prev ? { ...prev, status: 'error', error_message: msg } : null));
       setSyncNotice(msg);
     } finally {
