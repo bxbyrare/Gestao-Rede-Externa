@@ -293,54 +293,6 @@ function getStatusBadgeInlineStyle(st: StatusStyleConfig): CSSProperties {
   } as CSSProperties;
 }
 
-function formatCountdown(sec: number): string {
-  const s = Math.max(0, sec);
-  const m = Math.floor(s / 60);
-  const r = s % 60;
-  return `${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
-}
-
-function GrafanaCountdownBadge({
-  syncSeconds,
-  syncTick,
-  onRefresh,
-}: {
-  syncSeconds: number;
-  syncTick: number;
-  onRefresh: () => void;
-}) {
-  const [sec, setSec] = useState(syncSeconds);
-  const onRefreshRef = useRef(onRefresh);
-
-  useEffect(() => {
-    onRefreshRef.current = onRefresh;
-  }, [onRefresh]);
-
-  useEffect(() => {
-    setSec(syncSeconds);
-  }, [syncSeconds, syncTick]);
-
-  useEffect(() => {
-    const timer = window.setInterval(() => {
-      setSec((prev) => (prev <= 1 ? 0 : prev - 1));
-    }, 1000);
-    return () => clearInterval(timer);
-  }, []);
-
-  useEffect(() => {
-    if (sec === 0) {
-      onRefreshRef.current();
-      setSec(300);
-    }
-  }, [sec]);
-
-  return (
-    <span>
-      Auto-atualização em <strong className="text-emerald-400 font-mono">{formatCountdown(sec)}</strong>
-    </span>
-  );
-}
-
 function getCountTone(count: number, type: QueueType): string {
   if (count === 0) return 'bg-white/[0.03] border-white/5 text-slate-500';
   if (type === 'QUALIDADE') {
@@ -409,8 +361,6 @@ export default function GrafanaPage() {
     interval_seconds: 300,
     seconds_to_next: 300,
   });
-  const [syncSeconds, setSyncSeconds] = useState(300);
-  const [syncTick, setSyncTick] = useState(0);
   const [serverTime, setServerTime] = useState('');
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
   const [syncFlow, setSyncFlow] = useState<{
@@ -547,8 +497,6 @@ export default function GrafanaPage() {
       setClearedTotal(data.cleared_total || 0);
       if (data.sync) {
         setSyncMeta(data.sync);
-        setSyncSeconds(data.sync.seconds_to_next ?? 300);
-        setSyncTick((n) => n + 1);
       }
       if (data.server_time_brt) setServerTime(data.server_time_brt);
     } catch (err) {
@@ -597,12 +545,7 @@ export default function GrafanaPage() {
     fetchPeople();
   }, [fetchDashboard, fetchPeople]);
 
-  const handleAutoRefresh = useCallback(async () => {
-    try {
-      await api.post('/api/grafana/sync');
-    } catch {
-      // Se o servidor estiver fora da rede interna, apenas recarrega o painel atual
-    }
+  const handleAutoRefresh = useCallback(() => {
     fetchDashboard(true);
     if (selectedCf) fetchTickets(selectedCf, selectedQueue);
     if (showCleared) fetchCleared(clearedSearch);
@@ -1735,8 +1678,6 @@ export default function GrafanaPage() {
                   </span>
                 </>
               )}
-              <span className="text-slate-500">•</span>
-              <GrafanaCountdownBadge syncSeconds={syncSeconds} syncTick={syncTick} onRefresh={handleAutoRefresh} />
               {syncMeta.manual_override_active && (
                 <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-amber-500/15 border border-amber-400/40 text-amber-200 font-semibold">
                   <Database className="w-3 h-3" />
