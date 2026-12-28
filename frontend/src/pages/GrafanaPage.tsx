@@ -14,6 +14,7 @@ import {
   FileSpreadsheet,
   Layers,
   LayoutGrid,
+  Link2,
   MapPin,
   MoreHorizontal,
   Pencil,
@@ -24,6 +25,7 @@ import {
   Sparkles,
   Tag,
   Ticket,
+  Unlink,
   Upload,
   UserCheck,
   UserPlus,
@@ -180,6 +182,15 @@ interface RalTimelineItem {
   cliente?: string;
   abertura_raw: string;
   elapsed_minutes: number | null;
+}
+
+interface LinkedEvent {
+  id: number;
+  title: string;
+  created_by: string;
+  created_at: string;
+  ticket_ids: number[];
+  ticket_keys: string[];
 }
 
 type QueueType = 'RAL' | 'REC' | 'QUALIDADE';
@@ -448,6 +459,8 @@ export default function GrafanaPage() {
 
   // Buscador estilo Google para Sanadas
   const [globalClearedQuery, setGlobalClearedQuery] = useState('');
+  const [linkedEvents, setLinkedEvents] = useState<LinkedEvent[]>([]);
+  const [linkingEvents, setLinkingEvents] = useState(false);
   const [globalClearedLoading, setGlobalClearedLoading] = useState(false);
   const [globalActiveResults, setGlobalActiveResults] = useState<GrafanaTicket[] | null>(null);
   const [globalClearedResults, setGlobalClearedResults] = useState<ClearedTicket[] | null>(null);
@@ -592,10 +605,20 @@ export default function GrafanaPage() {
     }
   }, []);
 
+  const fetchLinkedEvents = useCallback(async () => {
+    try {
+      const res = await api.get<{ events: LinkedEvent[] }>('/api/grafana/linked-events');
+      setLinkedEvents(Array.isArray(res?.events) ? res.events : []);
+    } catch {
+      // ignora erro silenciosamente
+    }
+  }, []);
+
   useEffect(() => {
     fetchDashboard();
     fetchPeople();
-  }, [fetchDashboard, fetchPeople]);
+    fetchLinkedEvents();
+  }, [fetchDashboard, fetchPeople, fetchLinkedEvents]);
 
   const handleAutoRefresh = useCallback(async () => {
     try {
@@ -962,6 +985,31 @@ export default function GrafanaPage() {
     setSelectedTicketIds((prev) =>
       prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
     );
+  }
+
+  async function handleCreateLinkedEvent() {
+    if (selectedTicketIds.length < 2) return;
+    setLinkingEvents(true);
+    try {
+      await api.post('/api/grafana/linked-events', {
+        ticket_ids: selectedTicketIds,
+      });
+      setSelectedTicketIds([]);
+      await fetchLinkedEvents();
+    } catch (err) {
+      console.error('Erro ao ligar falhas:', err);
+    } finally {
+      setLinkingEvents(false);
+    }
+  }
+
+  async function handleUnlinkEventItem(eventId: number, ticketKey: string) {
+    try {
+      await api.post(`/api/grafana/linked-events/${eventId}/unlink`, { ticket_key: ticketKey });
+      await fetchLinkedEvents();
+    } catch (err) {
+      console.error('Erro ao desligar falha:', err);
+    }
   }
 
   async function handleBulkAssociate(person: PersonOption | null) {
@@ -1485,6 +1533,17 @@ export default function GrafanaPage() {
   const myAreaSet = useMemo(() => new Set(myAreas), [myAreas]);
   const isMyAreasFiltered = myAreasActive && myAreas.length > 0;
 
+  const ticketLinkMap = useMemo(() => {
+    const map = new Map<string, { event: LinkedEvent; groupNumber: number }>();
+    linkedEvents.forEach((ev, idx) => {
+      const groupNumber = idx + 1;
+      (ev.ticket_keys || []).forEach((tkey) => {
+        map.set(tkey, { event: ev, groupNumber });
+      });
+    });
+    return map;
+  }, [linkedEvents]);
+
   const filteredTickets = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
     const isAggregateScope =
@@ -1513,6 +1572,14 @@ export default function GrafanaPage() {
     });
 
     list.sort((a, b) => {
+      const linkA = ticketLinkMap.get(a.ticket_key);
+      const linkB = ticketLinkMap.get(b.ticket_key);
+      if (linkA && !linkB) return -1;
+      if (!linkA && linkB) return 1;
+      if (linkA && linkB && linkA.event.id !== linkB.event.id) {
+        return linkB.event.id - linkA.event.id;
+      }
+
       let cmp = 0;
       if (sortField === 'classification') {
         cmp = (a.status_andamento || '').localeCompare(b.status_andamento || '', 'pt-BR');
@@ -1525,7 +1592,7 @@ export default function GrafanaPage() {
     });
 
     return list;
-  }, [tickets, searchTerm, statusFilter, sortField, sortAsc, selectedCf, isMyAreasFiltered, myAreaSet]);
+  }, [tickets, searchTerm, statusFilter, sortField, sortAsc, selectedCf, isMyAreasFiltered, myAreaSet, ticketLinkMap]);
 
   const visibleCfs = useMemo(() => {
     if (!isMyAreasFiltered) return cfs;
@@ -2960,6 +3027,41 @@ export default function GrafanaPage() {
                 </button>
               </div>
 
+              {selectedTicketIds.length > 0 && (
+                <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-red-500/10 border border-red-500/30 text-xs">
+                  <div className="flex items-center gap-2 text-red-400 font-semibold">
+                    <Link2 className="w-4 h-4 shrink-0" />
+                    <span>
+                      {selectedTicketIds.length === 1
+                        ? '1 falha selecionada — selecione mais falhas para interligar'
+                        : `${selectedTicketIds.length} falhas selecionadas para interligar`}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {selectedTicketIds.length >= 2 && (
+                      <button
+                        type="button"
+                        onClick={handleCreateLinkedEvent}
+                        disabled={linkingEvents}
+                        className="h-7 px-3 rounded-lg bg-red-600 hover:bg-red-500 text-white font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 transition"
+                      >
+                        <Link2 className="w-3.5 h-3.5" />
+                        {linkingEvents
+                          ? 'Ligando...'
+                          : `Ligar Falhas (${selectedTicketIds.length})`}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setSelectedTicketIds([])}
+                      className="h-7 px-2.5 rounded-lg bg-white/5 hover:bg-white/10 text-slate-300 font-semibold cursor-pointer"
+                    >
+                      Limpar
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {showFilterBar && (
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                   <div className="flex flex-wrap items-center gap-2">
@@ -3035,8 +3137,23 @@ export default function GrafanaPage() {
                     compactGrid ? 'md:grid-cols-2' : 'md:grid-cols-2 xl:grid-cols-3'
                   } gap-3.5`}
                 >
-                  {filteredTickets.map((t) => {
+                  {filteredTickets.map((t, idx) => {
                     const isSelected = selectedTicketIds.includes(t.id);
+                    const linkInfo = ticketLinkMap.get(t.ticket_key);
+                    const linkEventId = linkInfo?.event.id;
+                    const sameGroup = (otherIdx: number) =>
+                      Boolean(
+                        linkEventId &&
+                          filteredTickets[otherIdx] &&
+                          ticketLinkMap.get(filteredTickets[otherIdx].ticket_key)?.event.id ===
+                            linkEventId
+                      );
+                    const hasRightLink2Col = idx % 2 < 1 && sameGroup(idx + 1);
+                    const hasBottomLink2Col = sameGroup(idx + 2);
+                    const hasRightLink3Col = idx % 3 < 2 && sameGroup(idx + 1);
+                    const hasBottomLink3Col = sameGroup(idx + 3);
+                    const hasBottomLink1Col = sameGroup(idx + 1);
+
                     const hasExtraInfo =
                       Boolean(t.responsible_name) ||
                       Boolean(t.distancia) ||
@@ -3057,13 +3174,95 @@ export default function GrafanaPage() {
                             ? { borderLeftWidth: '4px', borderLeftColor: stStyle.bgHex }
                             : undefined
                         }
-                        className={`group rounded-2xl p-4 bg-[#0d111a] border transition-all flex flex-col justify-between gap-3 cursor-pointer ${
+                        className={`relative group rounded-2xl p-4 bg-[#0d111a] border transition-all flex flex-col justify-between gap-3 cursor-pointer ${
                           isSelected
                             ? 'border-indigo-500 ring-1 ring-indigo-500/40'
+                            : linkInfo
+                            ? 'border-red-500/50 ring-1 ring-red-500/30 shadow-sm'
                             : 'border-white/15 hover:border-white/30 shadow-sm'
                         }`}
                       >
+                        {/* Simbologia de ligação horizontal entre cards (2 cols) */}
+                        {hasRightLink2Col && (
+                          <div
+                            className={`hidden md:flex ${
+                              compactGrid ? '' : 'xl:hidden'
+                            } pointer-events-none absolute -right-[21px] top-1/2 -translate-y-1/2 z-20 items-center justify-center`}
+                            title="Falhas interligadas"
+                          >
+                            <span className="w-7 h-7 rounded-full bg-red-600 text-white shadow-md flex items-center justify-center ring-2 ring-white/90">
+                              <Link2 className="w-4 h-4 stroke-[2.5]" />
+                            </span>
+                          </div>
+                        )}
+                        {/* Simbologia de ligação horizontal entre cards (3 cols) */}
+                        {!compactGrid && hasRightLink3Col && (
+                          <div
+                            className="hidden xl:flex pointer-events-none absolute -right-[21px] top-1/2 -translate-y-1/2 z-20 items-center justify-center"
+                            title="Falhas interligadas"
+                          >
+                            <span className="w-7 h-7 rounded-full bg-red-600 text-white shadow-md flex items-center justify-center ring-2 ring-white/90">
+                              <Link2 className="w-4 h-4 stroke-[2.5]" />
+                            </span>
+                          </div>
+                        )}
+                        {/* Simbologia de ligação vertical entre cards (1 col mobile) */}
+                        {hasBottomLink1Col && (
+                          <div
+                            className="flex md:hidden pointer-events-none absolute -bottom-[21px] left-1/2 -translate-x-1/2 z-20 items-center justify-center"
+                            title="Falhas interligadas"
+                          >
+                            <span className="w-7 h-7 rounded-full bg-red-600 text-white shadow-md flex items-center justify-center ring-2 ring-white/90">
+                              <Link2 className="w-4 h-4 stroke-[2.5] rotate-90" />
+                            </span>
+                          </div>
+                        )}
+                        {/* Simbologia de ligação vertical entre cards (2 cols) */}
+                        {hasBottomLink2Col && (
+                          <div
+                            className={`hidden md:flex ${
+                              compactGrid ? '' : 'xl:hidden'
+                            } pointer-events-none absolute -bottom-[21px] left-1/2 -translate-x-1/2 z-20 items-center justify-center`}
+                            title="Falhas interligadas"
+                          >
+                            <span className="w-7 h-7 rounded-full bg-red-600 text-white shadow-md flex items-center justify-center ring-2 ring-white/90">
+                              <Link2 className="w-4 h-4 stroke-[2.5] rotate-90" />
+                            </span>
+                          </div>
+                        )}
+                        {/* Simbologia de ligação vertical entre cards (3 cols) */}
+                        {!compactGrid && hasBottomLink3Col && (
+                          <div
+                            className="hidden xl:flex pointer-events-none absolute -bottom-[21px] left-1/2 -translate-x-1/2 z-20 items-center justify-center"
+                            title="Falhas interligadas"
+                          >
+                            <span className="w-7 h-7 rounded-full bg-red-600 text-white shadow-md flex items-center justify-center ring-2 ring-white/90">
+                              <Link2 className="w-4 h-4 stroke-[2.5] rotate-90" />
+                            </span>
+                          </div>
+                        )}
+
                         <div className="space-y-2.5">
+                          {linkInfo && (
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase bg-red-500/15 text-red-400 border border-red-500/35">
+                                <Link2 className="w-3 h-3" />
+                                Falha Ligada #{linkInfo.groupNumber} ({linkInfo.event.ticket_keys.length})
+                              </span>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleUnlinkEventItem(linkInfo.event.id, t.ticket_key);
+                                }}
+                                title="Desligar esta falha do grupo"
+                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-semibold text-red-400 hover:bg-red-500/15 cursor-pointer transition"
+                              >
+                                <Unlink className="w-3 h-3" />
+                                Desligar
+                              </button>
+                            </div>
+                          )}
                           {/* Top Row: Circle Selector + CF Pill + Ticket Number + SLA Badge */}
                           <div className="flex items-start justify-between gap-2">
                             <div className="flex items-center gap-2 min-w-0">

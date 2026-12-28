@@ -22952,6 +22952,235 @@ def api_grafana_delete_note(note_id):
         return jsonify({"error": "Falha ao remover nota."}), 500
 
 
+_GRAFANA_LINKED_EVENTS_READY = False
+
+
+def _ensure_grafana_linked_events_tables(cur):
+    global _GRAFANA_LINKED_EVENTS_READY
+    if _GRAFANA_LINKED_EVENTS_READY:
+        return
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS grafana_linked_events (
+            id SERIAL PRIMARY KEY,
+            title VARCHAR(200) NOT NULL DEFAULT '',
+            created_by VARCHAR(150) NOT NULL DEFAULT '',
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        );
+    """)
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS grafana_linked_event_items (
+            id SERIAL PRIMARY KEY,
+            event_id INT NOT NULL REFERENCES grafana_linked_events(id) ON DELETE CASCADE,
+            ticket_key VARCHAR(120) NOT NULL,
+            UNIQUE(event_id, ticket_key)
+        );
+    """)
+    _GRAFANA_LINKED_EVENTS_READY = True
+
+
+@app.route('/api/grafana/linked-events', methods=['GET'], strict_slashes=False)
+@login_required
+def api_get_grafana_linked_events():
+    conn = None
+    cur = None
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        _ensure_grafana_linked_events_tables(cur)
+        conn.commit()
+
+        cur.execute("""
+            SELECT e.id AS event_id, e.title, e.created_by, e.created_at,
+                   t.id AS ticket_id, t.ticket_key
+            FROM grafana_linked_events e
+            JOIN grafana_linked_event_items i ON i.event_id = e.id
+            JOIN grafana_tickets t ON t.ticket_key = i.ticket_key
+            ORDER BY e.id DESC, t.id ASC;
+        """)
+        rows = cur.fetchall() or []
+        events_map = {}
+        for r in rows:
+            eid = r["event_id"]
+            if eid not in events_map:
+                events_map[eid] = {
+                    "id": eid,
+                    "title": r.get("title") or "",
+                    "created_by": r.get("created_by") or "",
+                    "created_at": r["created_at"].strftime("%d/%m/%Y %H:%M") if r.get("created_at") else "",
+                    "ticket_ids": [],
+                    "ticket_keys": [],
+                }
+            events_map[eid]["ticket_ids"].append(r["ticket_id"])
+            events_map[eid]["ticket_keys"].append(r["ticket_key"])
+
+        events = [ev for ev in events_map.values() if len(ev["ticket_ids"]) >= 2]
+        return jsonify({"events": events}), 200
+    except Exception as e:
+        print("[GRAFANA LINKED EVENTS GET ERROR]", e)
+        return jsonify({"error": "Erro ao carregar falhas ligadas."}), 500
+    finally:
+        if cur:
+            try: cur.close()
+            except Exception: pass
+        if conn:
+            try: conn.close()
+            except Exception: pass
+
+
+@app.route('/api/grafana/linked-events', methods=['POST'], strict_slashes=False)
+@login_required
+def api_create_grafana_linked_event():
+    data = request.get_json(silent=True) or {}
+    ticket_ids = data.get("ticket_ids") if isinstance(data.get("ticket_ids"), list) else []
+    clean_ids = []
+    for tid in ticket_ids:
+        try:
+            v = int(tid)
+            if v not in clean_ids:
+                clean_ids.append(v)
+        except (ValueError, TypeError):
+            pass
+    if len(clean_ids) < 2:
+        return jsonify({"error": "Selecione pelo menos 2 falhas para ligar."}), 400
+
+    title = str(data.get("title") or "").strip()[:200]
+    who = (session.get("user_name") or session.get("username") or "Operador").strip()[:150]
+    conn = None
+    cur = None
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        _ensure_grafana_linked_events_tables(cur)
+        cur.execute("SELECT id, ticket_key FROM grafana_tickets WHERE id = ANY(%s);", (clean_ids,))
+        found = cur.fetchall() or []
+        if len(found) < 2:
+            conn.rollback()
+            return jsonify({"error": "Pelo menos 2 falhas ativas precisam estar selecionadas."}), 400
+
+        selected_keys = [r["ticket_key"] for r in found]
+
+        # Interliga grupos existentes se alguma falha selecionada já pertencer a um grupo
+        cur.execute("""
+            SELECT DISTINCT event_id
+            FROM grafana_linked_event_items
+            WHERE ticket_key = ANY(%s)
+            ORDER BY event_id ASC;
+        """, (selected_keys,))
+        existing_event_ids = [r["event_id"] for r in (cur.fetchall() or [])]
+
+        if existing_event_ids:
+            target_event_id = existing_event_ids[0]
+            if len(existing_event_ids) > 1:
+                other_ids = existing_event_ids[1:]
+                cur.execute("""
+                    SELECT DISTINCT ticket_key
+                    FROM grafana_linked_event_items
+                    WHERE event_id = ANY(%s);
+                """, (other_ids,))
+                for r in (cur.fetchall() or []):
+                    if r["ticket_key"] not in selected_keys:
+                        selected_keys.append(r["ticket_key"])
+                cur.execute("DELETE FROM grafana_linked_events WHERE id = ANY(%s);", (other_ids,))
+            if title:
+                cur.execute("UPDATE grafana_linked_events SET title = %s WHERE id = %s;", (title, target_event_id))
+            event_id = target_event_id
+        else:
+            cur.execute("""
+                INSERT INTO grafana_linked_events (title, created_by)
+                VALUES (%s, %s)
+                RETURNING id;
+            """, (title, who))
+            event_id = cur.fetchone()["id"]
+
+        for tkey in selected_keys:
+            cur.execute("""
+                INSERT INTO grafana_linked_event_items (event_id, ticket_key)
+                VALUES (%s, %s)
+                ON CONFLICT (event_id, ticket_key) DO NOTHING;
+            """, (event_id, tkey))
+        conn.commit()
+        return jsonify({"success": True, "event_id": event_id}), 201
+    except Exception as e:
+        if conn:
+            try: conn.rollback()
+            except Exception: pass
+        print("[GRAFANA LINKED EVENTS CREATE ERROR]", e)
+        return jsonify({"error": "Erro ao ligar falhas."}), 500
+    finally:
+        if cur:
+            try: cur.close()
+            except Exception: pass
+        if conn:
+            try: conn.close()
+            except Exception: pass
+
+
+@app.route('/api/grafana/linked-events/<int:event_id>/unlink', methods=['POST'], strict_slashes=False)
+@login_required
+def api_unlink_grafana_event_item(event_id):
+    data = request.get_json(silent=True) or {}
+    ticket_key = str(data.get("ticket_key") or "").strip()
+    if not ticket_key:
+        return jsonify({"error": "Informe ticket_key."}), 400
+    conn = None
+    cur = None
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        _ensure_grafana_linked_events_tables(cur)
+        cur.execute("DELETE FROM grafana_linked_event_items WHERE event_id = %s AND ticket_key = %s;", (event_id, ticket_key))
+        cur.execute("SELECT COUNT(*) AS cnt FROM grafana_linked_event_items WHERE event_id = %s;", (event_id,))
+        cnt = int((cur.fetchone() or {}).get("cnt") or 0)
+        if cnt < 2:
+            cur.execute("DELETE FROM grafana_linked_events WHERE id = %s;", (event_id,))
+        conn.commit()
+        return jsonify({"success": True}), 200
+    except Exception as e:
+        if conn:
+            try: conn.rollback()
+            except Exception: pass
+        print("[GRAFANA UNLINK ITEM ERROR]", e)
+        return jsonify({"error": "Erro ao desligar falha."}), 500
+    finally:
+        if cur:
+            try: cur.close()
+            except Exception: pass
+        if conn:
+            try: conn.close()
+            except Exception: pass
+
+
+@app.route('/api/grafana/linked-events/<int:event_id>', methods=['DELETE'], strict_slashes=False)
+@login_required
+def api_delete_grafana_linked_event(event_id):
+    conn = None
+    cur = None
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        _ensure_grafana_linked_events_tables(cur)
+        cur.execute("DELETE FROM grafana_linked_events WHERE id = %s RETURNING id;", (event_id,))
+        deleted = cur.fetchone()
+        if not deleted:
+            conn.rollback()
+            return jsonify({"error": "Evento não encontrado."}), 404
+        conn.commit()
+        return jsonify({"success": True}), 200
+    except Exception as e:
+        if conn:
+            try: conn.rollback()
+            except Exception: pass
+        print("[GRAFANA DELETE LINKED EVENT ERROR]", e)
+        return jsonify({"error": "Erro ao remover evento ligado."}), 500
+    finally:
+        if cur:
+            try: cur.close()
+            except Exception: pass
+        if conn:
+            try: conn.close()
+            except Exception: pass
+
+
 @app.route('/api/grafana/people', methods=['GET'])
 @login_required
 def api_grafana_people():
