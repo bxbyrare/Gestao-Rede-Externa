@@ -45,11 +45,18 @@ const emptyForm = {
   measurement: ''
 };
 
+const NOTE_STATUS_BADGE: Record<string, string> = {
+  Pendente: 'bg-amber-500/10 text-amber-300 border-amber-500/30',
+  'Em Andamento': 'bg-sky-500/10 text-sky-300 border-sky-500/30',
+  Concluída: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35',
+};
+
 const emptyNoteForm = {
   title: '',
   responsible_name: '',
   content: '',
   due_date: '',
+  status: 'Pendente',
 };
 
 function formatNoteDueDateBr(isoDate?: string | null): string {
@@ -113,6 +120,7 @@ export default function WorkspacePage() {
   const [noteSearch, setNoteSearch] = useState('');
   const [noteResponsibleFilter, setNoteResponsibleFilter] = useState('');
   const [groupNotesByResponsible, setGroupNotesByResponsible] = useState(true);
+  const [showCompletedNotes, setShowCompletedNotes] = useState(true);
   const [copiedNoteKey, setCopiedNoteKey] = useState<string | null>(null);
 
   function load() {
@@ -315,9 +323,19 @@ export default function WorkspacePage() {
     });
   }, [notes, noteSearch, noteResponsibleFilter]);
 
+  const completedNotes = useMemo(
+    () => filteredNotes.filter((n) => (n.status || 'Pendente') === 'Concluída'),
+    [filteredNotes]
+  );
+
+  const activeNotes = useMemo(
+    () => filteredNotes.filter((n) => (n.status || 'Pendente') !== 'Concluída'),
+    [filteredNotes]
+  );
+
   const groupedNotes = useMemo(() => {
     const map = new Map<string, UserNote[]>();
-    filteredNotes.forEach((n) => {
+    activeNotes.forEach((n) => {
       const key = (n.responsible_name || '').trim() || 'Sem responsável';
       const arr = map.get(key) || [];
       arr.push(n);
@@ -328,7 +346,7 @@ export default function WorkspacePage() {
       if (b === 'Sem responsável') return -1;
       return a.localeCompare(b, 'pt-BR');
     });
-  }, [filteredNotes]);
+  }, [activeNotes]);
 
   function openCreateNote(defaultResponsible = '') {
     setEditingNote(null);
@@ -337,6 +355,7 @@ export default function WorkspacePage() {
       responsible_name: defaultResponsible === 'Sem responsável' ? '' : defaultResponsible,
       content: '',
       due_date: '',
+      status: 'Pendente',
     });
     setNoteError(null);
     setNoteModalOpen(true);
@@ -349,9 +368,21 @@ export default function WorkspacePage() {
       responsible_name: n.responsible_name || '',
       content: n.content || '',
       due_date: n.due_date || '',
+      status: n.status || 'Pendente',
     });
     setNoteError(null);
     setNoteModalOpen(true);
+  }
+
+  async function quickSetNoteStatus(n: UserNote, status: string) {
+    await api.put(`/api/user-notes/${n.id}`, {
+      title: n.title || '',
+      responsible_name: n.responsible_name || '',
+      content: n.content || '',
+      due_date: n.due_date || '',
+      status,
+    });
+    loadNotes();
   }
 
   async function handleSubmitNote() {
@@ -878,7 +909,151 @@ export default function WorkspacePage() {
               <div className="w-4 h-4 border-2 border-red-500 border-t-transparent rounded-full animate-spin" />
               Carregando notas pessoais...
             </div>
-          ) : filteredNotes.length === 0 ? (
+          ) : (
+            <div className="space-y-6">
+              {/* Consolidado de Concluídas na parte superior */}
+              <div className="rounded-2xl border border-emerald-500/25 bg-[#0F1422] p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowCompletedNotes((v) => !v)}
+                    className="flex items-center gap-2.5 text-left cursor-pointer"
+                  >
+                    <span className="w-2.5 h-2.5 rounded-full bg-emerald-500" />
+                    <h3 className="font-bold text-sm text-slate-100">Consolidado — Concluídas</h3>
+                    <span className="px-2 py-0.5 rounded-full text-xs font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                      {completedNotes.length}
+                    </span>
+                    <span className="text-[11px] text-slate-400">
+                      {showCompletedNotes ? 'Ocultar' : 'Mostrar'}
+                    </span>
+                  </button>
+
+                  {completedNotes.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const txt =
+                          `✅ Concluídas (${completedNotes.length})\n` +
+                          completedNotes.map((n) => formatSingleNoteText(n)).join('\n---\n');
+                        handleCopyNote('completed-all', txt);
+                      }}
+                      className={`px-2.5 py-1 rounded-lg text-xs font-semibold flex items-center gap-1.5 border transition-colors ${
+                        copiedNoteKey === 'completed-all'
+                          ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                          : 'bg-white/5 border-white/10 text-slate-300 hover:bg-white/10'
+                      }`}
+                    >
+                      {copiedNoteKey === 'completed-all' ? (
+                        <>
+                          <Check className="w-3.5 h-3.5" /> Copiado
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3.5 h-3.5" /> Copiar Concluídas
+                        </>
+                      )}
+                    </button>
+                  )}
+                </div>
+
+                {showCompletedNotes && (
+                  completedNotes.length === 0 ? (
+                    <div className="text-xs text-slate-500 py-1">
+                      Nenhuma nota concluída ainda. Marque uma nota como &quot;Concluída&quot; para movê-la para este consolidado.
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+                      {completedNotes.map((n) => {
+                        const noteKey = `note-${n.id}`;
+                        return (
+                          <Card
+                            key={n.id}
+                            className="p-3.5 bg-[#090D16] border-emerald-500/20 hover:border-emerald-500/40 transition-all flex flex-col justify-between gap-2.5"
+                          >
+                            <div className="space-y-1.5">
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <span className={`px-2 py-0.5 rounded text-[10px] font-bold border ${NOTE_STATUS_BADGE.Concluída}`}>
+                                    Concluída
+                                  </span>
+                                  <span className="px-2 py-0.5 rounded bg-slate-800 text-[11px] font-semibold text-slate-200 border border-white/10">
+                                    {n.responsible_name?.trim() || 'Sem responsável'}
+                                  </span>
+                                </div>
+                                {n.due_date && (
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-500/10 border border-amber-500/30 text-[10px] font-semibold text-amber-300">
+                                    <Clock className="w-3 h-3" /> {formatNoteDueDateBr(n.due_date)}
+                                  </span>
+                                )}
+                              </div>
+                              {n.title?.trim() && (
+                                <h4 className="font-bold text-sm text-slate-100">{n.title}</h4>
+                              )}
+                              {n.content?.trim() && (
+                                <p className="text-xs text-slate-300 whitespace-pre-wrap leading-relaxed break-words">
+                                  {n.content}
+                                </p>
+                              )}
+                            </div>
+
+                            <div className="pt-2 border-t border-white/5 flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => handleCopyNote(noteKey, formatSingleNoteText(n))}
+                                  className={`px-2 py-1 rounded-lg text-xs font-semibold flex items-center gap-1 transition-colors ${
+                                    copiedNoteKey === noteKey
+                                      ? 'bg-emerald-500/15 text-emerald-400'
+                                      : 'bg-white/5 hover:bg-white/10 text-slate-300'
+                                  }`}
+                                >
+                                  {copiedNoteKey === noteKey ? (
+                                    <>
+                                      <Check className="w-3.5 h-3.5" /> Copiado
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Copy className="w-3.5 h-3.5" /> Copiar
+                                    </>
+                                  )}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => quickSetNoteStatus(n, 'Pendente')}
+                                  className="px-2 py-1 rounded-lg bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 text-xs font-semibold transition-colors"
+                                >
+                                  Reabrir
+                                </button>
+                              </div>
+                              <div className="flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => openEditNote(n)}
+                                  title="Editar nota"
+                                  className="w-7 h-7 rounded-lg flex items-center justify-center text-slate-400 hover:text-slate-100 hover:bg-white/10 transition-colors"
+                                >
+                                  <Pencil className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteNote(n)}
+                                  title="Excluir nota"
+                                  className="w-7 h-7 rounded-lg flex items-center justify-center text-slate-400 hover:text-red-400 hover:bg-red-500/10 transition-colors"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </div>
+                          </Card>
+                        );
+                      })}
+                    </div>
+                  )
+                )}
+              </div>
+
+              {activeNotes.length === 0 && completedNotes.length === 0 ? (
             <Card className="p-10 bg-[#0F1422] border-white/10 text-center space-y-3">
               <StickyNote className="w-8 h-8 text-slate-500 mx-auto" />
               <div className="text-sm font-semibold text-slate-300">
@@ -895,6 +1070,10 @@ export default function WorkspacePage() {
                   <Plus className="w-4 h-4" /> Criar Primeira Nota
                 </Button>
               </div>
+            </Card>
+          ) : activeNotes.length === 0 ? (
+            <Card className="p-8 bg-[#0F1422] border-white/10 text-center text-xs text-slate-400">
+              Todas as notas filtradas já estão no consolidado de Concluídas acima.
             </Card>
           ) : groupNotesByResponsible ? (
             <div className="space-y-6">
@@ -961,9 +1140,18 @@ export default function WorkspacePage() {
                           >
                             <div className="space-y-2">
                               <div className="flex items-start justify-between gap-2">
-                                <span className="px-2 py-0.5 rounded bg-slate-800 text-[11px] font-semibold text-slate-200 border border-white/10">
-                                  {n.responsible_name?.trim() || 'Sem responsável'}
-                                </span>
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <span
+                                    className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
+                                      NOTE_STATUS_BADGE[n.status || 'Pendente'] || NOTE_STATUS_BADGE.Pendente
+                                    }`}
+                                  >
+                                    {n.status || 'Pendente'}
+                                  </span>
+                                  <span className="px-2 py-0.5 rounded bg-slate-800 text-[11px] font-semibold text-slate-200 border border-white/10">
+                                    {n.responsible_name?.trim() || 'Sem responsável'}
+                                  </span>
+                                </div>
                                 <div className="flex items-center gap-2 flex-wrap justify-end">
                                   {n.due_date && (
                                     <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-500/10 border border-amber-500/30 text-[11px] font-semibold text-amber-300">
@@ -986,25 +1174,45 @@ export default function WorkspacePage() {
                             </div>
 
                             <div className="pt-2 border-t border-white/5 flex items-center justify-between gap-2">
-                              <button
-                                type="button"
-                                onClick={() => handleCopyNote(noteKey, formatSingleNoteText(n))}
-                                className={`px-2.5 py-1 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors ${
-                                  copiedNoteKey === noteKey
-                                    ? 'bg-emerald-500/15 text-emerald-400'
-                                    : 'bg-white/5 hover:bg-white/10 text-slate-300'
-                                }`}
-                              >
-                                {copiedNoteKey === noteKey ? (
-                                  <>
-                                    <Check className="w-3.5 h-3.5" /> Copiado
-                                  </>
-                                ) : (
-                                  <>
-                                    <Copy className="w-3.5 h-3.5" /> Copiar
-                                  </>
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <button
+                                  type="button"
+                                  onClick={() => quickSetNoteStatus(n, 'Concluída')}
+                                  title="Marcar como Concluída"
+                                  className="px-2 py-1 rounded-lg bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 text-xs font-semibold flex items-center gap-1 transition-colors"
+                                >
+                                  <CheckCircle2 className="w-3 h-3" /> Concluir
+                                </button>
+                                {(n.status || 'Pendente') === 'Pendente' && (
+                                  <button
+                                    type="button"
+                                    onClick={() => quickSetNoteStatus(n, 'Em Andamento')}
+                                    title="Iniciar Nota"
+                                    className="px-2 py-1 rounded-lg bg-sky-500/10 hover:bg-sky-500/20 text-sky-400 text-xs font-semibold transition-colors"
+                                  >
+                                    Iniciar
+                                  </button>
                                 )}
-                              </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleCopyNote(noteKey, formatSingleNoteText(n))}
+                                  className={`px-2 py-1 rounded-lg text-xs font-semibold flex items-center gap-1 transition-colors ${
+                                    copiedNoteKey === noteKey
+                                      ? 'bg-emerald-500/15 text-emerald-400'
+                                      : 'bg-white/5 hover:bg-white/10 text-slate-300'
+                                  }`}
+                                >
+                                  {copiedNoteKey === noteKey ? (
+                                    <>
+                                      <Check className="w-3.5 h-3.5" /> Copiado
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Copy className="w-3.5 h-3.5" /> Copiar
+                                    </>
+                                  )}
+                                </button>
+                              </div>
                               <div className="flex items-center gap-1">
                                 <button
                                   type="button"
@@ -1034,7 +1242,7 @@ export default function WorkspacePage() {
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-              {filteredNotes.map((n) => {
+              {activeNotes.map((n) => {
                 const noteKey = `note-${n.id}`;
                 return (
                   <Card
@@ -1043,9 +1251,18 @@ export default function WorkspacePage() {
                   >
                     <div className="space-y-2">
                       <div className="flex items-start justify-between gap-2">
-                        <span className="px-2 py-0.5 rounded bg-slate-800 text-[11px] font-semibold text-slate-200 border border-white/10">
-                          {n.responsible_name?.trim() || 'Sem responsável'}
-                        </span>
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span
+                            className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
+                              NOTE_STATUS_BADGE[n.status || 'Pendente'] || NOTE_STATUS_BADGE.Pendente
+                            }`}
+                          >
+                            {n.status || 'Pendente'}
+                          </span>
+                          <span className="px-2 py-0.5 rounded bg-slate-800 text-[11px] font-semibold text-slate-200 border border-white/10">
+                            {n.responsible_name?.trim() || 'Sem responsável'}
+                          </span>
+                        </div>
                         <div className="flex items-center gap-2 flex-wrap justify-end">
                           {n.due_date && (
                             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-500/10 border border-amber-500/30 text-[11px] font-semibold text-amber-300">
@@ -1068,25 +1285,45 @@ export default function WorkspacePage() {
                     </div>
 
                     <div className="pt-2 border-t border-white/5 flex items-center justify-between gap-2">
-                      <button
-                        type="button"
-                        onClick={() => handleCopyNote(noteKey, formatSingleNoteText(n))}
-                        className={`px-2.5 py-1 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors ${
-                          copiedNoteKey === noteKey
-                            ? 'bg-emerald-500/15 text-emerald-400'
-                            : 'bg-white/5 hover:bg-white/10 text-slate-300'
-                        }`}
-                      >
-                        {copiedNoteKey === noteKey ? (
-                          <>
-                            <Check className="w-3.5 h-3.5" /> Copiado
-                          </>
-                        ) : (
-                          <>
-                            <Copy className="w-3.5 h-3.5" /> Copiar
-                          </>
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <button
+                          type="button"
+                          onClick={() => quickSetNoteStatus(n, 'Concluída')}
+                          title="Marcar como Concluída"
+                          className="px-2 py-1 rounded-lg bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 text-xs font-semibold flex items-center gap-1 transition-colors"
+                        >
+                          <CheckCircle2 className="w-3 h-3" /> Concluir
+                        </button>
+                        {(n.status || 'Pendente') === 'Pendente' && (
+                          <button
+                            type="button"
+                            onClick={() => quickSetNoteStatus(n, 'Em Andamento')}
+                            title="Iniciar Nota"
+                            className="px-2 py-1 rounded-lg bg-sky-500/10 hover:bg-sky-500/20 text-sky-400 text-xs font-semibold transition-colors"
+                          >
+                            Iniciar
+                          </button>
                         )}
-                      </button>
+                        <button
+                          type="button"
+                          onClick={() => handleCopyNote(noteKey, formatSingleNoteText(n))}
+                          className={`px-2 py-1 rounded-lg text-xs font-semibold flex items-center gap-1 transition-colors ${
+                            copiedNoteKey === noteKey
+                              ? 'bg-emerald-500/15 text-emerald-400'
+                              : 'bg-white/5 hover:bg-white/10 text-slate-300'
+                          }`}
+                        >
+                          {copiedNoteKey === noteKey ? (
+                            <>
+                              <Check className="w-3.5 h-3.5" /> Copiado
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-3.5 h-3.5" /> Copiar
+                            </>
+                          )}
+                        </button>
+                      </div>
                       <div className="flex items-center gap-1">
                         <button
                           type="button"
@@ -1109,6 +1346,8 @@ export default function WorkspacePage() {
                   </Card>
                 );
               })}
+            </div>
+          )}
             </div>
           )}
         </div>
@@ -1308,13 +1547,13 @@ export default function WorkspacePage() {
           </div>
         )}
         <div className="space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <Field label="Responsável (para organizar suas notas)">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <Field label="Responsável">
               <Input
                 list="note-responsibles-list"
                 value={noteForm.responsible_name}
                 onChange={(e) => setNoteForm((f) => ({ ...f, responsible_name: e.target.value }))}
-                placeholder="Selecione ou digite o nome do responsável..."
+                placeholder="Selecione ou digite..."
                 className="bg-[#090D16] border-white/10 text-slate-100"
               />
               <datalist id="note-responsibles-list">
@@ -1322,6 +1561,17 @@ export default function WorkspacePage() {
                   <option key={name} value={name} />
                 ))}
               </datalist>
+            </Field>
+            <Field label="Status">
+              <Select
+                value={noteForm.status}
+                onChange={(e) => setNoteForm((f) => ({ ...f, status: e.target.value }))}
+                className="bg-[#090D16] border-white/10 text-slate-100"
+              >
+                {STATUSES.map((s) => (
+                  <option key={s} value={s}>{s}</option>
+                ))}
+              </Select>
             </Field>
             <Field label="Prazo (opcional)">
               <Input

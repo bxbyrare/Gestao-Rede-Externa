@@ -2985,14 +2985,19 @@ def init_db():
                 responsible_name VARCHAR(150) NOT NULL DEFAULT '',
                 content TEXT NOT NULL DEFAULT '',
                 due_date DATE,
+                status VARCHAR(30) NOT NULL DEFAULT 'Pendente',
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                 updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             );
         """)
-        try:
-            cur.execute("ALTER TABLE user_notes ADD COLUMN IF NOT EXISTS due_date DATE;")
-        except Exception:
-            conn.rollback()
+        for col_sql in (
+            "ALTER TABLE user_notes ADD COLUMN IF NOT EXISTS due_date DATE;",
+            "ALTER TABLE user_notes ADD COLUMN IF NOT EXISTS status VARCHAR(30) NOT NULL DEFAULT 'Pendente';",
+        ):
+            try:
+                cur.execute(col_sql)
+            except Exception:
+                conn.rollback()
 
         # 17. Collaborator Evaluations Table (Avaliação Técnica)
         cur.execute("""
@@ -15015,6 +15020,16 @@ def api_export_user_tasks():
         return jsonify({"error": "Erro ao exportar tarefas da área de trabalho."}), 500
 
 
+USER_NOTE_STATUSES = ("Pendente", "Em Andamento", "Concluída")
+
+
+def _normalize_note_status(raw_status):
+    s = str(raw_status or "").strip()
+    if s in USER_NOTE_STATUSES:
+        return s
+    return "Pendente"
+
+
 def _format_user_note_row(r):
     return {
         "id": r["id"],
@@ -15022,6 +15037,7 @@ def _format_user_note_row(r):
         "responsible_name": r.get("responsible_name") or "",
         "content": r.get("content") or "",
         "due_date": r["due_date"].strftime("%Y-%m-%d") if r.get("due_date") else None,
+        "status": _normalize_note_status(r.get("status")),
         "created_at": r["created_at"].strftime("%d/%m/%Y %H:%M") if r.get("created_at") else "",
         "updated_at": r["updated_at"].strftime("%d/%m/%Y %H:%M") if r.get("updated_at") else "",
     }
@@ -15044,7 +15060,7 @@ def api_get_user_notes():
     conn = get_db()
     cur = conn.cursor()
     cur.execute("""
-        SELECT id, title, responsible_name, content, due_date, created_at, updated_at
+        SELECT id, title, responsible_name, content, due_date, status, created_at, updated_at
         FROM user_notes
         WHERE user_id = %s
         ORDER BY updated_at DESC, id DESC;
@@ -15064,16 +15080,17 @@ def api_create_user_note():
     responsible_name = (data.get('responsible_name') or '').strip()[:150]
     content = (data.get('content') or '').strip()
     due_date = _parse_optional_note_due_date(data.get('due_date'))
+    status = _normalize_note_status(data.get('status'))
     if not content and not title:
         return jsonify({"error": "Informe um título ou conteúdo para a nota."}), 400
 
     conn = get_db()
     cur = conn.cursor()
     cur.execute("""
-        INSERT INTO user_notes (user_id, title, responsible_name, content, due_date)
-        VALUES (%s, %s, %s, %s, %s)
-        RETURNING id, title, responsible_name, content, due_date, created_at, updated_at;
-    """, (user_id, title, responsible_name, content, due_date))
+        INSERT INTO user_notes (user_id, title, responsible_name, content, due_date, status)
+        VALUES (%s, %s, %s, %s, %s, %s)
+        RETURNING id, title, responsible_name, content, due_date, status, created_at, updated_at;
+    """, (user_id, title, responsible_name, content, due_date, status))
     r = cur.fetchone()
     conn.commit()
     cur.close()
@@ -15090,6 +15107,7 @@ def api_update_user_note(note_id):
     responsible_name = (data.get('responsible_name') or '').strip()[:150]
     content = (data.get('content') or '').strip()
     due_date = _parse_optional_note_due_date(data.get('due_date'))
+    status = _normalize_note_status(data.get('status'))
     if not content and not title:
         return jsonify({"error": "Informe um título ou conteúdo para a nota."}), 400
 
@@ -15101,10 +15119,11 @@ def api_update_user_note(note_id):
             responsible_name = %s,
             content = %s,
             due_date = %s,
+            status = %s,
             updated_at = CURRENT_TIMESTAMP
         WHERE id = %s AND user_id = %s
-        RETURNING id, title, responsible_name, content, due_date, created_at, updated_at;
-    """, (title, responsible_name, content, due_date, note_id, user_id))
+        RETURNING id, title, responsible_name, content, due_date, status, created_at, updated_at;
+    """, (title, responsible_name, content, due_date, status, note_id, user_id))
     r = cur.fetchone()
     if not r:
         conn.rollback()
@@ -15146,21 +15165,21 @@ def api_export_user_notes():
         cur = conn.cursor()
         if responsible_filter == '__none__':
             cur.execute("""
-                SELECT id, responsible_name, title, content, due_date, created_at, updated_at
+                SELECT id, responsible_name, title, content, due_date, status, created_at, updated_at
                 FROM user_notes
                 WHERE user_id = %s AND COALESCE(TRIM(responsible_name), '') = ''
                 ORDER BY updated_at DESC, id DESC;
             """, (user_id,))
         elif responsible_filter:
             cur.execute("""
-                SELECT id, responsible_name, title, content, due_date, created_at, updated_at
+                SELECT id, responsible_name, title, content, due_date, status, created_at, updated_at
                 FROM user_notes
                 WHERE user_id = %s AND LOWER(TRIM(responsible_name)) = LOWER(%s)
                 ORDER BY updated_at DESC, id DESC;
             """, (user_id, responsible_filter))
         else:
             cur.execute("""
-                SELECT id, responsible_name, title, content, due_date, created_at, updated_at
+                SELECT id, responsible_name, title, content, due_date, status, created_at, updated_at
                 FROM user_notes
                 WHERE user_id = %s
                 ORDER BY LOWER(COALESCE(NULLIF(TRIM(responsible_name), ''), 'zzz')), updated_at DESC, id DESC;
@@ -15172,7 +15191,7 @@ def api_export_user_notes():
         output = io.StringIO()
         output.write('\ufeff')
         writer = safe_csv_writer(output, delimiter=';')
-        writer.writerow(['ID', 'Responsável', 'Título', 'Prazo', 'Nota', 'Criado em', 'Atualizado em'])
+        writer.writerow(['ID', 'Status', 'Responsável', 'Título', 'Prazo', 'Nota', 'Criado em', 'Atualizado em'])
 
         for r in rows:
             due_str = r['due_date'].strftime('%d/%m/%Y') if r.get('due_date') else ''
@@ -15181,6 +15200,7 @@ def api_export_user_notes():
             content_clean = (r.get('content') or '').replace('\r\n', ' ').replace('\n', ' ').strip()
             writer.writerow([
                 r['id'],
+                _normalize_note_status(r.get('status')),
                 (r.get('responsible_name') or '').strip() or 'Sem responsável',
                 r.get('title') or '',
                 due_str,
