@@ -20060,12 +20060,19 @@ def _read_grafana_uploaded_file(file_storage):
     return list(csv.DictReader(io.StringIO(text), delimiter=delim))
 
 
-def _apply_grafana_ticket_batch(cur, parsed_tickets, target_types, now_brt):
+def _apply_grafana_ticket_batch(cur, parsed_tickets, target_types, now_brt, preserve_qualidade=False):
     """Aplica atualização de tickets para os tipos informados (ex: {'RAL'}, {'REC'} ou {'RAL', 'REC'})."""
     _purge_grafana_bs_recs(cur)
     _deduplicate_grafana_tickets_table(cur)
     target_list = list(target_types)
-    cur.execute("SELECT ticket_key, first_seen_at FROM grafana_tickets WHERE ticket_type = ANY(%s);", (target_list,))
+    if preserve_qualidade:
+        parsed_tickets = {k: v for k, v in parsed_tickets.items() if not v.get("is_qualidade")}
+        cur.execute(
+            "SELECT ticket_key, first_seen_at FROM grafana_tickets WHERE ticket_type = ANY(%s) AND COALESCE(is_qualidade, FALSE) = FALSE;",
+            (target_list,),
+        )
+    else:
+        cur.execute("SELECT ticket_key, first_seen_at FROM grafana_tickets WHERE ticket_type = ANY(%s);", (target_list,))
     existing_rows = cur.fetchall()
     existing_keys = {r["ticket_key"] for r in existing_rows}
     had_existing = len(existing_keys) > 0
@@ -20075,10 +20082,16 @@ def _apply_grafana_ticket_batch(cur, parsed_tickets, target_types, now_brt):
 
     # Clear "is_new" on tickets older than 15 minutes
     cutoff_new = now_brt - _grafana_timedelta(minutes=15)
-    cur.execute(
-        "UPDATE grafana_tickets SET is_new = FALSE WHERE is_new = TRUE AND first_seen_at < %s AND ticket_type = ANY(%s);",
-        (cutoff_new, target_list),
-    )
+    if preserve_qualidade:
+        cur.execute(
+            "UPDATE grafana_tickets SET is_new = FALSE WHERE is_new = TRUE AND first_seen_at < %s AND ticket_type = ANY(%s) AND COALESCE(is_qualidade, FALSE) = FALSE;",
+            (cutoff_new, target_list),
+        )
+    else:
+        cur.execute(
+            "UPDATE grafana_tickets SET is_new = FALSE WHERE is_new = TRUE AND first_seen_at < %s AND ticket_type = ANY(%s);",
+            (cutoff_new, target_list),
+        )
 
     # Move cleared/removed tickets into grafana_cleared_tickets with notes snapshot
     cleared_now = 0
@@ -20415,7 +20428,7 @@ def _sync_grafana_data(force=False):
         if ral_raw_rows == 0 or rec_raw_rows == 0:
             raise ValueError("CSV retornado vazio; sincronização abortada para proteger base ativa.")
 
-        batch_res = _apply_grafana_ticket_batch(cur, parsed_tickets, {"RAL", "REC"}, now_brt)
+        batch_res = _apply_grafana_ticket_batch(cur, parsed_tickets, {"RAL", "REC"}, now_brt, preserve_qualidade=True)
 
         if github_changed:
             github_last_changed = now_brt
@@ -20949,7 +20962,7 @@ def _grafana_sync_from_web(triggered_by="Sistema (5 min)"):
         if not locked:
             return {"success": False, "error": "Sincronização já está em andamento."}, 409
 
-        batch_res = _apply_grafana_ticket_batch(cur, parsed_tickets, {"RAL", "REC"}, now_brt)
+        batch_res = _apply_grafana_ticket_batch(cur, parsed_tickets, {"RAL", "REC"}, now_brt, preserve_qualidade=True)
         who = str(triggered_by or "Sistema")[:150]
         cur.execute("""
             INSERT INTO grafana_sync_meta (
@@ -21928,9 +21941,11 @@ def api_grafana_grafana_ingest():
             target_types = {"RAL", "REC"}
 
         if parsed_tickets:
-            batch_res = _apply_grafana_ticket_batch(cur, parsed_tickets, target_types, now_brt)
+            batch_res = _apply_grafana_ticket_batch(cur, parsed_tickets, target_types, now_brt, preserve_qualidade=True)
         else:
-            batch_res = {"ral_count": 0, "rec_count": 0, "qualidade_count": 0, "new_active": 0, "cleared_now": 0}
+            cur.execute("SELECT COUNT(*) FILTER (WHERE is_qualidade) AS qual_cnt FROM grafana_tickets;")
+            q_existing = int((cur.fetchone() or {}).get("qual_cnt") or 0)
+            batch_res = {"ral_count": 0, "rec_count": 0, "qualidade_count": q_existing, "new_active": 0, "cleared_now": 0}
 
         if has_snapshots:
             for item in GRAFANA_CF_LIST:
@@ -21938,20 +21953,18 @@ def api_grafana_grafana_ingest():
                 c_obj = cf_counts.get(cf_code) or {}
                 r_c = int(c_obj.get("ral") or 0)
                 c_c = int(c_obj.get("rec") or 0)
-                q_c = int(c_obj.get("qualidade") or 0)
                 if not parsed_tickets:
                     batch_res["ral_count"] += r_c
                     batch_res["rec_count"] += c_c
-                    batch_res["qualidade_count"] += q_c
                 cur.execute("""
                     INSERT INTO grafana_cf_snapshots (cf, ral_count, rec_count, qual_count, updated_at)
-                    VALUES (%s, %s, %s, %s, %s)
+                    VALUES (%s, %s, %s, 0, %s)
                     ON CONFLICT (cf) DO UPDATE SET
                         ral_count = EXCLUDED.ral_count,
                         rec_count = EXCLUDED.rec_count,
-                        qual_count = EXCLUDED.qual_count,
+                        qual_count = grafana_cf_snapshots.qual_count,
                         updated_at = EXCLUDED.updated_at;
-                """, (cf_code, r_c, c_c, q_c, now_brt))
+                """, (cf_code, r_c, c_c, now_brt))
 
         cur.execute("""
             INSERT INTO grafana_sync_meta (
