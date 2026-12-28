@@ -28518,6 +28518,368 @@ def api_export_infra_presenca():
 
 
 # --------------------------------------------------------------------------
+# GESTÃO -> CONTROLE DE CABOS (12FO, 24FO, 36FO, 72FO, 144FO)
+# --------------------------------------------------------------------------
+_CABLE_TYPES = ('12FO', '24FO', '36FO', '72FO', '144FO')
+_CABLE_REGIONALS = ('Capital', 'Interior', 'ES')
+_CABLE_TABLES_READY = False
+
+
+def _ensure_cable_tables(cur):
+    global _CABLE_TABLES_READY
+    if _CABLE_TABLES_READY:
+        return
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS cable_inventory (
+            id SERIAL PRIMARY KEY,
+            cable_type VARCHAR(20) NOT NULL,
+            regional VARCHAR(30) NOT NULL,
+            cf VARCHAR(40) NOT NULL,
+            label VARCHAR(200) NOT NULL DEFAULT '',
+            initial_meters INTEGER NOT NULL DEFAULT 0,
+            remaining_meters INTEGER NOT NULL DEFAULT 0,
+            notes TEXT NOT NULL DEFAULT '',
+            created_by INT REFERENCES users(id) ON DELETE SET NULL,
+            created_by_name VARCHAR(150) NOT NULL DEFAULT '',
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        );
+    """)
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS cable_movements (
+            id SERIAL PRIMARY KEY,
+            cable_id INT NOT NULL REFERENCES cable_inventory(id) ON DELETE CASCADE,
+            movement_type VARCHAR(20) NOT NULL DEFAULT 'baixa',
+            meters INTEGER NOT NULL,
+            reference VARCHAR(200) NOT NULL DEFAULT '',
+            notes TEXT NOT NULL DEFAULT '',
+            created_by INT REFERENCES users(id) ON DELETE SET NULL,
+            created_by_name VARCHAR(150) NOT NULL DEFAULT '',
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        );
+    """)
+    _CABLE_TABLES_READY = True
+
+
+def _format_cable_item(r):
+    init_m = int(r.get('initial_meters') or 0)
+    rem_m = int(r.get('remaining_meters') or 0)
+    return {
+        "id": r["id"],
+        "cable_type": r["cable_type"],
+        "regional": r["regional"],
+        "cf": r["cf"],
+        "label": r.get("label") or "",
+        "initial_meters": init_m,
+        "remaining_meters": rem_m,
+        "used_meters": max(0, init_m - rem_m),
+        "notes": r.get("notes") or "",
+        "created_by_name": r.get("created_by_name") or "",
+        "created_at": r["created_at"].strftime("%d/%m/%Y %H:%M") if r.get("created_at") else "",
+        "updated_at": r["updated_at"].strftime("%d/%m/%Y %H:%M") if r.get("updated_at") else "",
+    }
+
+
+@app.route('/api/controle-cabos', methods=['GET'], strict_slashes=False)
+@login_required
+def api_get_controle_cabos():
+    conn = None
+    cur = None
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        _ensure_cable_tables(cur)
+        conn.commit()
+
+        cur.execute("""
+            SELECT id, cable_type, regional, cf, label, initial_meters, remaining_meters,
+                   notes, created_by_name, created_at, updated_at
+            FROM cable_inventory
+            ORDER BY cable_type ASC, regional ASC, cf ASC, id DESC;
+        """)
+        cables = [_format_cable_item(r) for r in (cur.fetchall() or [])]
+
+        cur.execute("""
+            SELECT m.id, m.cable_id, m.movement_type, m.meters, m.reference, m.notes,
+                   m.created_by_name, m.created_at,
+                   c.cable_type, c.regional, c.cf, c.label AS cable_label
+            FROM cable_movements m
+            JOIN cable_inventory c ON c.id = m.cable_id
+            ORDER BY m.id DESC
+            LIMIT 120;
+        """)
+        movements = [
+            {
+                "id": m["id"],
+                "cable_id": m["cable_id"],
+                "movement_type": m.get("movement_type") or "baixa",
+                "meters": int(m.get("meters") or 0),
+                "reference": m.get("reference") or "",
+                "notes": m.get("notes") or "",
+                "created_by_name": m.get("created_by_name") or "",
+                "created_at": m["created_at"].strftime("%d/%m/%Y %H:%M") if m.get("created_at") else "",
+                "cable_type": m.get("cable_type") or "",
+                "regional": m.get("regional") or "",
+                "cf": m.get("cf") or "",
+                "cable_label": m.get("cable_label") or "",
+            }
+            for m in (cur.fetchall() or [])
+        ]
+        return jsonify({"cables": cables, "movements": movements}), 200
+    except Exception as e:
+        print("[CONTROLE CABOS GET ERROR]", e)
+        return jsonify({"error": "Erro ao carregar controle de cabos."}), 500
+    finally:
+        if cur:
+            try: cur.close()
+            except Exception: pass
+        if conn:
+            try: conn.close()
+            except Exception: pass
+
+
+@app.route('/api/controle-cabos', methods=['POST'], strict_slashes=False)
+@login_required
+def api_create_controle_cabo():
+    data = request.get_json(silent=True) or {}
+    cable_type = str(data.get('cable_type') or '').strip().upper()
+    if cable_type not in _CABLE_TYPES:
+        return jsonify({"error": "Tipo de cabo inválido. Use 12FO, 24FO, 36FO, 72FO ou 144FO."}), 400
+    regional = str(data.get('regional') or '').strip()
+    if regional not in _CABLE_REGIONALS:
+        return jsonify({"error": "Regional inválida. Use Capital, Interior ou ES."}), 400
+    cf = str(data.get('cf') or '').strip().upper()[:40]
+    if not cf:
+        return jsonify({"error": "Informe o CF / Área."}), 400
+    try:
+        meters = int(data.get('meters') or 0)
+    except (ValueError, TypeError):
+        meters = 0
+    if meters <= 0:
+        return jsonify({"error": "Informe uma metragem inicial maior que zero."}), 400
+
+    label = str(data.get('label') or '').strip()[:200]
+    notes = str(data.get('notes') or '').strip()
+    who = (session.get('user_name') or session.get('username') or 'Operador').strip()[:150]
+
+    conn = None
+    cur = None
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        _ensure_cable_tables(cur)
+        cur.execute("""
+            INSERT INTO cable_inventory (
+                cable_type, regional, cf, label, initial_meters, remaining_meters, notes, created_by, created_by_name
+            )
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+            RETURNING id, cable_type, regional, cf, label, initial_meters, remaining_meters,
+                      notes, created_by_name, created_at, updated_at;
+        """, (cable_type, regional, cf, label, meters, meters, notes, session.get('user_id'), who))
+        row = cur.fetchone()
+        cur.execute("""
+            INSERT INTO cable_movements (cable_id, movement_type, meters, reference, notes, created_by, created_by_name)
+            VALUES (%s, 'entrada', %s, %s, %s, %s, %s);
+        """, (row['id'], meters, label or 'Inclusão inicial', notes, session.get('user_id'), who))
+        conn.commit()
+        return jsonify({"success": True, "cable": _format_cable_item(row)}), 201
+    except Exception as e:
+        if conn:
+            try: conn.rollback()
+            except Exception: pass
+        print("[CONTROLE CABOS CREATE ERROR]", e)
+        return jsonify({"error": "Erro ao incluir cabo."}), 500
+    finally:
+        if cur:
+            try: cur.close()
+            except Exception: pass
+        if conn:
+            try: conn.close()
+            except Exception: pass
+
+
+@app.route('/api/controle-cabos/<int:cable_id>/use', methods=['POST'], strict_slashes=False)
+@login_required
+def api_use_controle_cabo(cable_id):
+    data = request.get_json(silent=True) or {}
+    try:
+        meters = int(data.get('meters') or 0)
+    except (ValueError, TypeError):
+        meters = 0
+    if meters <= 0:
+        return jsonify({"error": "Informe a metragem utilizada maior que zero."}), 400
+    reference = str(data.get('reference') or '').strip()[:200]
+    notes = str(data.get('notes') or '').strip()
+    who = (session.get('user_name') or session.get('username') or 'Operador').strip()[:150]
+
+    conn = None
+    cur = None
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        _ensure_cable_tables(cur)
+        cur.execute("""
+            UPDATE cable_inventory
+            SET remaining_meters = remaining_meters - %s,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE id = %s AND remaining_meters >= %s
+            RETURNING id, cable_type, regional, cf, label, initial_meters, remaining_meters,
+                      notes, created_by_name, created_at, updated_at;
+        """, (meters, cable_id, meters))
+        updated = cur.fetchone()
+        if not updated:
+            cur.execute("SELECT remaining_meters FROM cable_inventory WHERE id = %s;", (cable_id,))
+            chk = cur.fetchone()
+            conn.rollback()
+            if not chk:
+                return jsonify({"error": "Cabo não encontrado."}), 404
+            return jsonify({"error": f"Metragem solicitada ({meters}m) excede o disponível ({chk['remaining_meters']}m)."}), 400
+
+        cur.execute("""
+            INSERT INTO cable_movements (cable_id, movement_type, meters, reference, notes, created_by, created_by_name)
+            VALUES (%s, 'baixa', %s, %s, %s, %s, %s);
+        """, (cable_id, meters, reference, notes, session.get('user_id'), who))
+        conn.commit()
+        return jsonify({"success": True, "cable": _format_cable_item(updated)}), 200
+    except Exception as e:
+        if conn:
+            try: conn.rollback()
+            except Exception: pass
+        print("[CONTROLE CABOS USE ERROR]", e)
+        return jsonify({"error": "Erro ao dar baixa no cabo."}), 500
+    finally:
+        if cur:
+            try: cur.close()
+            except Exception: pass
+        if conn:
+            try: conn.close()
+            except Exception: pass
+
+
+@app.route('/api/controle-cabos/<int:cable_id>', methods=['DELETE'], strict_slashes=False)
+@login_required
+def api_delete_controle_cabo(cable_id):
+    conn = None
+    cur = None
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        _ensure_cable_tables(cur)
+        cur.execute("DELETE FROM cable_inventory WHERE id = %s RETURNING id;", (cable_id,))
+        deleted = cur.fetchone()
+        if not deleted:
+            conn.rollback()
+            return jsonify({"error": "Cabo não encontrado."}), 404
+        conn.commit()
+        return jsonify({"success": True}), 200
+    except Exception as e:
+        if conn:
+            try: conn.rollback()
+            except Exception: pass
+        print("[CONTROLE CABOS DELETE ERROR]", e)
+        return jsonify({"error": "Erro ao excluir cabo."}), 500
+    finally:
+        if cur:
+            try: cur.close()
+            except Exception: pass
+        if conn:
+            try: conn.close()
+            except Exception: pass
+
+
+@app.route('/api/controle-cabos/movements/<int:mov_id>', methods=['DELETE'], strict_slashes=False)
+@login_required
+def api_reverse_cable_movement(mov_id):
+    conn = None
+    cur = None
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        _ensure_cable_tables(cur)
+        cur.execute("SELECT id, cable_id, movement_type, meters FROM cable_movements WHERE id = %s;", (mov_id,))
+        mov = cur.fetchone()
+        if not mov:
+            conn.rollback()
+            return jsonify({"error": "Movimentação não encontrada."}), 404
+        if mov.get('movement_type') == 'baixa':
+            cur.execute("""
+                UPDATE cable_inventory
+                SET remaining_meters = LEAST(initial_meters, remaining_meters + %s),
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE id = %s;
+            """, (int(mov['meters'] or 0), mov['cable_id']))
+        cur.execute("DELETE FROM cable_movements WHERE id = %s;", (mov_id,))
+        conn.commit()
+        return jsonify({"success": True}), 200
+    except Exception as e:
+        if conn:
+            try: conn.rollback()
+            except Exception: pass
+        print("[CONTROLE CABOS REVERSE ERROR]", e)
+        return jsonify({"error": "Erro ao estornar baixa."}), 500
+    finally:
+        if cur:
+            try: cur.close()
+            except Exception: pass
+        if conn:
+            try: conn.close()
+            except Exception: pass
+
+
+@app.route('/api/controle-cabos/export', methods=['GET'], strict_slashes=False)
+@login_required
+def api_export_controle_cabos():
+    conn = None
+    cur = None
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        _ensure_cable_tables(cur)
+        conn.commit()
+        cur.execute("""
+            SELECT id, cable_type, regional, cf, label, initial_meters, remaining_meters, notes, created_by_name, created_at
+            FROM cable_inventory
+            ORDER BY cable_type ASC, regional ASC, cf ASC, id DESC;
+        """)
+        rows = cur.fetchall() or []
+        out = io.StringIO()
+        out.write('\ufeff')
+        writer = safe_csv_writer(out, delimiter=';')
+        writer.writerow(['ID', 'Cabo', 'Regional', 'CF', 'Identificação', 'Inicial (m)', 'Baixado (m)', 'Disponível (m)', 'Observações', 'Cadastrado por', 'Data'])
+        for r in rows:
+            init_m = int(r.get('initial_meters') or 0)
+            rem_m = int(r.get('remaining_meters') or 0)
+            writer.writerow([
+                r['id'],
+                r['cable_type'],
+                r['regional'],
+                r['cf'],
+                r.get('label') or '',
+                init_m,
+                max(0, init_m - rem_m),
+                rem_m,
+                r.get('notes') or '',
+                r.get('created_by_name') or '',
+                r['created_at'].strftime('%d/%m/%Y %H:%M') if r.get('created_at') else '',
+            ])
+        return Response(
+            out.getvalue().encode('utf-8-sig'),
+            mimetype='text/csv; charset=utf-8',
+            headers={'Content-Disposition': 'attachment; filename="controle_de_cabos.csv"'},
+        )
+    except Exception as e:
+        print("[CONTROLE CABOS EXPORT ERROR]", e)
+        return jsonify({"error": "Erro ao exportar controle de cabos."}), 500
+    finally:
+        if cur:
+            try: cur.close()
+            except Exception: pass
+        if conn:
+            try: conn.close()
+            except Exception: pass
+
+
+# --------------------------------------------------------------------------
 # RELATÓRIO -> ANOP -> REINCIDÊNCIAS (BASE REC DO BUSCADOR)
 # --------------------------------------------------------------------------
 def _parse_buscador_rec_date(col3_val, col7_val):

@@ -31,6 +31,7 @@ const EscalaPage = lazy(() => import('./pages/EscalaPage'));
 const RotasPage = lazy(() => import('./pages/RotasPage'));
 const RelatorioPage = lazy(() => import('./pages/RelatorioPage'));
 const InfraPresencaPage = lazy(() => import('./pages/InfraPresencaPage'));
+const ControleCabosPage = lazy(() => import('./pages/ControleCabosPage'));
 const BaseDeDadosPage = lazy(() => import('./pages/BaseDeDadosPage'));
 const NotificacoesPage = lazy(() => import('./pages/NotificacoesPage'));
 const ProfilePage = lazy(() => import('./pages/ProfilePage'));
@@ -140,6 +141,7 @@ export default function App() {
               <Route path="indicadores" element={<IndicatorsPage />} />
               <Route path="relatorio" element={<RelatorioPage />} />
               <Route path="infra-presenca" element={<InfraPresencaPage />} />
+              <Route path="controle-cabos" element={<ControleCabosPage />} />
               <Route path="base-de-dados" element={<BaseDeDadosPage />} />
               <Route path="gerenciamento" element={<UsersPage />} />
               <Route path="notificacoes" element={<NotificacoesPage />} />
@@ -148,7 +150,7 @@ export default function App() {
             </Route>
           </Routes>
         </Suspense>
-        {!isPublicFormPathname(location.pathname) && location.pathname !== '/login' && <PrivacyCookieBanner />}
+        {!isPublicFormPathname(location.pathname) && <PrivacyCookieBanner />}
       </NotificationProvider>
     </AuthProvider>
   );
