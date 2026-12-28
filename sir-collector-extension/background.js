@@ -403,7 +403,12 @@ async function fetchGrafanaDashboardViaApi(source, logs) {
   const dsResp = await fetchWithTimeout(`${GRAFANA_BASE}/api/ds/query`, {
     method: 'POST',
     credentials: 'include',
-    headers: { 'Content-Type': 'application/json' },
+    cache: 'no-store',
+    headers: {
+      'Content-Type': 'application/json',
+      'Cache-Control': 'no-cache, no-store',
+      'Pragma': 'no-cache',
+    },
     body: JSON.stringify({
       queries,
       from: String(fromMs),
@@ -605,10 +610,21 @@ async function readExpectedStatTotalFromTab(tabId) {
 }
 
 async function collectSourcePreferringOpenTab(source, logs) {
-  let expectedTotal = 0;
+  // 1. Consulta sempre a API ao vivo (/api/ds/query) primeiro para evitar dados em cache de abas antigas
+  const apiRes = await fetchGrafanaDashboardViaApi(source, logs);
+  const apiTicketRows = filterValidTicketRows(apiRes.rows);
+  const apiStatTotal = extractStatTotalFromRows(apiRes.rows);
+
+  if (apiRes.ok && apiTicketRows.length > 0) {
+    logs.push(`${source.kind}: API ao vivo retornou ${apiTicketRows.length} linhas (stat: ${apiStatTotal || apiTicketRows.length}).`);
+    return { ok: true, rows: apiTicketRows, expectedTotal: apiStatTotal || apiTicketRows.length };
+  }
+
+  // 2. Fallback via DOM apenas se a API direta falhar ou retornar 0 linhas
+  let expectedTotal = apiStatTotal || 0;
   const existingTabs = await chrome.tabs.query({ url: `${GRAFANA_BASE}/d/${source.uid}*` });
   if (existingTabs && existingTabs.length > 0 && existingTabs[0]?.id) {
-    logs.push(`Aba aberta encontrada para ${source.kind} (tab ${existingTabs[0].id}); atualizando...`);
+    logs.push(`Aba aberta encontrada para ${source.kind} (tab ${existingTabs[0].id}); recarregando dados...`);
     try {
       await chrome.scripting.executeScript({
         target: { tabId: existingTabs[0].id },
@@ -620,27 +636,14 @@ async function collectSourcePreferringOpenTab(source, logs) {
           if (btn && typeof btn.click === 'function') btn.click();
         },
       });
-      await new Promise((r) => setTimeout(r, 1500));
+      await new Promise((r) => setTimeout(r, 3000));
     } catch { /* ignore */ }
     expectedTotal = await readExpectedStatTotalFromTab(existingTabs[0].id);
   }
 
-  // 1. Tenta API direta (/api/ds/query) que traz todas as linhas sem limite de viewport
-  const apiRes = await fetchGrafanaDashboardViaApi(source, logs);
-  const apiTicketRows = filterValidTicketRows(apiRes.rows);
-  if (!expectedTotal) expectedTotal = extractStatTotalFromRows(apiRes.rows);
-
-  if (apiTicketRows.length > 0 && (!expectedTotal || apiTicketRows.length >= expectedTotal)) {
-    logs.push(`${source.kind}: API retornou ${apiTicketRows.length}/${expectedTotal || apiTicketRows.length} linhas.`);
-    return { ok: true, rows: apiTicketRows, expectedTotal };
-  }
-
-  // 2. Lê via aba (com rolagem completa de virtualização) se a API veio vazia ou incompleta
   const tabRows = filterValidTicketRows(await fetchGrafanaDashboardViaTab(source, logs));
-  logs.push(`${source.kind}: DOM retornou ${tabRows.length}/${expectedTotal || tabRows.length} linhas (API: ${apiTicketRows.length}).`);
-
-  const bestRows = tabRows.length >= apiTicketRows.length ? tabRows : apiTicketRows;
-  return { ok: true, rows: bestRows, expectedTotal };
+  logs.push(`${source.kind}: DOM retornou ${tabRows.length}/${expectedTotal || tabRows.length} linhas.`);
+  return { ok: true, rows: tabRows, expectedTotal };
 }
 
 async function runCollection(manual = false, requestUid = null, preferredOrigin = null) {

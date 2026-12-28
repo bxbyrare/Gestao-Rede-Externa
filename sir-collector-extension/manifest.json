@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Gestão Rede Externa — Coletor Grafana",
-  "version": "4.1.1",
+  "version": "4.2.0",
   "description": "Coleta automaticamente os painéis RAL e REC do Grafana (10.10.62.42:3000) a cada 5 minutos e atende solicitações remotas via VPN no portal Gestão Rede Externa.",
   "content_scripts": [
     {

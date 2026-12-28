@@ -21350,6 +21350,9 @@ def api_grafana_sir_ingest():
         resp.headers['Access-Control-Allow-Headers'] = 'Content-Type, X-SIR-Sync-Token, X-SGO-Sync-Token, Authorization'
         resp.headers['Access-Control-Max-Age'] = '86400'
         return resp
+    return jsonify({
+        "error": "Coletor SIR legado descontinuado. Atualize para a extensão Coletor Grafana v4.2.0."
+    }), 410
     import hmac as _hmac
     expected_token = (os.environ.get('GRAFANA_SYNC_TOKEN') or os.environ.get('SGO_SYNC_TOKEN') or '').strip()
     if not expected_token:
