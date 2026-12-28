@@ -420,85 +420,82 @@ function LineChart15Days({
 
 function WfcDailyHistoryChart({
   snapshots,
-  metric,
+  showRj,
+  showEs,
+  showGeral,
 }: {
   snapshots: WfcDailySnapshot[];
-  metric: 'total_rj' | 'total_geral' | 'total_es';
+  showRj: boolean;
+  showEs: boolean;
+  showGeral: boolean;
 }) {
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
-  const titleMap = {
-    total_rj: 'WFC RJ - Pendências - FFA',
-    total_geral: 'Total de WFC Aberto (RJ + ES)',
-    total_es: 'WFC ES - Pendências - FFA',
-  };
-  const accentColor = metric === 'total_es' ? '#38bdf8' : metric === 'total_geral' ? '#10b981' : '#38bdf8';
-  const values = snapshots.map((s) => s[metric]);
-  const latest = values.length > 0 ? values[values.length - 1] : 0;
-  const peak = values.reduce((m, v) => Math.max(m, v), 0);
-  const minVal = values.length > 0 ? Math.max(0, Math.floor(Math.min(...values) * 0.75 / 100) * 100) : 0;
+
+  const seriesDefs = [
+    ...(showRj ? [{ key: 'total_rj' as const, label: 'WFC RJ (FFA)', color: '#0369a1' }] : []),
+    ...(showEs ? [{ key: 'total_es' as const, label: 'WFC ES (FFA)', color: '#dc2626' }] : []),
+    ...(showGeral ? [{ key: 'total_geral' as const, label: 'Total Geral (RJ + ES)', color: '#059669' }] : []),
+  ];
+
+  const allValues = snapshots.flatMap((s) => seriesDefs.map((sd) => s[sd.key]));
+  const peak = allValues.reduce((m, v) => Math.max(m, v), 0);
+  const minRaw = allValues.length > 0 ? Math.min(...allValues) : 0;
+  const minVal = allValues.length > 0 ? Math.max(0, Math.floor((minRaw * 0.75) / 100) * 100) : 0;
   const maxVal = Math.max(peak > 0 ? Math.ceil((peak * 1.15) / 100) * 100 : 100, minVal + 100);
   const span = Math.max(1, maxVal - minVal);
 
   const width = 760;
-  const height = 260;
+  const height = 270;
   const padL = 48;
-  const padR = 26;
-  const padT = 28;
+  const padR = 28;
+  const padT = 30;
   const padB = 36;
   const plotW = width - padL - padR;
   const plotH = height - padT - padB;
 
-  const coords = snapshots.map((s, idx) => {
-    const val = s[metric];
-    const x = padL + (snapshots.length > 1 ? (idx / (snapshots.length - 1)) * plotW : plotW / 2);
-    const y = padT + plotH - ((val - minVal) / span) * plotH;
-    return { ...s, val, x, y };
-  });
+  const xAt = (idx: number) =>
+    padL + (snapshots.length > 1 ? (idx / (snapshots.length - 1)) * plotW : plotW / 2);
+  const yAt = (val: number) => padT + plotH - ((val - minVal) / span) * plotH;
 
-  const linePath = coords.map((c, i) => `${i === 0 ? 'M' : 'L'} ${c.x.toFixed(1)} ${c.y.toFixed(1)}`).join(' ');
-  const areaPath =
-    coords.length > 0
-      ? `${linePath} L ${coords[coords.length - 1].x.toFixed(1)} ${(padT + plotH).toFixed(1)} L ${coords[0].x.toFixed(1)} ${(padT + plotH).toFixed(1)} Z`
-      : '';
+  const titleParts = seriesDefs.map((s) => s.label).join(' · ') || 'WFC Pendências - FFA';
 
   return (
     <div className="space-y-3">
       <div className="flex items-center justify-between gap-3 flex-wrap">
         <div>
-          <h3 className="text-base font-bold text-white">{titleMap[metric]}</h3>
-          <p className="text-xs text-slate-400">
+          <h3 className="text-base font-bold text-slate-900 dark:text-white">{titleParts}</h3>
+          <p className="text-xs text-slate-500 dark:text-slate-400">
             Evolução diária de pendências anotadas com referência da tabela WFC
           </p>
         </div>
-        <div className="flex items-center gap-4 text-right">
-          <div>
-            <div className="text-[10px] uppercase tracking-wider text-slate-400">Último</div>
-            <div className="text-lg font-extrabold text-white font-mono">{latest}</div>
-          </div>
-          <div className="h-7 w-px bg-white/10" />
-          <div>
-            <div className="text-[10px] uppercase tracking-wider text-slate-400">Pico</div>
-            <div className="text-lg font-extrabold font-mono" style={{ color: accentColor }}>
-              {peak}
-            </div>
-          </div>
+        <div className="flex items-center gap-4 flex-wrap text-right">
+          {seriesDefs.map((sd) => {
+            const latestVal = snapshots.length > 0 ? snapshots[snapshots.length - 1][sd.key] : 0;
+            const peakVal = snapshots.reduce((m, s) => Math.max(m, s[sd.key]), 0);
+            return (
+              <div key={sd.key} className="flex items-center gap-2.5 px-2.5 py-1 rounded-lg bg-slate-100/80 dark:bg-white/[0.04] border border-slate-200 dark:border-white/10">
+                <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: sd.color }} />
+                <div className="text-left">
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    {sd.label}
+                  </div>
+                  <div className="text-xs font-extrabold font-mono text-slate-900 dark:text-white">
+                    Atual: {latestVal} <span className="text-slate-400 font-normal">| Pico: {peakVal}</span>
+                  </div>
+                </div>
+              </div>
+            );
+          })}
         </div>
       </div>
 
       {snapshots.length === 0 ? (
-        <div className="py-10 text-center text-xs text-slate-400 border border-dashed border-white/10 rounded-xl">
-          Nenhum valor diário anotado ainda. Clique em <strong className="text-slate-200">Registrar Hoje da Tabela</strong> ou adicione os dias abaixo para gerar o gráfico.
+        <div className="py-10 text-center text-xs text-slate-500 border border-dashed border-slate-300 dark:border-white/10 rounded-xl">
+          Nenhum valor diário anotado ainda. Clique em <strong className="text-slate-800 dark:text-slate-200">Registrar Hoje da Tabela</strong> ou adicione os dias abaixo para gerar o gráfico.
         </div>
       ) : (
         <div className="w-full overflow-x-auto">
           <svg viewBox={`0 0 ${width} ${height}`} className="w-full h-64 min-w-[540px] select-none">
-            <defs>
-              <linearGradient id={`wfc-daily-grad-${metric}`} x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor={accentColor} stopOpacity="0.28" />
-                <stop offset="100%" stopColor={accentColor} stopOpacity="0.02" />
-              </linearGradient>
-            </defs>
-
             {[0, 0.25, 0.5, 0.75, 1].map((frac, idx) => {
               const y = padT + plotH * (1 - frac);
               const labelVal = Math.round(minVal + span * frac);
@@ -509,15 +506,16 @@ function WfcDailyHistoryChart({
                     y1={y}
                     x2={width - padR}
                     y2={y}
-                    stroke="rgba(255,255,255,0.08)"
+                    stroke="rgba(100,116,139,0.22)"
                     strokeDasharray="3 3"
                   />
                   <text
                     x={padL - 8}
                     y={y + 3.5}
                     textAnchor="end"
-                    fill="#94a3b8"
+                    fill="#475569"
                     fontSize="10"
+                    fontWeight="bold"
                     fontFamily="monospace"
                   >
                     {labelVal}
@@ -526,61 +524,84 @@ function WfcDailyHistoryChart({
               );
             })}
 
-            {areaPath && <path d={areaPath} fill={`url(#wfc-daily-grad-${metric})`} />}
-            {linePath && (
-              <path
-                d={linePath}
-                fill="none"
-                stroke={accentColor}
-                strokeWidth="3"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-            )}
-
-            {coords.map((c, idx) => {
-              const isHot = hoveredIdx === idx;
-              const step = Math.max(1, Math.ceil(coords.length / 10));
-              const showXLabel = idx % step === 0 || idx === coords.length - 1 || isHot;
+            {seriesDefs.map((sd) => {
+              const pts = snapshots.map((s, idx) => ({
+                ...s,
+                val: s[sd.key],
+                x: xAt(idx),
+                y: yAt(s[sd.key]),
+              }));
+              const linePath = pts
+                .map((c, i) => `${i === 0 ? 'M' : 'L'} ${c.x.toFixed(1)} ${c.y.toFixed(1)}`)
+                .join(' ');
               return (
-                <g
-                  key={c.id || c.snapshot_date}
-                  onMouseEnter={() => setHoveredIdx(idx)}
-                  onMouseLeave={() => setHoveredIdx(null)}
-                  className="cursor-pointer"
-                >
-                  <circle
-                    cx={c.x}
-                    cy={c.y}
-                    r={isHot ? 5.5 : 3.5}
-                    fill={isHot ? '#ffffff' : accentColor}
-                    stroke={accentColor}
-                    strokeWidth="2"
-                  />
-                  <text
-                    x={c.x}
-                    y={c.y - 9}
-                    textAnchor="middle"
-                    fill={isHot ? '#ffffff' : '#e2e8f0'}
-                    fontSize="10.5"
-                    fontWeight="bold"
-                    fontFamily="monospace"
-                  >
-                    {c.val}
-                  </text>
-                  {showXLabel && (
-                    <text
-                      x={c.x}
-                      y={height - 10}
-                      textAnchor="middle"
-                      fill={isHot ? '#ffffff' : '#94a3b8'}
-                      fontSize="10"
-                      fontFamily="monospace"
-                    >
-                      {c.label}
-                    </text>
+                <g key={sd.key}>
+                  {linePath && (
+                    <path
+                      d={linePath}
+                      fill="none"
+                      stroke={sd.color}
+                      strokeWidth="2.8"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
                   )}
+                  {pts.map((c, idx) => {
+                    const isHot = hoveredIdx === idx;
+                    return (
+                      <g
+                        key={`${sd.key}-${c.id || c.snapshot_date}`}
+                        onMouseEnter={() => setHoveredIdx(idx)}
+                        onMouseLeave={() => setHoveredIdx(null)}
+                        className="cursor-pointer"
+                      >
+                        <circle
+                          cx={c.x}
+                          cy={c.y}
+                          r={isHot ? 5.5 : 4}
+                          fill="#000000"
+                          stroke={sd.color}
+                          strokeWidth="2"
+                        />
+                        <text
+                          x={c.x}
+                          y={c.y - 9}
+                          textAnchor="middle"
+                          fill="#000000"
+                          stroke="#ffffff"
+                          strokeWidth="3"
+                          paintOrder="stroke"
+                          fontSize="10.5"
+                          fontWeight="bold"
+                          fontFamily="monospace"
+                        >
+                          {c.val}
+                        </text>
+                      </g>
+                    );
+                  })}
                 </g>
+              );
+            })}
+
+            {snapshots.map((s, idx) => {
+              const isHot = hoveredIdx === idx;
+              const step = Math.max(1, Math.ceil(snapshots.length / 10));
+              const showXLabel = idx % step === 0 || idx === snapshots.length - 1 || isHot;
+              if (!showXLabel) return null;
+              return (
+                <text
+                  key={`xlabel-${s.id || s.snapshot_date}`}
+                  x={xAt(idx)}
+                  y={height - 10}
+                  textAnchor="middle"
+                  fill={isHot ? '#000000' : '#475569'}
+                  fontSize="10"
+                  fontWeight={isHot ? 'bold' : 'normal'}
+                  fontFamily="monospace"
+                >
+                  {s.label}
+                </text>
               );
             })}
           </svg>
@@ -614,7 +635,9 @@ export default function RelatorioPage() {
 
   // Histórico Diário de WFC Aberto (Gráfico Diário)
   const [snapshots, setSnapshots] = useState<WfcDailySnapshot[]>([]);
-  const [snapMetric, setSnapMetric] = useState<'total_rj' | 'total_geral' | 'total_es'>('total_rj');
+  const [showSnapRj, setShowSnapRj] = useState(true);
+  const [showSnapEs, setShowSnapEs] = useState(false);
+  const [showSnapGeral, setShowSnapGeral] = useState(false);
   const [snapDate, setSnapDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [snapTotalRj, setSnapTotalRj] = useState('');
   const [snapCapital, setSnapCapital] = useState('');
@@ -1630,27 +1653,49 @@ export default function RelatorioPage() {
                     Gráfico Diário — Total de WFC Aberto (Referência da Tabela)
                   </div>
                   <div className="flex items-center gap-2 flex-wrap">
-                    <div className="flex gap-1 p-1 bg-[#090D16] border border-white/10 rounded-xl text-xs">
-                      {(
-                        [
-                          { id: 'total_rj', label: 'WFC RJ (FFA)' },
-                          { id: 'total_geral', label: 'Total Geral (RJ+ES)' },
-                          { id: 'total_es', label: 'ES' },
-                        ] as const
-                      ).map((opt) => (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          onClick={() => setSnapMetric(opt.id)}
-                          className={`px-3 py-1 rounded-lg font-bold transition-colors ${
-                            snapMetric === opt.id
-                              ? 'bg-sky-500/20 text-sky-300 border border-sky-500/35'
-                              : 'text-slate-400 hover:text-slate-200'
-                          }`}
-                        >
-                          {opt.label}
-                        </button>
-                      ))}
+                    <div className="flex gap-1.5 p-1 bg-[#090D16] border border-white/10 rounded-xl text-xs">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (showSnapRj && !showSnapEs && !showSnapGeral) return;
+                          setShowSnapRj((v) => !v);
+                        }}
+                        className={`px-3 py-1 rounded-lg font-bold transition-colors flex items-center gap-1.5 ${
+                          showSnapRj
+                            ? 'bg-sky-500/20 text-sky-300 border border-sky-500/35'
+                            : 'text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        <span className="w-2 h-2 rounded-full bg-sky-500" /> RJ (FFA)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (showSnapEs && !showSnapRj && !showSnapGeral) return;
+                          setShowSnapEs((v) => !v);
+                        }}
+                        className={`px-3 py-1 rounded-lg font-bold transition-colors flex items-center gap-1.5 ${
+                          showSnapEs
+                            ? 'bg-red-500/20 text-red-300 border border-red-500/35'
+                            : 'text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        <span className="w-2 h-2 rounded-full bg-red-500" /> ES
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (showSnapGeral && !showSnapRj && !showSnapEs) return;
+                          setShowSnapGeral((v) => !v);
+                        }}
+                        className={`px-3 py-1 rounded-lg font-bold transition-colors flex items-center gap-1.5 ${
+                          showSnapGeral
+                            ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/35'
+                            : 'text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        <span className="w-2 h-2 rounded-full bg-emerald-500" /> Total Geral
+                      </button>
                     </div>
                     {canEdit && (
                       <Button
@@ -1667,7 +1712,12 @@ export default function RelatorioPage() {
                   </div>
                 </div>
 
-                <WfcDailyHistoryChart snapshots={snapshots} metric={snapMetric} />
+                <WfcDailyHistoryChart
+                  snapshots={snapshots}
+                  showRj={showSnapRj}
+                  showEs={showSnapEs}
+                  showGeral={showSnapGeral}
+                />
 
                 {canEdit && (
                   <form
