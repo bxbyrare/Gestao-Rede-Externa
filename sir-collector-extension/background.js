@@ -493,19 +493,33 @@ async function fetchGrafanaDashboardViaTab(source, logs) {
 
         scrapeOnce();
 
-        // Rola containers virtualizados do Grafana (react-window) para capturar todas as linhas além das visíveis
-        const scrollables = Array.from(document.querySelectorAll('[role="table"] div, .scrollbar-view')).filter(
-          (el) => el.scrollHeight > el.clientHeight + 20 && el.clientHeight > 80
-        );
-        for (const sc of scrollables.slice(0, 3)) {
+        // Rola containers virtualizados do Grafana (react-window / scrollbar-view) para capturar todas as linhas
+        const seenScroll = new Set();
+        const scrollables = Array.from(
+          document.querySelectorAll('[role="table"] div, .scrollbar-view, [data-testid*="panel"] div')
+        ).filter((el) => {
+          if (seenScroll.has(el)) return false;
+          const style = window.getComputedStyle(el);
+          const canScroll = el.scrollHeight > el.clientHeight + 15 && el.clientHeight >= 60;
+          const isScrollStyle = /(auto|scroll)/i.test(style.overflowY || style.overflow || '');
+          if (canScroll && (isScrollStyle || el.classList.contains('scrollbar-view') || el.getAttribute('role') === 'rowgroup')) {
+            seenScroll.add(el);
+            return true;
+          }
+          return false;
+        });
+
+        for (const sc of scrollables.slice(0, 6)) {
           const origTop = sc.scrollTop;
-          const step = Math.max(200, Math.floor(sc.clientHeight * 0.75));
-          for (let pos = 0; pos <= sc.scrollHeight; pos += step) {
-            sc.scrollTop = pos;
-            await new Promise((r) => setTimeout(r, 120));
+          const step = Math.max(180, Math.floor(sc.clientHeight * 0.65));
+          for (let pos = 0; pos <= sc.scrollHeight + step; pos += step) {
+            sc.scrollTop = Math.min(pos, sc.scrollHeight);
+            sc.dispatchEvent(new Event('scroll', { bubbles: true }));
+            await new Promise((r) => setTimeout(r, 220));
             scrapeOnce();
           }
           sc.scrollTop = origTop;
+          sc.dispatchEvent(new Event('scroll', { bubbles: true }));
         }
 
         const rows = Array.from(rowMap.values());
@@ -549,14 +563,52 @@ async function reportSyncProgress(requestUid, payload, cfg, preferredOrigin) {
   } catch { /* ignore */ }
 }
 
-function hasValidTicketRows(rows) {
-  return Array.isArray(rows) && rows.some((r) => r && typeof r === 'object' && Object.keys(r).length >= 3);
+function filterValidTicketRows(rows) {
+  return (Array.isArray(rows) ? rows : []).filter((r) => r && typeof r === 'object' && Object.keys(r).length >= 3);
+}
+
+function extractStatTotalFromRows(rows) {
+  let maxStat = 0;
+  for (const r of Array.isArray(rows) ? rows : []) {
+    if (!r || typeof r !== 'object' || Object.keys(r).length >= 3) continue;
+    for (const v of Object.values(r)) {
+      if (typeof v === 'number' && Number.isFinite(v) && v > 0 && v < 10000) {
+        maxStat = Math.max(maxStat, Math.round(v));
+      }
+    }
+  }
+  return maxStat;
+}
+
+async function readExpectedStatTotalFromTab(tabId) {
+  try {
+    const res = await chrome.scripting.executeScript({
+      target: { tabId },
+      func: () => {
+        const panels = Array.from(document.querySelectorAll('[data-testid*="panel"], .panel-container'));
+        for (const p of panels) {
+          const txt = (p.innerText || '').trim();
+          if (/TOTAL\s+(RAL|REC)\s+RRE/i.test(txt)) {
+            const m = txt.match(/\b(\d{1,4})\b/g);
+            if (m && m.length) {
+              return parseInt(m[m.length - 1], 10) || 0;
+            }
+          }
+        }
+        return 0;
+      },
+    });
+    return res?.[0]?.result || 0;
+  } catch {
+    return 0;
+  }
 }
 
 async function collectSourcePreferringOpenTab(source, logs) {
+  let expectedTotal = 0;
   const existingTabs = await chrome.tabs.query({ url: `${GRAFANA_BASE}/d/${source.uid}*` });
   if (existingTabs && existingTabs.length > 0 && existingTabs[0]?.id) {
-    logs.push(`Aba aberta encontrada para ${source.kind} (tab ${existingTabs[0].id}); atualizando e lendo...`);
+    logs.push(`Aba aberta encontrada para ${source.kind} (tab ${existingTabs[0].id}); atualizando...`);
     try {
       await chrome.scripting.executeScript({
         target: { tabId: existingTabs[0].id },
@@ -570,20 +622,25 @@ async function collectSourcePreferringOpenTab(source, logs) {
       });
       await new Promise((r) => setTimeout(r, 1500));
     } catch { /* ignore */ }
-
-    const tabRows = await fetchGrafanaDashboardViaTab(source, logs);
-    if (hasValidTicketRows(tabRows)) {
-      return { ok: true, rows: tabRows };
-    }
+    expectedTotal = await readExpectedStatTotalFromTab(existingTabs[0].id);
   }
 
+  // 1. Tenta API direta (/api/ds/query) que traz todas as linhas sem limite de viewport
   const apiRes = await fetchGrafanaDashboardViaApi(source, logs);
-  if (apiRes.ok && hasValidTicketRows(apiRes.rows)) {
-    return apiRes;
+  const apiTicketRows = filterValidTicketRows(apiRes.rows);
+  if (!expectedTotal) expectedTotal = extractStatTotalFromRows(apiRes.rows);
+
+  if (apiTicketRows.length > 0 && (!expectedTotal || apiTicketRows.length >= expectedTotal)) {
+    logs.push(`${source.kind}: API retornou ${apiTicketRows.length}/${expectedTotal || apiTicketRows.length} linhas.`);
+    return { ok: true, rows: apiTicketRows, expectedTotal };
   }
 
-  const fallbackTabRows = await fetchGrafanaDashboardViaTab(source, logs);
-  return { ok: true, rows: fallbackTabRows };
+  // 2. Lê via aba (com rolagem completa de virtualização) se a API veio vazia ou incompleta
+  const tabRows = filterValidTicketRows(await fetchGrafanaDashboardViaTab(source, logs));
+  logs.push(`${source.kind}: DOM retornou ${tabRows.length}/${expectedTotal || tabRows.length} linhas (API: ${apiTicketRows.length}).`);
+
+  const bestRows = tabRows.length >= apiTicketRows.length ? tabRows : apiTicketRows;
+  return { ok: true, rows: bestRows, expectedTotal };
 }
 
 async function runCollection(manual = false, requestUid = null, preferredOrigin = null) {
@@ -670,7 +727,9 @@ async function runCollection(manual = false, requestUid = null, preferredOrigin 
       await setBadge('0', '#f59e0b', warn);
       return { ok: false, error: warn };
     }
-    await setPipe('base', 'ok', `RAL ${ralRes.rows.length} · REC ${recRes.rows.length}`);
+    const ralLabel = ralRes.expectedTotal ? `${ralRes.rows.length}/${ralRes.expectedTotal}` : `${ralRes.rows.length}`;
+    const recLabel = recRes.expectedTotal ? `${recRes.rows.length}/${recRes.expectedTotal}` : `${recRes.rows.length}`;
+    await setPipe('base', 'ok', `RAL ${ralLabel} · REC ${recLabel}`);
 
     // 3. Conecta e envia ao servidor do portal
     await setPipe('send', 'run', 'Conectando com o servidor...');
