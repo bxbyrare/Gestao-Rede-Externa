@@ -320,7 +320,7 @@ function GrafanaCountdownBadge({
   syncTick: number;
   onRefresh: () => void;
 }) {
-  const [sec, setSec] = useState(syncSeconds);
+  const [sec, setSec] = useState(syncSeconds > 0 ? syncSeconds : 300);
   const onRefreshRef = useRef(onRefresh);
 
   useEffect(() => {
@@ -328,22 +328,21 @@ function GrafanaCountdownBadge({
   }, [onRefresh]);
 
   useEffect(() => {
-    setSec(syncSeconds);
+    setSec(syncSeconds > 0 ? syncSeconds : 300);
   }, [syncSeconds, syncTick]);
 
   useEffect(() => {
     const timer = window.setInterval(() => {
-      setSec((prev) => (prev <= 1 ? 0 : prev - 1));
+      setSec((prev) => {
+        if (prev <= 1) {
+          window.setTimeout(() => onRefreshRef.current(), 0);
+          return 300;
+        }
+        return prev - 1;
+      });
     }, 1000);
     return () => clearInterval(timer);
   }, []);
-
-  useEffect(() => {
-    if (sec === 0) {
-      onRefreshRef.current();
-      setSec(300);
-    }
-  }, [sec]);
 
   return (
     <span>
@@ -571,8 +570,8 @@ export default function GrafanaPage() {
     }
   }, [isExcludedBsRec]);
 
-  const fetchTickets = useCallback(async (cf: string, queue: QueueType) => {
-    setLoadingTickets(true);
+  const fetchTickets = useCallback(async (cf: string, queue: QueueType, silent = false) => {
+    if (!silent) setLoadingTickets(true);
     try {
       const data = await api.get<any>('/api/grafana/tickets', { cf, queue });
       setTickets((data.tickets || []).filter((t: any) => !isExcludedBsRec(t)));
@@ -580,7 +579,7 @@ export default function GrafanaPage() {
     } catch (err) {
       console.error('Erro ao carregar tickets:', err);
     } finally {
-      setLoadingTickets(false);
+      if (!silent) setLoadingTickets(false);
     }
   }, [isExcludedBsRec]);
 
@@ -627,7 +626,7 @@ export default function GrafanaPage() {
       // Se o servidor estiver fora da rede interna, apenas recarrega o painel atual
     }
     fetchDashboard(true);
-    if (selectedCf) fetchTickets(selectedCf, selectedQueue);
+    if (selectedCf) fetchTickets(selectedCf, selectedQueue, true);
     if (showCleared) fetchCleared(clearedSearch);
   }, [fetchDashboard, fetchTickets, selectedCf, selectedQueue, showCleared, fetchCleared, clearedSearch]);
 
