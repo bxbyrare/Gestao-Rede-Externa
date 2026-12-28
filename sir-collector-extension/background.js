@@ -550,6 +550,43 @@ async function reportSyncProgress(requestUid, payload, cfg, preferredOrigin) {
   } catch { /* ignore */ }
 }
 
+function hasValidTicketRows(rows) {
+  return Array.isArray(rows) && rows.some((r) => r && typeof r === 'object' && Object.keys(r).length >= 3);
+}
+
+async function collectSourcePreferringOpenTab(source, logs) {
+  const existingTabs = await chrome.tabs.query({ url: `${GRAFANA_BASE}/d/${source.uid}*` });
+  if (existingTabs && existingTabs.length > 0 && existingTabs[0]?.id) {
+    logs.push(`Aba aberta encontrada para ${source.kind} (tab ${existingTabs[0].id}); atualizando e lendo...`);
+    try {
+      await chrome.scripting.executeScript({
+        target: { tabId: existingTabs[0].id },
+        func: () => {
+          const btn =
+            document.querySelector('[data-testid="data-testid RefreshPicker run button"]') ||
+            document.querySelector('[aria-label*="Refresh dashboard"]') ||
+            document.querySelector('button[aria-label*="Refresh"]');
+          if (btn && typeof btn.click === 'function') btn.click();
+        },
+      });
+      await new Promise((r) => setTimeout(r, 1500));
+    } catch { /* ignore */ }
+
+    const tabRows = await fetchGrafanaDashboardViaTab(source, logs);
+    if (hasValidTicketRows(tabRows)) {
+      return { ok: true, rows: tabRows };
+    }
+  }
+
+  const apiRes = await fetchGrafanaDashboardViaApi(source, logs);
+  if (apiRes.ok && hasValidTicketRows(apiRes.rows)) {
+    return apiRes;
+  }
+
+  const fallbackTabRows = await fetchGrafanaDashboardViaTab(source, logs);
+  return { ok: true, rows: fallbackTabRows };
+}
+
 async function runCollection(manual = false, requestUid = null, preferredOrigin = null) {
   if (isCollecting) {
     return { ok: false, error: 'Coleta já está em andamento.' };
@@ -594,7 +631,7 @@ async function runCollection(manual = false, requestUid = null, preferredOrigin 
       return { ok: false, error: msg };
     }
 
-    // 2. Coleta RAL
+    // 2. Coleta RAL (prioriza aba aberta na máquina)
     await setPipe('ral', 'run', 'Lendo total-ral-rre...');
     if (requestUid) {
       await reportSyncProgress(requestUid, {
@@ -602,13 +639,10 @@ async function runCollection(manual = false, requestUid = null, preferredOrigin 
         step_message: `Coletando RAL do Grafana às ${formatTimeBr()}...`,
       }, cfg, preferredOrigin);
     }
-    let ralRes = await fetchGrafanaDashboardViaApi(GRAFANA_SOURCES[0], logs);
-    if (!ralRes.ok || ralRes.rows.length === 0) {
-      ralRes = { ok: true, rows: await fetchGrafanaDashboardViaTab(GRAFANA_SOURCES[0], logs) };
-    }
+    const ralRes = await collectSourcePreferringOpenTab(GRAFANA_SOURCES[0], logs);
     await setPipe('ral', ralRes.rows.length > 0 ? 'ok' : 'err', `${ralRes.rows.length} linhas RAL`);
 
-    // 3. Coleta REC
+    // 3. Coleta REC (prioriza aba aberta na máquina)
     await setPipe('rec', 'run', 'Lendo total-rec-rre...');
     if (requestUid) {
       await reportSyncProgress(requestUid, {
@@ -616,10 +650,7 @@ async function runCollection(manual = false, requestUid = null, preferredOrigin 
         step_message: `Coletando REC do Grafana às ${formatTimeBr()}...`,
       }, cfg, preferredOrigin);
     }
-    let recRes = await fetchGrafanaDashboardViaApi(GRAFANA_SOURCES[1], logs);
-    if (!recRes.ok || recRes.rows.length === 0) {
-      recRes = { ok: true, rows: await fetchGrafanaDashboardViaTab(GRAFANA_SOURCES[1], logs) };
-    }
+    const recRes = await collectSourcePreferringOpenTab(GRAFANA_SOURCES[1], logs);
     await setPipe('rec', recRes.rows.length > 0 ? 'ok' : 'err', `${recRes.rows.length} linhas REC`);
 
     const cfCounts = {};

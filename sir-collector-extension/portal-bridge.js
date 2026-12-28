@@ -3,9 +3,9 @@
   if (window.__gestaoSirBridgeLoaded) return;
   window.__gestaoSirBridgeLoaded = true;
 
-  // Informa à página que a extensão v4.0.4 está instalada
+  // Informa à página que a extensão v4.0.5 está instalada
   try {
-    window.postMessage({ type: 'GESTAO_EXTERNA_PONG', version: '4.0.4' }, window.location.origin);
+    window.postMessage({ type: 'GESTAO_EXTERNA_PONG', version: '4.0.5' }, window.location.origin);
   } catch { /* ignore */ }
 
   // Quando o usuário está logado no portal, aciona poll leve no background para atender pedidos remotos de VPN
@@ -28,7 +28,7 @@
 
     if (msg.type === 'GESTAO_EXTERNA_PING') {
       window.postMessage(
-        { type: 'GESTAO_EXTERNA_PONG', version: '4.0.4' },
+        { type: 'GESTAO_EXTERNA_PONG', version: '4.0.5' },
         window.location.origin
       );
       return;
