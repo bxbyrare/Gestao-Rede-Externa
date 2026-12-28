@@ -22994,15 +22994,35 @@ def api_get_grafana_linked_events():
 
         cur.execute("""
             SELECT e.id AS event_id, e.title, e.created_by, e.created_at,
-                   t.id AS ticket_id, t.ticket_key
+                   i.ticket_key AS item_key
             FROM grafana_linked_events e
             JOIN grafana_linked_event_items i ON i.event_id = e.id
-            JOIN grafana_tickets t ON t.ticket_key = i.ticket_key
-            ORDER BY e.id DESC, t.id ASC;
+            ORDER BY e.id DESC, i.id ASC;
         """)
-        rows = cur.fetchall() or []
+        item_rows = cur.fetchall() or []
+
+        cur.execute("SELECT id, ticket_key, ticket_type, ticket_number FROM grafana_tickets;")
+        active_rows = cur.fetchall() or []
+        active_by_key = {}
+        active_by_base = {}
+        for tr in active_rows:
+            active_by_key[tr["ticket_key"]] = tr
+            num_base = re.sub(r"\D+", "", str(tr.get("ticket_number") or "").split("/")[0])
+            if num_base:
+                active_by_base[(tr["ticket_type"], num_base)] = tr
+
         events_map = {}
-        for r in rows:
+        for r in item_rows:
+            ikey = r["item_key"]
+            matched = active_by_key.get(ikey)
+            if not matched and ":" in ikey:
+                t_type, t_num = ikey.split(":", 1)
+                num_base = re.sub(r"\D+", "", t_num.split("/")[0])
+                if num_base:
+                    matched = active_by_base.get((t_type, num_base))
+            if not matched:
+                continue
+
             eid = r["event_id"]
             if eid not in events_map:
                 events_map[eid] = {
@@ -23013,8 +23033,9 @@ def api_get_grafana_linked_events():
                     "ticket_ids": [],
                     "ticket_keys": [],
                 }
-            events_map[eid]["ticket_ids"].append(r["ticket_id"])
-            events_map[eid]["ticket_keys"].append(r["ticket_key"])
+            if matched["id"] not in events_map[eid]["ticket_ids"]:
+                events_map[eid]["ticket_ids"].append(matched["id"])
+                events_map[eid]["ticket_keys"].append(matched["ticket_key"])
 
         events = [ev for ev in events_map.values() if len(ev["ticket_ids"]) >= 2]
         return jsonify({"events": events}), 200
@@ -23132,6 +23153,20 @@ def api_unlink_grafana_event_item(event_id):
         cur = conn.cursor()
         _ensure_grafana_linked_events_tables(cur)
         cur.execute("DELETE FROM grafana_linked_event_items WHERE event_id = %s AND ticket_key = %s;", (event_id, ticket_key))
+        if cur.rowcount == 0 and ":" in ticket_key:
+            t_type, t_num = ticket_key.split(":", 1)
+            num_base = re.sub(r"\D+", "", t_num.split("/")[0])
+            if num_base:
+                cur.execute(
+                    "SELECT id, ticket_key FROM grafana_linked_event_items WHERE event_id = %s;",
+                    (event_id,),
+                )
+                for row_i in (cur.fetchall() or []):
+                    rk = row_i["ticket_key"]
+                    if ":" in rk:
+                        rt, rn = rk.split(":", 1)
+                        if rt == t_type and re.sub(r"\D+", "", rn.split("/")[0]) == num_base:
+                            cur.execute("DELETE FROM grafana_linked_event_items WHERE id = %s;", (row_i["id"],))
         cur.execute("SELECT COUNT(*) AS cnt FROM grafana_linked_event_items WHERE event_id = %s;", (event_id,))
         cnt = int((cur.fetchone() or {}).get("cnt") or 0)
         if cnt < 2:

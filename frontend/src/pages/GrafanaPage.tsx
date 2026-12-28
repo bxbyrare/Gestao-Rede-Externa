@@ -626,9 +626,10 @@ export default function GrafanaPage() {
       // Se o servidor estiver fora da rede interna, apenas recarrega o painel atual
     }
     fetchDashboard(true);
+    fetchLinkedEvents();
     if (selectedCf) fetchTickets(selectedCf, selectedQueue, true);
     if (showCleared) fetchCleared(clearedSearch);
-  }, [fetchDashboard, fetchTickets, selectedCf, selectedQueue, showCleared, fetchCleared, clearedSearch]);
+  }, [fetchDashboard, fetchLinkedEvents, fetchTickets, selectedCf, selectedQueue, showCleared, fetchCleared, clearedSearch]);
 
   const lastSyncVersionRef = useRef<string | null>(null);
   const autoRefreshRef = useRef(handleAutoRefresh);
@@ -815,7 +816,8 @@ export default function GrafanaPage() {
           step_message: `Atualizado às ${doneTime}`,
         });
         await fetchDashboard(true);
-        if (selectedCf) await fetchTickets(selectedCf, selectedQueue);
+        await fetchLinkedEvents();
+        if (selectedCf) await fetchTickets(selectedCf, selectedQueue, true);
         return;
       }
 
@@ -859,7 +861,8 @@ export default function GrafanaPage() {
       const localRes = await localPromise;
       if (localRes.handled && localRes.ok) {
         await fetchDashboard(true);
-        if (selectedCf) await fetchTickets(selectedCf, selectedQueue);
+        await fetchLinkedEvents();
+        if (selectedCf) await fetchTickets(selectedCf, selectedQueue, true);
         return;
       }
 
@@ -956,7 +959,8 @@ export default function GrafanaPage() {
         updated_types: res.updated_types || [],
       });
       await fetchDashboard(true);
-      if (selectedCf) await fetchTickets(selectedCf, selectedQueue);
+      await fetchLinkedEvents();
+      if (selectedCf) await fetchTickets(selectedCf, selectedQueue, true);
     } catch (err: any) {
       setManualUploadError(err?.message || 'Falha ao enviar base manual.');
     } finally {
