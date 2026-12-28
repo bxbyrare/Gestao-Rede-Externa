@@ -28552,12 +28552,19 @@ def _ensure_cable_tables(cur):
             movement_type VARCHAR(20) NOT NULL DEFAULT 'baixa',
             meters INTEGER NOT NULL,
             reference VARCHAR(200) NOT NULL DEFAULT '',
+            location VARCHAR(200) NOT NULL DEFAULT '',
+            justification TEXT NOT NULL DEFAULT '',
             notes TEXT NOT NULL DEFAULT '',
             created_by INT REFERENCES users(id) ON DELETE SET NULL,
             created_by_name VARCHAR(150) NOT NULL DEFAULT '',
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         );
     """)
+    for col_sql in (
+        "ALTER TABLE cable_movements ADD COLUMN IF NOT EXISTS location VARCHAR(200) NOT NULL DEFAULT '';",
+        "ALTER TABLE cable_movements ADD COLUMN IF NOT EXISTS justification TEXT NOT NULL DEFAULT '';",
+    ):
+        cur.execute(col_sql)
     _CABLE_TABLES_READY = True
 
 
@@ -28600,8 +28607,10 @@ def api_get_controle_cabos():
         cables = [_format_cable_item(r) for r in (cur.fetchall() or [])]
 
         cur.execute("""
-            SELECT m.id, m.cable_id, m.movement_type, m.meters, m.reference, m.notes,
-                   m.created_by_name, m.created_at,
+            SELECT m.id, m.cable_id, m.movement_type, m.meters, m.reference,
+                   COALESCE(m.location, '') AS location,
+                   COALESCE(m.justification, '') AS justification,
+                   m.notes, m.created_by_name, m.created_at,
                    c.cable_type, c.regional, c.cf, c.label AS cable_label
             FROM cable_movements m
             JOIN cable_inventory c ON c.id = m.cable_id
@@ -28615,6 +28624,8 @@ def api_get_controle_cabos():
                 "movement_type": m.get("movement_type") or "baixa",
                 "meters": int(m.get("meters") or 0),
                 "reference": m.get("reference") or "",
+                "location": m.get("location") or "",
+                "justification": m.get("justification") or "",
                 "notes": m.get("notes") or "",
                 "created_by_name": m.get("created_by_name") or "",
                 "created_at": m["created_at"].strftime("%d/%m/%Y %H:%M") if m.get("created_at") else "",
@@ -28709,7 +28720,13 @@ def api_use_controle_cabo(cable_id):
     if meters <= 0:
         return jsonify({"error": "Informe a metragem utilizada maior que zero."}), 400
     reference = str(data.get('reference') or '').strip()[:200]
+    location = str(data.get('location') or '').strip()[:200]
+    justification = str(data.get('justification') or '').strip()
     notes = str(data.get('notes') or '').strip()
+    if not location:
+        return jsonify({"error": "Informe o local da saída do cabo."}), 400
+    if not justification:
+        return jsonify({"error": "Informe a justificativa da saída do cabo."}), 400
     who = (session.get('user_name') or session.get('username') or 'Operador').strip()[:150]
 
     conn = None
@@ -28736,9 +28753,11 @@ def api_use_controle_cabo(cable_id):
             return jsonify({"error": f"Metragem solicitada ({meters}m) excede o disponível ({chk['remaining_meters']}m)."}), 400
 
         cur.execute("""
-            INSERT INTO cable_movements (cable_id, movement_type, meters, reference, notes, created_by, created_by_name)
-            VALUES (%s, 'baixa', %s, %s, %s, %s, %s);
-        """, (cable_id, meters, reference, notes, session.get('user_id'), who))
+            INSERT INTO cable_movements (
+                cable_id, movement_type, meters, reference, location, justification, notes, created_by, created_by_name
+            )
+            VALUES (%s, 'baixa', %s, %s, %s, %s, %s, %s, %s);
+        """, (cable_id, meters, reference, location, justification, notes, session.get('user_id'), who))
         conn.commit()
         return jsonify({"success": True, "cable": _format_cable_item(updated)}), 200
     except Exception as e:

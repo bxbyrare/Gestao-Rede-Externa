@@ -34,6 +34,8 @@ interface CableMovement {
   movement_type: 'entrada' | 'baixa';
   meters: number;
   reference: string;
+  location: string;
+  justification: string;
   notes: string;
   created_by_name: string;
   created_at: string;
@@ -78,9 +80,16 @@ export default function ControleCabosPage() {
   const [addError, setAddError] = useState<string | null>(null);
   const [isAdding, setIsAdding] = useState(false);
 
-  // Modal baixar / usar cabo
-  const [useTarget, setUseTarget] = useState<CableItem | null>(null);
-  const [useForm, setUseForm] = useState({ meters: '', reference: '', notes: '' });
+  // Modal fluxo de saída / baixa
+  const [exitModalOpen, setExitModalOpen] = useState(false);
+  const [selectedExitCableId, setSelectedExitCableId] = useState<string>('');
+  const [useForm, setUseForm] = useState({
+    meters: '',
+    location: '',
+    justification: '',
+    reference: '',
+    notes: '',
+  });
   const [useError, setUseError] = useState<string | null>(null);
   const [isUsing, setIsUsing] = useState(false);
 
@@ -213,35 +222,60 @@ export default function ControleCabosPage() {
     }
   }
 
-  function openUseModal(c: CableItem) {
-    setUseTarget(c);
-    setUseForm({ meters: '', reference: '', notes: '' });
+  const availableCablesForExit = useMemo(
+    () => (cables || []).filter((c) => c.remaining_meters > 0),
+    [cables]
+  );
+
+  const activeExitCable = useMemo(
+    () => availableCablesForExit.find((c) => String(c.id) === selectedExitCableId) || null,
+    [availableCablesForExit, selectedExitCableId]
+  );
+
+  function openUseModal(c?: CableItem) {
+    const target = c || availableCablesForExit[0] || null;
+    setSelectedExitCableId(target ? String(target.id) : '');
+    setUseForm({ meters: '', location: '', justification: '', reference: '', notes: '' });
     setUseError(null);
+    setExitModalOpen(true);
   }
 
   async function handleUseSubmit() {
-    if (!useTarget) return;
-    const meters = parseInt(useForm.meters || '0', 10);
-    if (!meters || meters <= 0) {
-      setUseError('Informe a metragem utilizada (maior que zero).');
+    if (!activeExitCable) {
+      setUseError('Selecione um cabo com saldo disponível.');
       return;
     }
-    if (meters > useTarget.remaining_meters) {
-      setUseError(`Metragem excede o disponível (${useTarget.remaining_meters} m).`);
+    const meters = parseInt(useForm.meters || '0', 10);
+    if (!meters || meters <= 0) {
+      setUseError('Informe a metragem de saída (maior que zero).');
+      return;
+    }
+    if (meters > activeExitCable.remaining_meters) {
+      setUseError(`Metragem excede o disponível (${activeExitCable.remaining_meters} m).`);
+      return;
+    }
+    if (!useForm.location.trim()) {
+      setUseError('Informe o Local da saída.');
+      return;
+    }
+    if (!useForm.justification.trim()) {
+      setUseError('Informe a Justificativa da saída.');
       return;
     }
     setUseError(null);
     setIsUsing(true);
     try {
-      await api.post(`/api/controle-cabos/${useTarget.id}/use`, {
+      await api.post(`/api/controle-cabos/${activeExitCable.id}/use`, {
         meters,
+        location: useForm.location.trim(),
+        justification: useForm.justification.trim(),
         reference: useForm.reference.trim(),
         notes: useForm.notes.trim(),
       });
-      setUseTarget(null);
+      setExitModalOpen(false);
       loadData();
     } catch (err) {
-      setUseError(err instanceof ApiError ? err.message : 'Erro ao registrar baixa.');
+      setUseError(err instanceof ApiError ? err.message : 'Erro ao registrar saída.');
     } finally {
       setIsUsing(false);
     }
@@ -274,6 +308,14 @@ export default function ControleCabosPage() {
               className="border-white/10 hover:border-red-500/40 text-slate-200"
             >
               <Download className="w-4 h-4 text-red-500 mr-1.5" /> Exportar CSV
+            </Button>
+            <Button
+              variant="outline"
+              onClick={() => openUseModal()}
+              disabled={availableCablesForExit.length === 0}
+              className="border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 font-bold disabled:opacity-40"
+            >
+              <ArrowDownCircle className="w-4 h-4 mr-1.5" /> Fluxo de Saída
             </Button>
             <Button
               onClick={() => openAddModal()}
@@ -509,17 +551,17 @@ export default function ControleCabosPage() {
                           onClick={() => openUseModal(c)}
                           disabled={c.remaining_meters <= 0}
                           className="px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-amber-300 font-bold inline-flex items-center gap-1 disabled:opacity-40 cursor-pointer"
-                          title="Dar baixa / usar metragem deste cabo"
+                          title="Registrar saída de metragem deste cabo"
                         >
-                          <ArrowDownCircle className="w-3.5 h-3.5" /> Baixar
+                          <ArrowDownCircle className="w-3.5 h-3.5" /> Saída
                         </button>
                         <button
                           type="button"
                           onClick={() => handleDeleteCable(c)}
                           title="Excluir cabo"
-                          className="p-1.5 rounded-lg text-slate-400 hover:text-red-400 hover:bg-red-500/10 cursor-pointer"
+                          className="px-2.5 py-1 rounded-lg bg-red-500/10 hover:bg-red-500/20 border border-red-500/25 text-red-400 font-semibold inline-flex items-center gap-1 cursor-pointer"
                         >
-                          <Trash2 className="w-3.5 h-3.5" />
+                          <Trash2 className="w-3.5 h-3.5" /> Excluir
                         </button>
                       </div>
                     </td>
@@ -546,7 +588,8 @@ export default function ControleCabosPage() {
                   <th className="py-2 px-3 font-bold">Tipo</th>
                   <th className="py-2 px-3 font-bold">Cabo / Área</th>
                   <th className="py-2 px-3 font-bold text-right">Metragem</th>
-                  <th className="py-2 px-3 font-bold">Ticket / Referência</th>
+                  <th className="py-2 px-3 font-bold">Local</th>
+                  <th className="py-2 px-3 font-bold">Justificativa / Ref.</th>
                   <th className="py-2 px-3 font-bold">Responsável</th>
                   <th className="py-2 px-3 font-bold text-right">Estorno</th>
                 </tr>
@@ -578,8 +621,13 @@ export default function ControleCabosPage() {
                       {fmtMeters(m.meters)}
                     </td>
                     <td className="py-2 px-3 text-slate-300">
-                      {m.reference || '—'}
-                      {m.notes ? <span className="text-slate-500"> · {m.notes}</span> : ''}
+                      {m.location || '—'}
+                    </td>
+                    <td className="py-2 px-3 text-slate-300">
+                      <div>{m.justification || m.reference || '—'}</div>
+                      {m.justification && m.reference && (
+                        <div className="text-[10px] text-slate-500">Ref: {m.reference}</div>
+                      )}
                     </td>
                     <td className="py-2 px-3 text-slate-400">{m.created_by_name}</td>
                     <td className="py-2 px-3 text-right">
@@ -706,74 +754,126 @@ export default function ControleCabosPage() {
         </div>
       </Modal>
 
-      {/* Modal Baixar / Usar Cabo */}
+      {/* Modal Fluxo de Saída de Cabo */}
       <Modal
-        open={Boolean(useTarget)}
-        onClose={() => setUseTarget(null)}
-        title={useTarget ? `Baixar Cabo ${useTarget.cable_type} (${useTarget.cf})` : 'Baixar Cabo'}
-        maxWidth="max-w-md"
+        open={exitModalOpen}
+        onClose={() => setExitModalOpen(false)}
+        title={
+          activeExitCable
+            ? `Fluxo de Saída — ${activeExitCable.cable_type} (${activeExitCable.cf})`
+            : 'Fluxo de Saída de Cabo'
+        }
+        maxWidth="max-w-lg"
         footer={
           <>
-            <Button variant="ghost" onClick={() => setUseTarget(null)} className="text-slate-400">
+            <Button variant="ghost" onClick={() => setExitModalOpen(false)} className="text-slate-400">
               Cancelar
             </Button>
             <Button
               onClick={handleUseSubmit}
-              disabled={isUsing}
+              disabled={isUsing || !activeExitCable}
               className="bg-amber-600 hover:bg-amber-500 text-white font-semibold"
             >
-              {isUsing ? 'Registrando...' : 'Confirmar Baixa'}
+              {isUsing ? 'Registrando...' : 'Confirmar Saída'}
             </Button>
           </>
         }
       >
-        {useTarget && (
-          <div className="space-y-4">
-            <div className="p-3 rounded-xl bg-[#090D16] border border-white/10 text-xs flex items-center justify-between">
-              <span className="text-slate-400">Saldo disponível atual:</span>
-              <strong className="text-emerald-400 font-mono text-sm">
-                {fmtMeters(useTarget.remaining_meters)}
-              </strong>
-            </div>
+        <div className="space-y-4">
+          <Field label="Selecionar Cabo / Bobina">
+            <Select
+              value={selectedExitCableId}
+              onChange={(e) => setSelectedExitCableId(e.target.value)}
+              className="bg-[#090D16] border-white/10 text-slate-100"
+            >
+              {availableCablesForExit.length === 0 ? (
+                <option value="">Nenhum cabo com saldo disponível</option>
+              ) : (
+                availableCablesForExit.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.cable_type} · {c.regional} / {c.cf}
+                    {c.label ? ` · ${c.label}` : ''} ({fmtMeters(c.remaining_meters)} disp.)
+                  </option>
+                ))
+              )}
+            </Select>
+          </Field>
 
-            {useError && (
-              <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-400">
-                {useError}
+          {activeExitCable && (
+            <div className="grid grid-cols-3 gap-2 p-3 rounded-xl bg-[#090D16] border border-white/10 text-xs text-center">
+              <div>
+                <div className="text-[10px] uppercase text-slate-400">Saldo Atual</div>
+                <div className="font-mono font-bold text-slate-200 mt-0.5">
+                  {fmtMeters(activeExitCable.remaining_meters)}
+                </div>
               </div>
-            )}
+              <div>
+                <div className="text-[10px] uppercase text-amber-400">Saída</div>
+                <div className="font-mono font-bold text-amber-300 mt-0.5">
+                  -{fmtMeters(parseInt(useForm.meters || '0', 10) || 0)}
+                </div>
+              </div>
+              <div>
+                <div className="text-[10px] uppercase text-emerald-400">Novo Saldo</div>
+                <div className="font-mono font-bold text-emerald-400 mt-0.5">
+                  {fmtMeters(
+                    Math.max(
+                      0,
+                      activeExitCable.remaining_meters - (parseInt(useForm.meters || '0', 10) || 0)
+                    )
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
 
-            <Field label="Metragem usada (m)">
+          {useError && (
+            <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-400">
+              {useError}
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <Field label="Metragem de Saída (m)">
               <Input
                 type="number"
                 min={1}
-                max={useTarget.remaining_meters}
+                max={activeExitCable?.remaining_meters || undefined}
                 value={useForm.meters}
                 onChange={(e) => setUseForm((f) => ({ ...f, meters: e.target.value }))}
                 placeholder="Ex: 300"
                 className="bg-[#090D16] border-white/10 text-slate-100"
               />
             </Field>
-
-            <Field label="Ticket / Obra / Referência (opcional)">
+            <Field label="Ticket / Obra (opcional)">
               <Input
                 value={useForm.reference}
                 onChange={(e) => setUseForm((f) => ({ ...f, reference: e.target.value }))}
-                placeholder="Ex: RAL-830835 ou Trecho Barra"
-                className="bg-[#090D16] border-white/10 text-slate-100"
-              />
-            </Field>
-
-            <Field label="Observação (opcional)">
-              <Textarea
-                rows={2}
-                value={useForm.notes}
-                onChange={(e) => setUseForm((f) => ({ ...f, notes: e.target.value }))}
-                placeholder="Detalhes do lançamento..."
+                placeholder="Ex: RAL-830835"
                 className="bg-[#090D16] border-white/10 text-slate-100"
               />
             </Field>
           </div>
-        )}
+
+          <Field label="Local (obrigatório)">
+            <Input
+              value={useForm.location}
+              onChange={(e) => setUseForm((f) => ({ ...f, location: e.target.value }))}
+              placeholder="Ex: Av. das Américas, km 12 - Barra da Tijuca"
+              className="bg-[#090D16] border-white/10 text-slate-100"
+            />
+          </Field>
+
+          <Field label="Justificativa (obrigatório)">
+            <Textarea
+              rows={2}
+              value={useForm.justification}
+              onChange={(e) => setUseForm((f) => ({ ...f, justification: e.target.value }))}
+              placeholder="Ex: Rompimento de cabo / Substituição de lance"
+              className="bg-[#090D16] border-white/10 text-slate-100"
+            />
+          </Field>
+        </div>
       </Modal>
     </div>
   );
