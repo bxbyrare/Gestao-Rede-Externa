@@ -5,6 +5,7 @@ import {
   Download,
   History,
   Layers,
+  Pencil,
   Plus,
   RotateCcw,
   Trash2,
@@ -67,8 +68,9 @@ export default function ControleCabosPage() {
   const [selectedRegional, setSelectedRegional] = useState<string>('');
   const [selectedCf, setSelectedCf] = useState<string>('');
 
-  // Modal incluir cabo
+  // Modal incluir / editar cabo
   const [addModalOpen, setAddModalOpen] = useState(false);
+  const [editingCable, setEditingCable] = useState<CableItem | null>(null);
   const [addForm, setAddForm] = useState({
     cable_type: '12FO',
     regional: 'Capital',
@@ -181,6 +183,7 @@ export default function ControleCabosPage() {
   );
 
   function openAddModal(presetType?: string) {
+    setEditingCable(null);
     const reg = selectedRegional || 'Capital';
     const defaultCf = selectedCf || (DEFAULT_CFS_BY_REGIONAL[reg]?.[0] ?? '');
     setAddForm({
@@ -190,6 +193,20 @@ export default function ControleCabosPage() {
       meters: '',
       label: '',
       notes: '',
+    });
+    setAddError(null);
+    setAddModalOpen(true);
+  }
+
+  function openEditModal(c: CableItem) {
+    setEditingCable(c);
+    setAddForm({
+      cable_type: c.cable_type,
+      regional: c.regional,
+      cf: c.cf,
+      meters: String(c.initial_meters),
+      label: c.label || '',
+      notes: c.notes || '',
     });
     setAddError(null);
     setAddModalOpen(true);
@@ -205,18 +222,28 @@ export default function ControleCabosPage() {
       setAddError('Informe uma metragem válida (maior que zero).');
       return;
     }
+    if (editingCable && meters < editingCable.used_meters) {
+      setAddError(`A metragem inicial não pode ser menor que o total já baixado (${editingCable.used_meters} m).`);
+      return;
+    }
     setAddError(null);
     setIsAdding(true);
     try {
-      await api.post('/api/controle-cabos', {
+      const payload = {
         ...addForm,
         cf: addForm.cf.trim().toUpperCase(),
         meters,
-      });
+      };
+      if (editingCable) {
+        await api.put(`/api/controle-cabos/${editingCable.id}`, payload);
+      } else {
+        await api.post('/api/controle-cabos', payload);
+      }
       setAddModalOpen(false);
+      setEditingCable(null);
       loadData();
     } catch (err) {
-      setAddError(err instanceof ApiError ? err.message : 'Erro ao incluir cabo.');
+      setAddError(err instanceof ApiError ? err.message : 'Erro ao salvar cabo.');
     } finally {
       setIsAdding(false);
     }
@@ -557,6 +584,14 @@ export default function ControleCabosPage() {
                         </button>
                         <button
                           type="button"
+                          onClick={() => openEditModal(c)}
+                          title="Editar entrada do cabo"
+                          className="px-2.5 py-1 rounded-lg bg-white/5 hover:bg-white/10 border border-white/15 text-slate-200 font-semibold inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Pencil className="w-3.5 h-3.5" /> Editar
+                        </button>
+                        <button
+                          type="button"
                           onClick={() => handleDeleteCable(c)}
                           title="Excluir cabo"
                           className="px-2.5 py-1 rounded-lg bg-red-500/10 hover:bg-red-500/20 border border-red-500/25 text-red-400 font-semibold inline-flex items-center gap-1 cursor-pointer"
@@ -650,15 +685,25 @@ export default function ControleCabosPage() {
         </Card>
       )}
 
-      {/* Modal Incluir Cabo */}
+      {/* Modal Incluir / Editar Cabo */}
       <Modal
         open={addModalOpen}
-        onClose={() => setAddModalOpen(false)}
-        title="Incluir Cabo no Controle"
+        onClose={() => {
+          setAddModalOpen(false);
+          setEditingCable(null);
+        }}
+        title={editingCable ? `Editar Cabo ${editingCable.cable_type} (${editingCable.cf})` : 'Incluir Cabo no Controle'}
         maxWidth="max-w-lg"
         footer={
           <>
-            <Button variant="ghost" onClick={() => setAddModalOpen(false)} className="text-slate-400">
+            <Button
+              variant="ghost"
+              onClick={() => {
+                setAddModalOpen(false);
+                setEditingCable(null);
+              }}
+              className="text-slate-400"
+            >
               Cancelar
             </Button>
             <Button
@@ -666,7 +711,7 @@ export default function ControleCabosPage() {
               disabled={isAdding}
               className="bg-red-600 hover:bg-red-500 text-white font-semibold"
             >
-              {isAdding ? 'Salvando...' : 'Incluir Cabo'}
+              {isAdding ? 'Salvando...' : editingCable ? 'Salvar Alterações' : 'Incluir Cabo'}
             </Button>
           </>
         }

@@ -28824,6 +28824,86 @@ def api_use_controle_cabo(cable_id):
             except Exception: pass
 
 
+@app.route('/api/controle-cabos/<int:cable_id>', methods=['PUT'], strict_slashes=False)
+@login_required
+def api_update_controle_cabo(cable_id):
+    data = request.get_json(silent=True) or {}
+    cable_type = str(data.get('cable_type') or '').strip().upper()
+    if cable_type not in _CABLE_TYPES:
+        return jsonify({"error": "Tipo de cabo inválido. Use 12FO, 24FO, 36FO, 72FO ou 144FO."}), 400
+    regional = str(data.get('regional') or '').strip()
+    if regional not in _CABLE_REGIONALS:
+        return jsonify({"error": "Regional inválida. Use Capital, Interior ou ES."}), 400
+    cf = str(data.get('cf') or '').strip().upper()[:40]
+    if not cf:
+        return jsonify({"error": "Informe o CF / Área."}), 400
+    try:
+        new_initial = int(data.get('meters') or 0)
+    except (ValueError, TypeError):
+        new_initial = 0
+    if new_initial <= 0:
+        return jsonify({"error": "Informe uma metragem inicial maior que zero."}), 400
+
+    label = str(data.get('label') or '').strip()[:200]
+    notes = str(data.get('notes') or '').strip()
+
+    conn = None
+    cur = None
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        _ensure_cable_tables(cur)
+        cur.execute("SELECT id, initial_meters, remaining_meters FROM cable_inventory WHERE id = %s;", (cable_id,))
+        existing = cur.fetchone()
+        if not existing:
+            conn.rollback()
+            return jsonify({"error": "Cabo não encontrado."}), 404
+
+        used_meters = max(0, int(existing['initial_meters'] or 0) - int(existing['remaining_meters'] or 0))
+        if new_initial < used_meters:
+            conn.rollback()
+            return jsonify({"error": f"A metragem inicial ({new_initial}m) não pode ser menor que o total já baixado ({used_meters}m)."}), 400
+
+        new_remaining = new_initial - used_meters
+        cur.execute("""
+            UPDATE cable_inventory
+            SET cable_type = %s,
+                regional = %s,
+                cf = %s,
+                label = %s,
+                initial_meters = %s,
+                remaining_meters = %s,
+                notes = %s,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE id = %s
+            RETURNING id, cable_type, regional, cf, label, initial_meters, remaining_meters,
+                      notes, created_by_name, created_at, updated_at;
+        """, (cable_type, regional, cf, label, new_initial, new_remaining, notes, cable_id))
+        updated = cur.fetchone()
+        cur.execute("""
+            UPDATE cable_movements
+            SET meters = %s,
+                reference = %s,
+                notes = %s
+            WHERE cable_id = %s AND movement_type = 'entrada';
+        """, (new_initial, label or 'Inclusão inicial', notes, cable_id))
+        conn.commit()
+        return jsonify({"success": True, "cable": _format_cable_item(updated)}), 200
+    except Exception as e:
+        if conn:
+            try: conn.rollback()
+            except Exception: pass
+        print("[CONTROLE CABOS UPDATE ERROR]", e)
+        return jsonify({"error": "Erro ao atualizar cabo."}), 500
+    finally:
+        if cur:
+            try: cur.close()
+            except Exception: pass
+        if conn:
+            try: conn.close()
+            except Exception: pass
+
+
 @app.route('/api/controle-cabos/<int:cable_id>', methods=['DELETE'], strict_slashes=False)
 @login_required
 def api_delete_controle_cabo(cable_id):
