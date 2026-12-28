@@ -20202,28 +20202,72 @@ def _apply_grafana_ticket_batch(cur, parsed_tickets, target_types, now_brt, pres
                 updated_at = EXCLUDED.updated_at;
         """, ticket_rows, page_size=500)
 
-        # Se algum ticket recém-inserido havia sido arquivado (ex.: painel zerou e foi recarregado),
-        # restaura automaticamente status, responsável, DIST/REF/END, Infra Acionada, WFC e notas.
-        if new_keys:
-            new_keys_list = list(new_keys)
+        # Recupera automaticamente (janela de 24 horas) status, acionamentos, responsáveis,
+        # DIST/REF/END, Infra Acionada, WFC, fotos e notas das sanadas (por ticket_key exata ou número base).
+        candidate_keys = list(parsed_tickets.keys())
+        if candidate_keys:
+            cutoff_24h = now_brt - _grafana_timedelta(hours=24)
             cur.execute("""
-                SELECT DISTINCT ON (ticket_key)
-                       id, ticket_key, status_andamento, responsible_user_id, responsible_tech_id,
-                       responsible_name, distancia, referencia, endereco,
-                       COALESCE(infra_acionada, FALSE) AS infra_acionada,
-                       infra_acionada_at, COALESCE(infra_wfc_number, '') AS infra_wfc_number,
-                       notes_snapshot
-                FROM grafana_cleared_tickets
+                SELECT ticket_key
+                FROM grafana_tickets
                 WHERE ticket_key = ANY(%s)
-                ORDER BY ticket_key, cleared_at DESC, id DESC;
-            """, (new_keys_list,))
-            archived_matches = cur.fetchall() or []
-            if archived_matches:
+                  AND COALESCE(status_andamento, 'Sem classificação') = 'Sem classificação'
+                  AND COALESCE(responsible_name, '') = ''
+                  AND COALESCE(infra_acionada, FALSE) = FALSE
+                  AND COALESCE(distancia, '') = ''
+                  AND COALESCE(referencia, '') = ''
+                  AND COALESCE(endereco, '') = '';
+            """, (candidate_keys,))
+            unclassified_keys = {r["ticket_key"] for r in (cur.fetchall() or [])}
+            keys_to_recover = set(new_keys) | unclassified_keys
+
+            if keys_to_recover:
+                base_digits_by_tkey = {}
+                for tk in keys_to_recover:
+                    item_p = parsed_tickets.get(tk) or {}
+                    raw_num = str(item_p.get("ticket_number") or tk.split(":", 1)[-1])
+                    digits = re.sub(r"\D+", "", raw_num.split("/")[0])
+                    if digits:
+                        base_digits_by_tkey[tk] = (item_p.get("ticket_type") or tk.split(":", 1)[0], digits)
+
+                cur.execute("""
+                    SELECT id, ticket_key, ticket_type, ticket_number,
+                           status_andamento, responsible_user_id, responsible_tech_id,
+                           responsible_name, distancia, referencia, endereco,
+                           COALESCE(infra_acionada, FALSE) AS infra_acionada,
+                           infra_acionada_at, COALESCE(infra_wfc_number, '') AS infra_wfc_number,
+                           notes_snapshot, cleared_at
+                    FROM grafana_cleared_tickets
+                    WHERE ticket_key = ANY(%s)
+                       OR cleared_at >= %s
+                    ORDER BY cleared_at DESC, id DESC;
+                """, (list(keys_to_recover), cutoff_24h))
+                cleared_candidates = cur.fetchall() or []
+
+                exact_map = {}
+                digits_map = {}
+                for arch in cleared_candidates:
+                    atk = arch["ticket_key"]
+                    if atk not in exact_map:
+                        exact_map[atk] = arch
+                    a_num = str(arch.get("ticket_number") or atk.split(":", 1)[-1])
+                    a_dig = re.sub(r"\D+", "", a_num.split("/")[0])
+                    if a_dig:
+                        d_pair = (str(arch.get("ticket_type") or atk.split(":", 1)[0]).upper(), a_dig)
+                        if d_pair not in digits_map:
+                            digits_map[d_pair] = arch
+
                 restored_cleared_ids = []
                 restored_notes = []
-                for arch in archived_matches:
-                    tkey = arch["ticket_key"]
+                for tkey in keys_to_recover:
+                    arch = exact_map.get(tkey)
+                    if not arch and tkey in base_digits_by_tkey:
+                        arch = digits_map.get(base_digits_by_tkey[tkey])
+                    if not arch:
+                        continue
+
                     restored_cleared_ids.append(arch["id"])
+                    arch_tkey = arch["ticket_key"]
                     cur.execute("""
                         UPDATE grafana_tickets
                         SET status_andamento = %s,
@@ -20250,6 +20294,11 @@ def _apply_grafana_ticket_batch(cur, parsed_tickets, target_types, now_brt, pres
                         arch.get("infra_wfc_number") or "",
                         tkey,
                     ))
+                    if arch_tkey and arch_tkey != tkey:
+                        cur.execute(
+                            "UPDATE ticket_photos SET ticket_key = %s WHERE source = 'grafana' AND ticket_key = %s;",
+                            (tkey, arch_tkey),
+                        )
                     snap = arch.get("notes_snapshot")
                     if isinstance(snap, str):
                         try:
