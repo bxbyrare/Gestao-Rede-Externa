@@ -22,6 +22,7 @@ export interface User {
   totp_expires_at?: number;
   requires_totp_setup?: boolean;
   requires_totp_verify?: boolean;
+  must_change_password?: boolean;
   theme_preference?: 'dark' | 'light' | 'claro';
 }
 

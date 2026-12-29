@@ -12,6 +12,7 @@ import { useAuth } from '../state/AuthContext';
 import GsapSecurityBackground from './GsapSecurityBackground';
 import GlassIcon from './GlassIcon';
 import MandatoryEmailModal from './MandatoryEmailModal';
+import MandatoryPasswordChangeModal from './MandatoryPasswordChangeModal';
 import AuthenticatorModal from './AuthenticatorModal';
 import AntiPrintGuard from './AntiPrintGuard';
 import { formatPersonName } from '../utils/formatName';
@@ -263,6 +264,9 @@ export default function DashboardLayout() {
 
       {/* Mandatory Blocking Modal if user has no email registered */}
       <MandatoryEmailModal />
+
+      {/* Mandatory Blocking Modal if user must change password */}
+      <MandatoryPasswordChangeModal />
 
       {/* Mobile overlay */}
       {mobileNavOpen && (

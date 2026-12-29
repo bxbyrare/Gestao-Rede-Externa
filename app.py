@@ -2236,6 +2236,8 @@ def init_db():
             ('email_bounced', 'BOOLEAN DEFAULT FALSE'),
             ('email_bounce_reason', 'TEXT DEFAULT NULL'),
             ('email_bounced_at', 'TIMESTAMP DEFAULT NULL'),
+            ('must_change_password', 'BOOLEAN DEFAULT FALSE'),
+            ('password_changed_at', 'TIMESTAMP DEFAULT NULL'),
             ('email_verify_code', 'VARCHAR(12) DEFAULT NULL'),
             ('email_verify_target', 'VARCHAR(255) DEFAULT NULL'),
             ('email_verify_expires_at', 'TIMESTAMP DEFAULT NULL'),
@@ -3473,6 +3475,20 @@ def init_db():
                 print(f"Cleanup unwanted user {unwanted_user} error:", e_del)
                 conn.rollback()
 
+        # Exige troca de senha obrigatória para davi.rezende enquanto ainda não tiver sido alterada
+        try:
+            cur.execute("""
+                UPDATE users
+                SET must_change_password = TRUE
+                WHERE LOWER(username) = 'davi.rezende'
+                  AND COALESCE(must_change_password, FALSE) = FALSE
+                  AND password_changed_at IS NULL;
+            """)
+            conn.commit()
+        except Exception as e_pwd_req:
+            print("Warning setting must_change_password for davi.rezende:", e_pwd_req)
+            conn.rollback()
+
         # Hot Performance Indexes & work_schedules table
         try:
             cur.execute("""
@@ -3662,12 +3678,13 @@ def login_required(f):
 
         # 12-hour TOTP Enforcement & Immediate Demotion on Expiry
         totp_exp = session.get('totp_expires_at') or 0
-        if not session.get('totp_verified') or time.time() >= totp_exp:
+        if not session.get('totp_verified') or not session.get('totp_verified_via_code') or time.time() >= totp_exp:
             # Demote active session back to pending MFA state
             uid = session.pop('user_id', None)
             if uid:
                 session['pending_mfa_user_id'] = uid
             session['totp_verified'] = False
+            session['totp_verified_via_code'] = False
             if request.path.startswith('/api/'):
                 return jsonify({
                     "error": "Acesso ao portal restrito: validação de 12 horas do aplicativo autenticador expirada ou pendente.",
@@ -4827,7 +4844,8 @@ def api_login():
                 "totp_verified": False,
                 "totp_expires_at": 0,
                 "requires_totp_setup": not bool(user.get('totp_enabled')),
-                "requires_totp_verify": bool(user.get('totp_enabled'))
+                "requires_totp_verify": bool(user.get('totp_enabled')),
+                "must_change_password": bool(user.get('must_change_password'))
             }
             return jsonify({"user": user_payload})
 
@@ -4956,6 +4974,7 @@ def api_totp_enable():
     session['user_name'] = real_name
     session['role'] = u['role']
     session['totp_verified'] = True
+    session['totp_verified_via_code'] = True
     session['totp_expires_at'] = time.time() + (12 * 3600)
 
     log_action(user_id, u['username'], 'Ativou e validou o aplicativo autenticador (2FA) com sucesso.')
@@ -5028,6 +5047,7 @@ def api_totp_verify():
     session['user_name'] = real_name
     session['role'] = u['role']
     session['totp_verified'] = True
+    session['totp_verified_via_code'] = True
     session['totp_expires_at'] = time.time() + (12 * 3600)
 
     log_action(user_id, u['username'], 'Validou sessão de 12 horas via aplicativo autenticador (TOTP).')
@@ -5168,7 +5188,10 @@ def api_reset_password():
 
     # Password update
     hashed_pw = generate_password_hash(new_password)
-    cur.execute('UPDATE users SET password_hash = %s WHERE id = %s;', (hashed_pw, user_id))
+    cur.execute(
+        'UPDATE users SET password_hash = %s, must_change_password = FALSE, password_changed_at = CURRENT_TIMESTAMP WHERE id = %s;',
+        (hashed_pw, user_id),
+    )
     conn.commit()
     cur.close()
     conn.close()
@@ -5314,7 +5337,7 @@ def get_user_info_dict(user_id):
 
         totp_enabled = bool(row.get('totp_enabled'))
         totp_exp = session.get('totp_expires_at') or 0
-        totp_verified = bool(session.get('totp_verified') and time.time() < totp_exp)
+        totp_verified = bool(session.get('totp_verified') and session.get('totp_verified_via_code') and time.time() < totp_exp)
         requires_totp_setup = not totp_enabled
         requires_totp_verify = totp_enabled and not totp_verified
 
@@ -5342,6 +5365,7 @@ def get_user_info_dict(user_id):
             "totp_expires_at": totp_exp,
             "requires_totp_setup": requires_totp_setup,
             "requires_totp_verify": requires_totp_verify,
+            "must_change_password": bool(row.get('must_change_password')),
             "theme_preference": (row.get('theme_preference') or '').strip().lower() if (row.get('theme_preference') or '').strip().lower() in ('dark', 'light', 'claro') else "dark"
         }
     except Exception as e:
@@ -5437,6 +5461,10 @@ def api_update_my_profile():
             cur.close()
             conn.close()
             return jsonify({"error": "A senha atual informada está incorreta."}), 400
+        if new_password == current_password:
+            cur.close()
+            conn.close()
+            return jsonify({"error": "A nova senha deve ser diferente da senha atual."}), 400
         hashed_pw = generate_password_hash(new_password)
 
     if hashed_pw:
@@ -5446,7 +5474,9 @@ def api_update_my_profile():
                 phone = COALESCE(NULLIF(%s, ''), phone),
                 name = COALESCE(NULLIF(%s, ''), name),
                 theme_preference = COALESCE(%s, theme_preference, 'dark'),
-                password_hash = %s
+                password_hash = %s,
+                must_change_password = FALSE,
+                password_changed_at = CURRENT_TIMESTAMP
             WHERE id = %s;
         """, (email, phone, name, theme_pref, hashed_pw, user_id))
     else:
