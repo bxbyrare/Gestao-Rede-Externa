@@ -32,6 +32,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../api/client';
+import GrafanaSgoSlideButton from '../components/GrafanaSgoSlideButton';
 import TicketPhotosSection, { type TicketPhoto } from '../components/TicketPhotosSection';
 import { isColaboradorClaro, isCoordenadorOuSupervisorClaro, useAuth } from '../state/AuthContext';
 import { formatAreaSummary } from '../utils/areaSummary';
@@ -2016,6 +2017,8 @@ export default function GrafanaPage() {
             <ClipboardList className="w-3.5 h-3.5 text-emerald-400" />
             Resumo Classificação
           </button>
+
+          <GrafanaSgoSlideButton />
 
           {canManageBase && (
             <>

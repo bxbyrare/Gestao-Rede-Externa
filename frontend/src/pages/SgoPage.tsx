@@ -28,6 +28,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../api/client';
+import GrafanaSgoSlideButton from '../components/GrafanaSgoSlideButton';
 import TicketPhotosSection, { type TicketPhoto } from '../components/TicketPhotosSection';
 import { isCoordenadorOuSupervisorClaro, useAuth } from '../state/AuthContext';
 import { formatAreaSummary } from '../utils/areaSummary';
@@ -1762,6 +1763,7 @@ export default function SgoPage() {
             <ClipboardList className="w-3.5 h-3.5 text-emerald-400" />
             <span>Resumo Status</span>
           </button>
+          <GrafanaSgoSlideButton />
           <button
             type="button"
             onClick={toggleHeaderCollapsed}

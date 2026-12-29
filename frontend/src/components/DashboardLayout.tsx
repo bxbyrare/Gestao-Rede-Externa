@@ -15,6 +15,12 @@ import MandatoryEmailModal from './MandatoryEmailModal';
 import MandatoryPasswordChangeModal from './MandatoryPasswordChangeModal';
 import AuthenticatorModal from './AuthenticatorModal';
 import AntiPrintGuard from './AntiPrintGuard';
+import {
+  GRAFANA_SGO_SLIDE_EVENT,
+  GRAFANA_SGO_SLIDE_KEY,
+  GRAFANA_SGO_SLIDE_SEC_KEY,
+  setGrafanaSgoSlideActive,
+} from './GrafanaSgoSlideButton';
 import { formatPersonName } from '../utils/formatName';
 
 const COMPANY_LOGOS: Record<string, string> = {
@@ -237,6 +243,63 @@ export default function DashboardLayout() {
 
     return () => ctx.revert();
   }, [location.pathname]);
+
+  // Modo Slide: alterna entre /grafana e /sgo a cada 1 minuto enquanto ativo
+  useEffect(() => {
+    const isSlideRoute = location.pathname === '/grafana' || location.pathname === '/sgo';
+    const isActive = (() => {
+      try {
+        return sessionStorage.getItem(GRAFANA_SGO_SLIDE_KEY) === '1';
+      } catch {
+        return false;
+      }
+    })();
+    if (isActive && !isSlideRoute) {
+      setGrafanaSgoSlideActive(false);
+    }
+
+    const tickInterval = window.setInterval(() => {
+      let active = false;
+      try {
+        active = sessionStorage.getItem(GRAFANA_SGO_SLIDE_KEY) === '1';
+      } catch {
+        active = false;
+      }
+      if (!active) return;
+
+      if (location.pathname !== '/grafana' && location.pathname !== '/sgo') {
+        setGrafanaSgoSlideActive(false);
+        return;
+      }
+
+      let curSec = 60;
+      try {
+        const raw = parseInt(sessionStorage.getItem(GRAFANA_SGO_SLIDE_SEC_KEY) || '60', 10);
+        curSec = Number.isFinite(raw) && raw > 0 ? raw : 60;
+      } catch {
+        curSec = 60;
+      }
+
+      if (curSec <= 1) {
+        try {
+          sessionStorage.setItem(GRAFANA_SGO_SLIDE_SEC_KEY, '60');
+        } catch {
+          // ignore
+        }
+        window.dispatchEvent(new CustomEvent(GRAFANA_SGO_SLIDE_EVENT));
+        navigate(location.pathname === '/grafana' ? '/sgo' : '/grafana');
+      } else {
+        try {
+          sessionStorage.setItem(GRAFANA_SGO_SLIDE_SEC_KEY, String(curSec - 1));
+        } catch {
+          // ignore
+        }
+        window.dispatchEvent(new CustomEvent(GRAFANA_SGO_SLIDE_EVENT));
+      }
+    }, 1000);
+
+    return () => window.clearInterval(tickInterval);
+  }, [location.pathname, navigate]);
 
   async function handleLogout() {
     await logout();
