@@ -20333,8 +20333,9 @@ def _apply_grafana_ticket_batch(cur, parsed_tickets, target_types, now_brt, pres
                         tkey,
                     ))
                     if arch_tkey and arch_tkey != tkey:
+                        _ensure_ticket_photos_table(cur)
                         cur.execute(
-                            "UPDATE ticket_photos SET ticket_key = %s WHERE source = 'grafana' AND ticket_key = %s;",
+                            "UPDATE ticket_card_photos SET ticket_key = %s WHERE source = 'grafana' AND ticket_key = %s;",
                             (tkey, arch_tkey),
                         )
                     snap = arch.get("notes_snapshot")
