@@ -3473,21 +3473,6 @@ def init_db():
                 print(f"Cleanup unwanted user {unwanted_user} error:", e_del)
                 conn.rollback()
 
-        # Remove 2FA requirement / secret for davi.rezende (only when still set, commit immediately to avoid holding row lock)
-        try:
-            cur.execute("""
-                UPDATE users
-                SET totp_secret = NULL,
-                    totp_enabled = FALSE,
-                    totp_verified_at = NULL
-                WHERE LOWER(username) = 'davi.rezende'
-                  AND (totp_enabled IS TRUE OR totp_secret IS NOT NULL);
-            """)
-            conn.commit()
-        except Exception as e_totp_rm:
-            print("Warning removing 2FA for davi.rezende:", e_totp_rm)
-            conn.rollback()
-
         # Hot Performance Indexes & work_schedules table
         try:
             cur.execute("""
@@ -3662,32 +3647,18 @@ def log_action(user_id, username, action):
             except Exception:
                 pass
 
-TOTP_EXEMPT_USERNAMES = {'davi.rezende'}
+TOTP_EXEMPT_USERNAMES = set()
 
 def login_required(f):
     @wraps(f)
     def decorated_function(*args, **kwargs):
         # Strict Zero-Trust Check: user_id is ONLY populated after MFA is fully verified
         if 'user_id' not in session:
-            pending_uname = (session.get('pending_mfa_username') or '').strip().lower()
-            if pending_uname in TOTP_EXEMPT_USERNAMES and session.get('pending_mfa_user_id'):
-                session['user_id'] = session.pop('pending_mfa_user_id')
-                session['username'] = session.pop('pending_mfa_username', pending_uname)
-                session['role'] = session.pop('pending_mfa_role', 'Coordenador')
-                session['totp_verified'] = True
-                session['totp_expires_at'] = time.time() + (12 * 3600)
-            else:
-                if request.path.startswith('/api/'):
-                    return jsonify({"error": "Sessão não autorizada ou pendente de validação MFA.", "redirect": "/login"}), 401
-                r = redirect(url_for('login'))
-                r.data = b''
-                return r
-
-        sess_uname = (session.get('username') or '').strip().lower()
-        if sess_uname in TOTP_EXEMPT_USERNAMES:
-            session['totp_verified'] = True
-            session['totp_expires_at'] = time.time() + (12 * 3600)
-            return f(*args, **kwargs)
+            if request.path.startswith('/api/'):
+                return jsonify({"error": "Sessão não autorizada ou pendente de validação MFA.", "redirect": "/login"}), 401
+            r = redirect(url_for('login'))
+            r.data = b''
+            return r
 
         # 12-hour TOTP Enforcement & Immediate Demotion on Expiry
         totp_exp = session.get('totp_expires_at') or 0
@@ -4744,32 +4715,18 @@ def api_login():
             session.clear() # Clear all prior session tokens (Session Fixation Prevention)
             session.permanent = True
 
-            uname_lower = (user.get('username') or '').strip().lower()
-            is_totp_exempt = uname_lower in TOTP_EXEMPT_USERNAMES
-            if is_totp_exempt:
-                formatted_name = format_person_name(user.get('name') or user['username'])
-                session['user_id'] = user['id']
-                session['username'] = user['username']
-                session['role'] = user['role']
-                session['name'] = formatted_name
-                session['user_name'] = formatted_name
-                session['totp_verified'] = True
-                session['totp_expires_at'] = time.time() + (12 * 3600)
-                audit_msg = "Efetuou login direto no sistema (conta isenta de 2FA)."
-                login_stage = 'login_direto'
-            else:
-                # ZERO-TRUST ARCHITECTURE:
-                # Store credentials in temporary stage-1 MFA hold.
-                # 'user_id' is deliberately NOT created until the 6-digit TOTP code is verified.
-                # This makes 2FA impossible to bypass via Burp Suite, tampering, or direct API calls.
-                session['pending_mfa_user_id'] = user['id']
-                session['pending_mfa_username'] = user['username']
-                session['pending_mfa_role'] = user['role']
-                session['pending_mfa_time'] = time.time()
-                session['totp_verified'] = False
-                session['totp_expires_at'] = 0
-                audit_msg = "Efetuou validação de senha (credenciais primárias aceitas)."
-                login_stage = 'senha'
+            # ZERO-TRUST ARCHITECTURE:
+            # Store credentials in temporary stage-1 MFA hold.
+            # 'user_id' is deliberately NOT created until the 6-digit TOTP code is verified.
+            # This makes 2FA impossible to bypass via Burp Suite, tampering, or direct API calls.
+            session['pending_mfa_user_id'] = user['id']
+            session['pending_mfa_username'] = user['username']
+            session['pending_mfa_role'] = user['role']
+            session['pending_mfa_time'] = time.time()
+            session['totp_verified'] = False
+            session['totp_expires_at'] = 0
+            audit_msg = "Efetuou validação de senha (credenciais primárias aceitas)."
+            login_stage = 'senha'
 
             # Capture request metadata synchronously, then run all audit/tracking/IP/email
             # side effects asynchronously so POST /api/auth/login NEVER blocks or times out.
@@ -4784,7 +4741,7 @@ def api_login():
                 'name': user.get('name'),
                 'email': user.get('email'),
                 'tech_id': user.get('tech_id'),
-                'totp_enabled': bool(user.get('totp_enabled')) and not is_totp_exempt,
+                'totp_enabled': bool(user.get('totp_enabled')),
             }
 
             def _bg_post_login_tasks(u_snap, a_msg, l_stage, ip_val, ua_val, c_city, c_reg, c_cnt):
@@ -4866,11 +4823,11 @@ def api_login():
                 "company": get_user_company(user['id']),
                 "needs_email": not bool(user.get('email') and '@' in str(user.get('email'))),
                 "email_bounced": False,
-                "totp_enabled": False if is_totp_exempt else bool(user.get('totp_enabled')),
-                "totp_verified": True if is_totp_exempt else False,
-                "totp_expires_at": int(time.time() + (12 * 3600)) if is_totp_exempt else 0,
-                "requires_totp_setup": False if is_totp_exempt else (not bool(user.get('totp_enabled'))),
-                "requires_totp_verify": False if is_totp_exempt else bool(user.get('totp_enabled'))
+                "totp_enabled": bool(user.get('totp_enabled')),
+                "totp_verified": False,
+                "totp_expires_at": 0,
+                "requires_totp_setup": not bool(user.get('totp_enabled')),
+                "requires_totp_verify": bool(user.get('totp_enabled'))
             }
             return jsonify({"user": user_payload})
 
@@ -5358,16 +5315,8 @@ def get_user_info_dict(user_id):
         totp_enabled = bool(row.get('totp_enabled'))
         totp_exp = session.get('totp_expires_at') or 0
         totp_verified = bool(session.get('totp_verified') and time.time() < totp_exp)
-
-        if uname in TOTP_EXEMPT_USERNAMES:
-            totp_enabled = False
-            totp_verified = True
-            totp_exp = int(time.time() + (12 * 3600))
-            requires_totp_setup = False
-            requires_totp_verify = False
-        else:
-            requires_totp_setup = not totp_enabled
-            requires_totp_verify = totp_enabled and not totp_verified
+        requires_totp_setup = not totp_enabled
+        requires_totp_verify = totp_enabled and not totp_verified
 
         return {
             "id": row['id'],
@@ -5414,14 +5363,6 @@ def api_auth_me():
         if pending_id:
             user_payload = get_user_info_dict(pending_id)
             if user_payload:
-                if (user_payload.get('username') or '').strip().lower() in TOTP_EXEMPT_USERNAMES:
-                    session['user_id'] = session.pop('pending_mfa_user_id')
-                    session['username'] = user_payload['username']
-                    session['role'] = user_payload['role']
-                    session['name'] = user_payload.get('name') or user_payload['username']
-                    session['user_name'] = session['name']
-                    session['totp_verified'] = True
-                    session['totp_expires_at'] = time.time() + (12 * 3600)
                 return jsonify({"user": user_payload})
         return jsonify({"error": "Não autenticado."}), 401
     if not session.get('_login_event_tracked'):
