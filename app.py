@@ -31929,6 +31929,8 @@ def _ensure_c4_controle_tables(cur):
             c4_id VARCHAR(120) NOT NULL DEFAULT '',
             cause VARCHAR(255) NOT NULL DEFAULT '',
             address VARCHAR(400) NOT NULL DEFAULT '',
+            material TEXT NOT NULL DEFAULT '',
+            teams_count VARCHAR(80) NOT NULL DEFAULT '',
             notes TEXT NOT NULL DEFAULT '',
             status VARCHAR(60) NOT NULL DEFAULT 'Encaminhado',
             created_by VARCHAR(150) NOT NULL DEFAULT '',
@@ -31937,6 +31939,8 @@ def _ensure_c4_controle_tables(cur):
             updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         );
     """)
+    cur.execute("ALTER TABLE c4_controle_cases ADD COLUMN IF NOT EXISTS material TEXT NOT NULL DEFAULT '';")
+    cur.execute("ALTER TABLE c4_controle_cases ADD COLUMN IF NOT EXISTS teams_count VARCHAR(80) NOT NULL DEFAULT '';")
     cur.execute("""
         CREATE TABLE IF NOT EXISTS c4_controle_photos (
             id SERIAL PRIMARY KEY,
@@ -31960,6 +31964,8 @@ def _serialize_c4_case(row, photos_by_case):
         "c4_id": row.get("c4_id") or "",
         "cause": row.get("cause") or "",
         "address": row.get("address") or "",
+        "material": row.get("material") or "",
+        "teams_count": row.get("teams_count") or "",
         "notes": row.get("notes") or "",
         "status": row.get("status") or "Encaminhado",
         "created_by": row.get("created_by") or "",
@@ -32027,6 +32033,8 @@ def api_create_c4_controle():
     c4_id = str(data.get("c4_id") or "").strip()[:120]
     cause = str(data.get("cause") or "").strip()[:255]
     address = str(data.get("address") or "").strip()[:400]
+    material = str(data.get("material") or "").strip()
+    teams_count = str(data.get("teams_count") or "").strip()[:80]
     notes = str(data.get("notes") or "").strip()
     status = str(data.get("status") or "Encaminhado").strip()[:60] or "Encaminhado"
 
@@ -32042,10 +32050,10 @@ def api_create_c4_controle():
         cur = conn.cursor()
         _ensure_c4_controle_tables(cur)
         cur.execute("""
-            INSERT INTO c4_controle_cases (ticket, c4_id, cause, address, notes, status, created_by, updated_by, created_at, updated_at)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            INSERT INTO c4_controle_cases (ticket, c4_id, cause, address, material, teams_count, notes, status, created_by, updated_by, created_at, updated_at)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             RETURNING *;
-        """, (ticket, c4_id, cause, address, notes, status, who, who, now_brt, now_brt))
+        """, (ticket, c4_id, cause, address, material, teams_count, notes, status, who, who, now_brt, now_brt))
         row = cur.fetchone()
         conn.commit()
         log_action(session.get("user_id"), session.get("username"), f"C4 - Controle: criou caso {ticket or c4_id}")
@@ -32073,6 +32081,8 @@ def api_update_c4_controle(case_id):
     c4_id = str(data.get("c4_id") or "").strip()[:120]
     cause = str(data.get("cause") or "").strip()[:255]
     address = str(data.get("address") or "").strip()[:400]
+    material = str(data.get("material") or "").strip()
+    teams_count = str(data.get("teams_count") or "").strip()[:80]
     notes = str(data.get("notes") or "").strip()
     status = str(data.get("status") or "Encaminhado").strip()[:60] or "Encaminhado"
 
@@ -32093,13 +32103,15 @@ def api_update_c4_controle(case_id):
                 c4_id = %s,
                 cause = %s,
                 address = %s,
+                material = %s,
+                teams_count = %s,
                 notes = %s,
                 status = %s,
                 updated_by = %s,
                 updated_at = %s
             WHERE id = %s
             RETURNING *;
-        """, (ticket, c4_id, cause, address, notes, status, who, now_brt, case_id))
+        """, (ticket, c4_id, cause, address, material, teams_count, notes, status, who, now_brt, case_id))
         row = cur.fetchone()
         if not row:
             conn.rollback()

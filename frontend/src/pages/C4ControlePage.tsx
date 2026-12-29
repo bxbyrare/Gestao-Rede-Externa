@@ -2,18 +2,22 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } fro
 import {
   AlertTriangle,
   Camera,
+  Check,
   CheckCircle2,
+  Copy,
   Download,
   FileText,
   Hash,
   Loader2,
   MapPin,
+  Package,
   Pencil,
   Plus,
   Scale,
   Search,
   Ticket,
   Trash2,
+  Users,
   X,
 } from 'lucide-react';
 import { api, ApiError } from '../api/client';
@@ -33,6 +37,8 @@ interface C4Case {
   c4_id: string;
   cause: string;
   address: string;
+  material: string;
+  teams_count: string;
   notes: string;
   status: string;
   created_by: string;
@@ -77,6 +83,7 @@ export default function C4ControlePage() {
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('Todos');
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   // Modal create / edit
   const [showModal, setShowModal] = useState(false);
@@ -85,6 +92,8 @@ export default function C4ControlePage() {
   const [c4Id, setC4Id] = useState('');
   const [cause, setCause] = useState('');
   const [address, setAddress] = useState('');
+  const [material, setMaterial] = useState('');
+  const [teamsCount, setTeamsCount] = useState('');
   const [notes, setNotes] = useState('');
   const [status, setStatus] = useState('Encaminhado');
   const [pendingFiles, setPendingFiles] = useState<File[]>([]);
@@ -131,6 +140,8 @@ export default function C4ControlePage() {
     setC4Id('');
     setCause('');
     setAddress('');
+    setMaterial('');
+    setTeamsCount('');
     setNotes('');
     setStatus('Encaminhado');
     setPendingFiles([]);
@@ -145,12 +156,59 @@ export default function C4ControlePage() {
     setC4Id(c.c4_id);
     setCause(c.cause);
     setAddress(c.address);
+    setMaterial(c.material || '');
+    setTeamsCount(c.teams_count || '');
     setNotes(c.notes);
     setStatus(c.status || 'Encaminhado');
     setPendingFiles([]);
     setExistingPhotos(c.photos || []);
     setModalError(null);
     setShowModal(true);
+  }
+
+  function buildCaseCopyText(fields: {
+    ticket: string;
+    c4_id: string;
+    status: string;
+    cause: string;
+    address: string;
+    material: string;
+    teams_count: string;
+    notes: string;
+    photosCount?: number;
+  }) {
+    const lines = [
+      'C4 - CONTROLE (ACIONAMENTO JUDICIAL)',
+      `Ticket: ${fields.ticket || '-'}`,
+      `ID C4: ${fields.c4_id || '-'}`,
+      `Status: ${fields.status || '-'}`,
+      `Causa: ${fields.cause || '-'}`,
+      `Endereço: ${fields.address || '-'}`,
+      `Material: ${fields.material || '-'}`,
+      `Quantidade de Equipes: ${fields.teams_count || '-'}`,
+      `Observações: ${fields.notes || '-'}`,
+    ];
+    if (typeof fields.photosCount === 'number' && fields.photosCount > 0) {
+      lines.push(`Fotos anexadas: ${fields.photosCount}`);
+    }
+    return lines.join('\n');
+  }
+
+  async function handleCopyText(key: string, text: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+    }
+    setCopiedKey(key);
+    window.setTimeout(() => {
+      setCopiedKey((prev) => (prev === key ? null : prev));
+    }, 1800);
   }
 
   async function handleSave(e: FormEvent) {
@@ -172,6 +230,8 @@ export default function C4ControlePage() {
             c4_id: c4Id.trim(),
             cause: cause.trim(),
             address: address.trim(),
+            material: material.trim(),
+            teams_count: teamsCount.trim(),
             notes: notes.trim(),
             status,
           },
@@ -183,6 +243,8 @@ export default function C4ControlePage() {
           c4_id: c4Id.trim(),
           cause: cause.trim(),
           address: address.trim(),
+          material: material.trim(),
+          teams_count: teamsCount.trim(),
           notes: notes.trim(),
           status,
         });
@@ -236,6 +298,8 @@ export default function C4ControlePage() {
         c.c4_id.toLowerCase().includes(q) ||
         c.cause.toLowerCase().includes(q) ||
         c.address.toLowerCase().includes(q) ||
+        (c.material || '').toLowerCase().includes(q) ||
+        (c.teams_count || '').toLowerCase().includes(q) ||
         c.notes.toLowerCase().includes(q) ||
         c.created_by.toLowerCase().includes(q)
       );
@@ -254,7 +318,20 @@ export default function C4ControlePage() {
   }, [cases]);
 
   function handleExportCsv() {
-    const headers = ['ID', 'Ticket', 'ID C4', 'Causa', 'Endereço', 'Status', 'Observações', 'Fotos', 'Criado Por', 'Data'];
+    const headers = [
+      'ID',
+      'Ticket',
+      'ID C4',
+      'Causa',
+      'Endereço',
+      'Material',
+      'Qtd. Equipes',
+      'Status',
+      'Observações',
+      'Fotos',
+      'Criado Por',
+      'Data',
+    ];
     const escape = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
     const rows = filteredCases.map((c) => [
       c.id,
@@ -262,6 +339,8 @@ export default function C4ControlePage() {
       c.c4_id,
       c.cause,
       c.address,
+      c.material || '',
+      c.teams_count || '',
       c.status,
       c.notes,
       c.photos?.length || 0,
@@ -351,7 +430,7 @@ export default function C4ControlePage() {
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Buscar por Ticket, ID C4, Causa, Endereço ou Observações..."
+            placeholder="Buscar por Ticket, ID C4, Causa, Endereço, Material ou Observações..."
             className="w-full h-10 pl-10 pr-4 rounded-xl bg-[#0d111a] border border-white/15 text-xs text-white placeholder-slate-400 focus:outline-none focus:border-indigo-400"
           />
         </div>
@@ -399,111 +478,163 @@ export default function C4ControlePage() {
         </div>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          {filteredCases.map((c) => (
-            <div
-              key={c.id}
-              className="rounded-2xl border border-white/15 bg-[#0d111a]/90 p-4 space-y-3 shadow-sm hover:border-white/25 transition"
-            >
-              <div className="flex items-start justify-between gap-2 flex-wrap">
-                <div className="flex items-center gap-2 flex-wrap">
-                  {c.ticket && (
-                    <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-500/15 border border-indigo-400/35 text-xs font-extrabold text-indigo-200">
-                      <Ticket className="w-3.5 h-3.5" />
-                      {c.ticket}
+          {filteredCases.map((c) => {
+            const copyKey = `card-${c.id}`;
+            return (
+              <div
+                key={c.id}
+                className="rounded-2xl border border-white/15 bg-[#0d111a]/90 p-4 space-y-3 shadow-sm hover:border-white/25 transition"
+              >
+                <div className="flex items-start justify-between gap-2 flex-wrap">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    {c.ticket && (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-500/15 border border-indigo-400/35 text-xs font-extrabold text-indigo-200">
+                        <Ticket className="w-3.5 h-3.5" />
+                        {c.ticket}
+                      </span>
+                    )}
+                    {c.c4_id && (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-400/35 text-xs font-bold text-amber-200">
+                        <Hash className="w-3.5 h-3.5" />
+                        ID C4: {c.c4_id}
+                      </span>
+                    )}
+                    <span
+                      className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${getStatusBadgeStyle(
+                        c.status,
+                      )}`}
+                    >
+                      {c.status}
                     </span>
+                  </div>
+
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleCopyText(
+                          copyKey,
+                          buildCaseCopyText({
+                            ticket: c.ticket,
+                            c4_id: c.c4_id,
+                            status: c.status,
+                            cause: c.cause,
+                            address: c.address,
+                            material: c.material || '',
+                            teams_count: c.teams_count || '',
+                            notes: c.notes,
+                            photosCount: c.photos?.length || 0,
+                          }),
+                        )
+                      }
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-[11px] font-semibold text-emerald-300 cursor-pointer transition"
+                      title="Copiar todas as informações preenchidas"
+                    >
+                      {copiedKey === copyKey ? (
+                        <>
+                          <Check className="w-3.5 h-3.5" />
+                          Copiado
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3.5 h-3.5" />
+                          Copiar
+                        </>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openEditModal(c)}
+                      className="p-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-slate-300 hover:text-white cursor-pointer transition"
+                      title="Editar caso"
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteCase(c.id)}
+                      className="p-1.5 rounded-lg bg-red-500/10 hover:bg-red-500/20 text-red-400 cursor-pointer transition"
+                      title="Excluir caso"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+
+                <div className="space-y-1.5 text-xs">
+                  {c.cause && (
+                    <div className="flex items-start gap-2 text-slate-200">
+                      <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+                      <span>
+                        <strong className="text-slate-400">Causa:</strong> {c.cause}
+                      </span>
+                    </div>
                   )}
-                  {c.c4_id && (
-                    <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-400/35 text-xs font-bold text-amber-200">
-                      <Hash className="w-3.5 h-3.5" />
-                      ID C4: {c.c4_id}
-                    </span>
+                  {c.address && (
+                    <div className="flex items-start gap-2 text-slate-200">
+                      <MapPin className="w-3.5 h-3.5 text-sky-400 shrink-0 mt-0.5" />
+                      <span>
+                        <strong className="text-slate-400">Endereço:</strong> {c.address}
+                      </span>
+                    </div>
                   )}
-                  <span
-                    className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${getStatusBadgeStyle(
-                      c.status,
-                    )}`}
-                  >
-                    {c.status}
-                  </span>
+                  {c.material && (
+                    <div className="flex items-start gap-2 text-slate-200">
+                      <Package className="w-3.5 h-3.5 text-violet-400 shrink-0 mt-0.5" />
+                      <span>
+                        <strong className="text-slate-400">Material:</strong> {c.material}
+                      </span>
+                    </div>
+                  )}
+                  {c.teams_count && (
+                    <div className="flex items-start gap-2 text-slate-200">
+                      <Users className="w-3.5 h-3.5 text-emerald-400 shrink-0 mt-0.5" />
+                      <span>
+                        <strong className="text-slate-400">Qtd. de Equipes:</strong> {c.teams_count}
+                      </span>
+                    </div>
+                  )}
+                  {c.notes && (
+                    <div className="flex items-start gap-2 text-slate-300 bg-white/[0.03] border border-white/10 rounded-xl p-2.5">
+                      <FileText className="w-3.5 h-3.5 text-slate-400 shrink-0 mt-0.5" />
+                      <span className="whitespace-pre-wrap">{c.notes}</span>
+                    </div>
+                  )}
                 </div>
 
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => openEditModal(c)}
-                    className="p-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-slate-300 hover:text-white cursor-pointer transition"
-                    title="Editar caso"
-                  >
-                    <Pencil className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleDeleteCase(c.id)}
-                    className="p-1.5 rounded-lg bg-red-500/10 hover:bg-red-500/20 text-red-400 cursor-pointer transition"
-                    title="Excluir caso"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
+                {c.photos && c.photos.length > 0 && (
+                  <div className="space-y-1.5">
+                    <div className="text-[11px] font-semibold text-slate-400 flex items-center gap-1.5">
+                      <Camera className="w-3.5 h-3.5" />
+                      Fotos anexadas ({c.photos.length})
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      {c.photos.map((ph) => (
+                        <button
+                          key={ph.id}
+                          type="button"
+                          onClick={() => setLightboxUrl(ph.url)}
+                          className="w-16 h-16 rounded-xl overflow-hidden border border-white/15 hover:border-indigo-400 transition cursor-pointer shrink-0"
+                          title={ph.filename}
+                        >
+                          <img
+                            src={ph.url}
+                            alt={ph.filename}
+                            className="w-full h-full object-cover"
+                          />
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <div className="pt-2 border-t border-white/10 flex items-center justify-between text-[11px] text-slate-400">
+                  <span>Por {c.created_by || 'Operador'}</span>
+                  <span>{c.created_at}</span>
                 </div>
               </div>
-
-              <div className="space-y-1.5 text-xs">
-                {c.cause && (
-                  <div className="flex items-start gap-2 text-slate-200">
-                    <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
-                    <span>
-                      <strong className="text-slate-400">Causa:</strong> {c.cause}
-                    </span>
-                  </div>
-                )}
-                {c.address && (
-                  <div className="flex items-start gap-2 text-slate-200">
-                    <MapPin className="w-3.5 h-3.5 text-sky-400 shrink-0 mt-0.5" />
-                    <span>
-                      <strong className="text-slate-400">Endereço:</strong> {c.address}
-                    </span>
-                  </div>
-                )}
-                {c.notes && (
-                  <div className="flex items-start gap-2 text-slate-300 bg-white/[0.03] border border-white/10 rounded-xl p-2.5">
-                    <FileText className="w-3.5 h-3.5 text-slate-400 shrink-0 mt-0.5" />
-                    <span className="whitespace-pre-wrap">{c.notes}</span>
-                  </div>
-                )}
-              </div>
-
-              {c.photos && c.photos.length > 0 && (
-                <div className="space-y-1.5">
-                  <div className="text-[11px] font-semibold text-slate-400 flex items-center gap-1.5">
-                    <Camera className="w-3.5 h-3.5" />
-                    Fotos anexadas ({c.photos.length})
-                  </div>
-                  <div className="flex flex-wrap gap-2">
-                    {c.photos.map((ph) => (
-                      <button
-                        key={ph.id}
-                        type="button"
-                        onClick={() => setLightboxUrl(ph.url)}
-                        className="w-16 h-16 rounded-xl overflow-hidden border border-white/15 hover:border-indigo-400 transition cursor-pointer shrink-0"
-                        title={ph.filename}
-                      >
-                        <img
-                          src={ph.url}
-                          alt={ph.filename}
-                          className="w-full h-full object-cover"
-                        />
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              <div className="pt-2 border-t border-white/10 flex items-center justify-between text-[11px] text-slate-400">
-                <span>Por {c.created_by || 'Operador'}</span>
-                <span>{c.created_at}</span>
-              </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
 
@@ -531,13 +662,48 @@ export default function C4ControlePage() {
                   </p>
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => !saving && setShowModal(false)}
-                className="p-1.5 rounded-lg hover:bg-white/10 text-slate-400 hover:text-white cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleCopyText(
+                      'modal',
+                      buildCaseCopyText({
+                        ticket: ticket.trim(),
+                        c4_id: c4Id.trim(),
+                        status,
+                        cause: cause.trim(),
+                        address: address.trim(),
+                        material: material.trim(),
+                        teams_count: teamsCount.trim(),
+                        notes: notes.trim(),
+                        photosCount: existingPhotos.length + pendingFiles.length,
+                      }),
+                    )
+                  }
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-[11px] font-semibold text-emerald-300 cursor-pointer"
+                  title="Copiar tudo preenchido no formulário"
+                >
+                  {copiedKey === 'modal' ? (
+                    <>
+                      <Check className="w-3.5 h-3.5" />
+                      Copiado
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3.5 h-3.5" />
+                      Copiar Tudo
+                    </>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => !saving && setShowModal(false)}
+                  className="p-1.5 rounded-lg hover:bg-white/10 text-slate-400 hover:text-white cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
             </div>
 
             {modalError && (
@@ -632,6 +798,33 @@ export default function C4ControlePage() {
                       </option>
                     ))}
                   </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="sm:col-span-2">
+                  <label className="block text-[11px] font-semibold text-slate-300 mb-1">
+                    Material
+                  </label>
+                  <input
+                    type="text"
+                    value={material}
+                    onChange={(e) => setMaterial(e.target.value)}
+                    placeholder="Ex: 300m Cabo 72FO, 2 caixas de emenda..."
+                    className="w-full h-10 px-3 rounded-xl bg-[#0d111a] border border-white/15 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-indigo-400"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-300 mb-1">
+                    Qtd. de Equipes
+                  </label>
+                  <input
+                    type="text"
+                    value={teamsCount}
+                    onChange={(e) => setTeamsCount(e.target.value)}
+                    placeholder="Ex: 2 equipes"
+                    className="w-full h-10 px-3 rounded-xl bg-[#0d111a] border border-white/15 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-indigo-400"
+                  />
                 </div>
               </div>
 
