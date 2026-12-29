@@ -613,15 +613,14 @@ async function collectSourcePreferringOpenTab(source, logs) {
   // 1. Consulta sempre a API ao vivo (/api/ds/query) primeiro para evitar dados em cache de abas antigas
   const apiRes = await fetchGrafanaDashboardViaApi(source, logs);
   const apiTicketRows = filterValidTicketRows(apiRes.rows);
-  const apiStatTotal = extractStatTotalFromRows(apiRes.rows);
+  let expectedTotal = extractStatTotalFromRows(apiRes.rows);
 
-  if (apiRes.ok && apiTicketRows.length > 0) {
-    logs.push(`${source.kind}: API ao vivo retornou ${apiTicketRows.length} linhas (stat: ${apiStatTotal || apiTicketRows.length}).`);
-    return { ok: true, rows: apiTicketRows, expectedTotal: apiStatTotal || apiTicketRows.length };
+  if (apiRes.ok && apiTicketRows.length > 0 && (!expectedTotal || apiTicketRows.length >= expectedTotal)) {
+    logs.push(`${source.kind}: API ao vivo retornou ${apiTicketRows.length}/${expectedTotal || apiTicketRows.length} linhas.`);
+    return { ok: true, rows: apiTicketRows, expectedTotal: expectedTotal || apiTicketRows.length };
   }
 
-  // 2. Fallback via DOM apenas se a API direta falhar ou retornar 0 linhas
-  let expectedTotal = apiStatTotal || 0;
+  // 2. Fallback via DOM (com rolagem completa de virtualização) se API não trouxe todas as linhas do banner
   const existingTabs = await chrome.tabs.query({ url: `${GRAFANA_BASE}/d/${source.uid}*` });
   if (existingTabs && existingTabs.length > 0 && existingTabs[0]?.id) {
     logs.push(`Aba aberta encontrada para ${source.kind} (tab ${existingTabs[0].id}); recarregando dados...`);
@@ -638,12 +637,14 @@ async function collectSourcePreferringOpenTab(source, logs) {
       });
       await new Promise((r) => setTimeout(r, 3000));
     } catch { /* ignore */ }
-    expectedTotal = await readExpectedStatTotalFromTab(existingTabs[0].id);
+    const tabStat = await readExpectedStatTotalFromTab(existingTabs[0].id);
+    if (tabStat > 0) expectedTotal = tabStat;
   }
 
   const tabRows = filterValidTicketRows(await fetchGrafanaDashboardViaTab(source, logs));
-  logs.push(`${source.kind}: DOM retornou ${tabRows.length}/${expectedTotal || tabRows.length} linhas.`);
-  return { ok: true, rows: tabRows, expectedTotal };
+  const bestRows = tabRows.length >= apiTicketRows.length ? tabRows : apiTicketRows;
+  logs.push(`${source.kind}: Melhor coleta trouxe ${bestRows.length}/${expectedTotal || bestRows.length} linhas.`);
+  return { ok: true, rows: bestRows, expectedTotal };
 }
 
 async function runCollection(manual = false, requestUid = null, preferredOrigin = null) {
@@ -730,6 +731,30 @@ async function runCollection(manual = false, requestUid = null, preferredOrigin 
       await setBadge('0', '#f59e0b', warn);
       return { ok: false, error: warn };
     }
+
+    // Proteção estrita: se não trouxe a quantidade sinalizada no topo do link (RAL/REC), não atualiza o portal
+    if (
+      (ralRes.expectedTotal > 0 && ralRes.rows.length < ralRes.expectedTotal) ||
+      (recRes.expectedTotal > 0 && recRes.rows.length < recRes.expectedTotal)
+    ) {
+      const incMsg = `Coleta incompleta: RAL ${ralRes.rows.length}/${ralRes.expectedTotal || ralRes.rows.length} · REC ${recRes.rows.length}/${recRes.expectedTotal || recRes.rows.length}. Painel mantido sem atualização.`;
+      logs.push(`BLOQUEADO: ${incMsg}`);
+      await setPipe('base', 'err', `Incompleto (RAL ${ralRes.rows.length}/${ralRes.expectedTotal || '?'} · REC ${recRes.rows.length}/${recRes.expectedTotal || '?'})`);
+      if (requestUid) {
+        await reportSyncProgress(requestUid, { action: 'error', error: incMsg }, cfg, preferredOrigin);
+      }
+      await chrome.storage.local.set({
+        statusKey: 'warning',
+        statusLabel: 'INCOMPLETO',
+        statusTitle: 'Quantidade divergente do banner Grafana',
+        statusDesc: incMsg,
+        warningMsg: incMsg,
+        diagnosticLog: logs.join('\n'),
+      });
+      await setBadge('!', '#f59e0b', incMsg);
+      return { ok: false, error: incMsg };
+    }
+
     const ralLabel = ralRes.expectedTotal ? `${ralRes.rows.length}/${ralRes.expectedTotal}` : `${ralRes.rows.length}`;
     const recLabel = recRes.expectedTotal ? `${recRes.rows.length}/${recRes.expectedTotal}` : `${recRes.rows.length}`;
     await setPipe('base', 'ok', `RAL ${ralLabel} · REC ${recLabel}`);
@@ -749,6 +774,8 @@ async function runCollection(manual = false, requestUid = null, preferredOrigin 
       request_uid: requestUid || undefined,
       ral_rows: ralRes.rows,
       rec_rows: recRes.rows,
+      expected_ral_total: ralRes.expectedTotal || 0,
+      expected_rec_total: recRes.expectedTotal || 0,
       cf_counts: cfCounts,
       manual,
     }, cfg, preferredOrigin, logs);

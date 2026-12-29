@@ -20621,25 +20621,12 @@ _grafana_watchdog_started = False
 
 
 def _start_grafana_stale_watchdog():
-    """Inicia thread daemon para checar periodicamente se a base do GitHub ficou desatualizada."""
+    """Watchdog desativado para gravação automática via CSV legado do GitHub (evita sobrescrever com tickets antigos)."""
     global _grafana_watchdog_started
     if _grafana_watchdog_started:
         return
     _grafana_watchdog_started = True
-
-    def _loop():
-        import time as _time
-        _time.sleep(60)
-        while True:
-            try:
-                with app.app_context():
-                    _sync_grafana_data(force=False)
-            except Exception as exc:
-                print("[GRAFANA WATCHDOG ERROR]", exc)
-            _time.sleep(GRAFANA_WATCHDOG_INTERVAL_SECONDS)
-
-    t = threading.Thread(target=_loop, daemon=True, name="grafana-stale-watchdog")
-    t.start()
+    return
 
 @app.route('/api/grafana/dashboard', methods=['GET'])
 @login_required
@@ -22026,6 +22013,14 @@ def api_grafana_grafana_ingest():
     raw_ral_rows = body.get("ral_rows") if isinstance(body.get("ral_rows"), list) else []
     raw_rec_rows = body.get("rec_rows") if isinstance(body.get("rec_rows"), list) else []
     cf_counts = body.get("cf_counts") if isinstance(body.get("cf_counts"), dict) else {}
+    try:
+        expected_ral_total = int(body.get("expected_ral_total") or 0)
+    except (ValueError, TypeError):
+        expected_ral_total = 0
+    try:
+        expected_rec_total = int(body.get("expected_rec_total") or 0)
+    except (ValueError, TypeError):
+        expected_rec_total = 0
 
     now_brt = _grafana_now_brt()
     ral_dicts = _grafana_normalize_external_rows(raw_ral_rows, "RAL")
@@ -22036,6 +22031,17 @@ def api_grafana_grafana_ingest():
         _parse_grafana_rows_to_tickets(ral_dicts, "RAL", parsed_tickets)
     if rec_dicts:
         _parse_grafana_rows_to_tickets(rec_dicts, "REC", parsed_tickets)
+
+    parsed_ral_count = sum(1 for v in parsed_tickets.values() if v.get("ticket_type") == "RAL" and not v.get("is_qualidade"))
+    parsed_rec_count = sum(1 for v in parsed_tickets.values() if v.get("ticket_type") == "REC" and not v.get("is_qualidade"))
+    if (expected_ral_total > 0 and parsed_ral_count < expected_ral_total) or (expected_rec_total > 0 and parsed_rec_count < expected_rec_total):
+        return jsonify({
+            "error": (
+                f"Coleta incompleta em relação ao banner do Grafana "
+                f"(RAL {parsed_ral_count}/{expected_ral_total}, REC {parsed_rec_count}/{expected_rec_total}). "
+                "Atualização bloqueada para não perder falhas."
+            )
+        }), 422
 
     has_snapshots = bool(cf_counts)
     if not parsed_tickets and not has_snapshots:
