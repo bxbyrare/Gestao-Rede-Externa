@@ -31912,6 +31912,361 @@ def api_delete_ticket_photo(photo_id):
         return jsonify({"error": "Erro ao remover foto."}), 500
 
 
+# ==============================================================================
+# GESTÃO -> C4 - CONTROLE (CASOS PARA ACIONAMENTO JUDICIAL)
+# ==============================================================================
+_C4_CONTROLE_READY = False
+
+
+def _ensure_c4_controle_tables(cur):
+    global _C4_CONTROLE_READY
+    if _C4_CONTROLE_READY:
+        return
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS c4_controle_cases (
+            id SERIAL PRIMARY KEY,
+            ticket VARCHAR(120) NOT NULL DEFAULT '',
+            c4_id VARCHAR(120) NOT NULL DEFAULT '',
+            cause VARCHAR(255) NOT NULL DEFAULT '',
+            address VARCHAR(400) NOT NULL DEFAULT '',
+            notes TEXT NOT NULL DEFAULT '',
+            status VARCHAR(60) NOT NULL DEFAULT 'Encaminhado',
+            created_by VARCHAR(150) NOT NULL DEFAULT '',
+            updated_by VARCHAR(150) NOT NULL DEFAULT '',
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        );
+    """)
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS c4_controle_photos (
+            id SERIAL PRIMARY KEY,
+            case_id INT NOT NULL REFERENCES c4_controle_cases(id) ON DELETE CASCADE,
+            filename VARCHAR(255) NOT NULL DEFAULT 'foto.jpg',
+            content_type VARCHAR(100) NOT NULL DEFAULT 'image/jpeg',
+            image_data BYTEA NOT NULL,
+            uploaded_by VARCHAR(150) NOT NULL DEFAULT '',
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        );
+    """)
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_c4_controle_photos_case ON c4_controle_photos(case_id);")
+    _C4_CONTROLE_READY = True
+
+
+def _serialize_c4_case(row, photos_by_case):
+    cid = row["id"]
+    return {
+        "id": cid,
+        "ticket": row.get("ticket") or "",
+        "c4_id": row.get("c4_id") or "",
+        "cause": row.get("cause") or "",
+        "address": row.get("address") or "",
+        "notes": row.get("notes") or "",
+        "status": row.get("status") or "Encaminhado",
+        "created_by": row.get("created_by") or "",
+        "updated_by": row.get("updated_by") or "",
+        "created_at": row["created_at"].strftime("%d/%m/%Y %H:%M") if row.get("created_at") else "",
+        "updated_at": row["updated_at"].strftime("%d/%m/%Y %H:%M") if row.get("updated_at") else "",
+        "photos": photos_by_case.get(cid, []),
+    }
+
+
+def _fetch_c4_photos_map(cur, case_ids):
+    if not case_ids:
+        return {}
+    cur.execute("""
+        SELECT id, case_id, filename, content_type, uploaded_by, created_at
+        FROM c4_controle_photos
+        WHERE case_id = ANY(%s)
+        ORDER BY id ASC;
+    """, (case_ids,))
+    out = {}
+    for r in (cur.fetchall() or []):
+        out.setdefault(r["case_id"], []).append({
+            "id": r["id"],
+            "filename": r.get("filename") or "foto.jpg",
+            "content_type": r.get("content_type") or "image/jpeg",
+            "uploaded_by": r.get("uploaded_by") or "",
+            "created_at": r["created_at"].strftime("%d/%m/%Y %H:%M") if r.get("created_at") else "",
+            "url": f"/api/c4-controle/photos/{r['id']}",
+        })
+    return out
+
+
+@app.route('/api/c4-controle', methods=['GET'], strict_slashes=False)
+@login_required
+def api_get_c4_controle():
+    conn = None
+    cur = None
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        _ensure_c4_controle_tables(cur)
+        conn.commit()
+        cur.execute("SELECT * FROM c4_controle_cases ORDER BY id DESC;")
+        rows = cur.fetchall() or []
+        photos_map = _fetch_c4_photos_map(cur, [r["id"] for r in rows])
+        cases = [_serialize_c4_case(r, photos_map) for r in rows]
+        return jsonify({"cases": cases}), 200
+    except Exception as e:
+        print("[C4 CONTROLE GET ERROR]", e)
+        return jsonify({"error": "Erro ao carregar casos do C4 - Controle."}), 500
+    finally:
+        if cur:
+            try: cur.close()
+            except Exception: pass
+        if conn:
+            try: conn.close()
+            except Exception: pass
+
+
+@app.route('/api/c4-controle', methods=['POST'], strict_slashes=False)
+@login_required
+def api_create_c4_controle():
+    data = request.get_json(silent=True) or {}
+    ticket = str(data.get("ticket") or "").strip()[:120]
+    c4_id = str(data.get("c4_id") or "").strip()[:120]
+    cause = str(data.get("cause") or "").strip()[:255]
+    address = str(data.get("address") or "").strip()[:400]
+    notes = str(data.get("notes") or "").strip()
+    status = str(data.get("status") or "Encaminhado").strip()[:60] or "Encaminhado"
+
+    if not ticket and not c4_id:
+        return jsonify({"error": "Informe ao menos o Ticket ou o ID C4."}), 400
+
+    who = (session.get("user_name") or session.get("username") or "Operador").strip()[:150]
+    now_brt = _grafana_now_brt()
+    conn = None
+    cur = None
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        _ensure_c4_controle_tables(cur)
+        cur.execute("""
+            INSERT INTO c4_controle_cases (ticket, c4_id, cause, address, notes, status, created_by, updated_by, created_at, updated_at)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            RETURNING *;
+        """, (ticket, c4_id, cause, address, notes, status, who, who, now_brt, now_brt))
+        row = cur.fetchone()
+        conn.commit()
+        log_action(session.get("user_id"), session.get("username"), f"C4 - Controle: criou caso {ticket or c4_id}")
+        return jsonify({"success": True, "case": _serialize_c4_case(row, {})}), 201
+    except Exception as e:
+        if conn:
+            try: conn.rollback()
+            except Exception: pass
+        print("[C4 CONTROLE CREATE ERROR]", e)
+        return jsonify({"error": "Erro ao criar caso no C4 - Controle."}), 500
+    finally:
+        if cur:
+            try: cur.close()
+            except Exception: pass
+        if conn:
+            try: conn.close()
+            except Exception: pass
+
+
+@app.route('/api/c4-controle/<int:case_id>', methods=['PUT'], strict_slashes=False)
+@login_required
+def api_update_c4_controle(case_id):
+    data = request.get_json(silent=True) or {}
+    ticket = str(data.get("ticket") or "").strip()[:120]
+    c4_id = str(data.get("c4_id") or "").strip()[:120]
+    cause = str(data.get("cause") or "").strip()[:255]
+    address = str(data.get("address") or "").strip()[:400]
+    notes = str(data.get("notes") or "").strip()
+    status = str(data.get("status") or "Encaminhado").strip()[:60] or "Encaminhado"
+
+    if not ticket and not c4_id:
+        return jsonify({"error": "Informe ao menos o Ticket ou o ID C4."}), 400
+
+    who = (session.get("user_name") or session.get("username") or "Operador").strip()[:150]
+    now_brt = _grafana_now_brt()
+    conn = None
+    cur = None
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        _ensure_c4_controle_tables(cur)
+        cur.execute("""
+            UPDATE c4_controle_cases
+            SET ticket = %s,
+                c4_id = %s,
+                cause = %s,
+                address = %s,
+                notes = %s,
+                status = %s,
+                updated_by = %s,
+                updated_at = %s
+            WHERE id = %s
+            RETURNING *;
+        """, (ticket, c4_id, cause, address, notes, status, who, now_brt, case_id))
+        row = cur.fetchone()
+        if not row:
+            conn.rollback()
+            return jsonify({"error": "Caso não encontrado."}), 404
+        photos_map = _fetch_c4_photos_map(cur, [case_id])
+        conn.commit()
+        return jsonify({"success": True, "case": _serialize_c4_case(row, photos_map)}), 200
+    except Exception as e:
+        if conn:
+            try: conn.rollback()
+            except Exception: pass
+        print("[C4 CONTROLE UPDATE ERROR]", e)
+        return jsonify({"error": "Erro ao atualizar caso."}), 500
+    finally:
+        if cur:
+            try: cur.close()
+            except Exception: pass
+        if conn:
+            try: conn.close()
+            except Exception: pass
+
+
+@app.route('/api/c4-controle/<int:case_id>', methods=['DELETE'], strict_slashes=False)
+@login_required
+def api_delete_c4_controle(case_id):
+    conn = None
+    cur = None
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        _ensure_c4_controle_tables(cur)
+        cur.execute("DELETE FROM c4_controle_cases WHERE id = %s RETURNING id;", (case_id,))
+        deleted = cur.fetchone()
+        if not deleted:
+            conn.rollback()
+            return jsonify({"error": "Caso não encontrado."}), 404
+        conn.commit()
+        return jsonify({"success": True}), 200
+    except Exception as e:
+        if conn:
+            try: conn.rollback()
+            except Exception: pass
+        print("[C4 CONTROLE DELETE ERROR]", e)
+        return jsonify({"error": "Erro ao excluir caso."}), 500
+    finally:
+        if cur:
+            try: cur.close()
+            except Exception: pass
+        if conn:
+            try: conn.close()
+            except Exception: pass
+
+
+@app.route('/api/c4-controle/<int:case_id>/photos', methods=['POST'], strict_slashes=False)
+@login_required
+def api_upload_c4_controle_photos(case_id):
+    files = request.files.getlist('photos') or request.files.getlist('file')
+    if not files:
+        return jsonify({"error": "Selecione ao menos uma imagem para anexar."}), 400
+
+    who = (session.get("user_name") or session.get("username") or "Operador").strip()[:150]
+    now_brt = _grafana_now_brt()
+    conn = None
+    cur = None
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        _ensure_c4_controle_tables(cur)
+        cur.execute("SELECT id FROM c4_controle_cases WHERE id = %s;", (case_id,))
+        if not cur.fetchone():
+            conn.rollback()
+            return jsonify({"error": "Caso não encontrado."}), 404
+
+        for f in files[:10]:
+            raw = f.read()
+            if not raw or len(raw) > 8 * 1024 * 1024:
+                continue
+            fname = secure_filename(f.filename or "foto.jpg")[:250] or "foto.jpg"
+            ctype = (f.mimetype or "image/jpeg")[:100]
+            cur.execute("""
+                INSERT INTO c4_controle_photos (case_id, filename, content_type, image_data, uploaded_by, created_at)
+                VALUES (%s, %s, %s, %s, %s, %s);
+            """, (case_id, fname, ctype, psycopg2.Binary(raw), who, now_brt))
+
+        photos_map = _fetch_c4_photos_map(cur, [case_id])
+        conn.commit()
+        return jsonify({"success": True, "photos": photos_map.get(case_id, [])}), 201
+    except Exception as e:
+        if conn:
+            try: conn.rollback()
+            except Exception: pass
+        print("[C4 CONTROLE PHOTO UPLOAD ERROR]", e)
+        return jsonify({"error": "Erro ao anexar fotos ao caso."}), 500
+    finally:
+        if cur:
+            try: cur.close()
+            except Exception: pass
+        if conn:
+            try: conn.close()
+            except Exception: pass
+
+
+@app.route('/api/c4-controle/photos/<int:photo_id>', methods=['GET'], strict_slashes=False)
+@login_required
+def api_get_c4_controle_photo(photo_id):
+    conn = None
+    cur = None
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        _ensure_c4_controle_tables(cur)
+        cur.execute("SELECT filename, content_type, image_data FROM c4_controle_photos WHERE id = %s;", (photo_id,))
+        row = cur.fetchone()
+        if not row:
+            return jsonify({"error": "Foto não encontrada."}), 404
+        return Response(
+            bytes(row["image_data"]),
+            mimetype=row.get("content_type") or "image/jpeg",
+            headers={
+                "Cache-Control": "private, max-age=86400",
+                "Content-Disposition": f'inline; filename="{row["filename"]}"',
+            },
+        )
+    except Exception as e:
+        print("[C4 CONTROLE GET PHOTO ERROR]", e)
+        return jsonify({"error": "Erro ao carregar foto."}), 500
+    finally:
+        if cur:
+            try: cur.close()
+            except Exception: pass
+        if conn:
+            try: conn.close()
+            except Exception: pass
+
+
+@app.route('/api/c4-controle/photos/<int:photo_id>', methods=['DELETE'], strict_slashes=False)
+@login_required
+def api_delete_c4_controle_photo(photo_id):
+    conn = None
+    cur = None
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        _ensure_c4_controle_tables(cur)
+        cur.execute("DELETE FROM c4_controle_photos WHERE id = %s RETURNING case_id;", (photo_id,))
+        deleted = cur.fetchone()
+        if not deleted:
+            conn.rollback()
+            return jsonify({"error": "Foto não encontrada."}), 404
+        photos_map = _fetch_c4_photos_map(cur, [deleted["case_id"]])
+        conn.commit()
+        return jsonify({"success": True, "photos": photos_map.get(deleted["case_id"], [])}), 200
+    except Exception as e:
+        if conn:
+            try: conn.rollback()
+            except Exception: pass
+        print("[C4 CONTROLE DELETE PHOTO ERROR]", e)
+        return jsonify({"error": "Erro ao remover foto."}), 500
+    finally:
+        if cur:
+            try: cur.close()
+            except Exception: pass
+        if conn:
+            try: conn.close()
+            except Exception: pass
+
+
 if __name__ == '__main__':
     port = int(os.environ.get("PORT", 5000))
     print(f"[BOOT] Servidor Claro Gestao iniciado na porta {port} em tempo recorde!", flush=True)

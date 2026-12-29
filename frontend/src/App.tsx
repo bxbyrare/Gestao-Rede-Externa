@@ -32,6 +32,7 @@ const RotasPage = lazy(() => import('./pages/RotasPage'));
 const RelatorioPage = lazy(() => import('./pages/RelatorioPage'));
 const InfraPresencaPage = lazy(() => import('./pages/InfraPresencaPage'));
 const ControleCabosPage = lazy(() => import('./pages/ControleCabosPage'));
+const C4ControlePage = lazy(() => import('./pages/C4ControlePage'));
 const BaseDeDadosPage = lazy(() => import('./pages/BaseDeDadosPage'));
 const NotificacoesPage = lazy(() => import('./pages/NotificacoesPage'));
 const ProfilePage = lazy(() => import('./pages/ProfilePage'));
@@ -142,6 +143,7 @@ export default function App() {
               <Route path="relatorio" element={<RelatorioPage />} />
               <Route path="infra-presenca" element={<InfraPresencaPage />} />
               <Route path="controle-cabos" element={<ControleCabosPage />} />
+              <Route path="c4-controle" element={<C4ControlePage />} />
               <Route path="base-de-dados" element={<BaseDeDadosPage />} />
               <Route path="gerenciamento" element={<UsersPage />} />
               <Route path="notificacoes" element={<NotificacoesPage />} />
