@@ -19830,8 +19830,75 @@ def _ensure_grafana_sync_meta_cols(cur):
         "ALTER TABLE grafana_sync_meta ADD COLUMN IF NOT EXISTS manual_updated_by VARCHAR(150);",
         "ALTER TABLE grafana_sync_meta ADD COLUMN IF NOT EXISTS last_sync_by VARCHAR(150);",
         "ALTER TABLE grafana_sync_meta ADD COLUMN IF NOT EXISTS stale_alert_sent_at TIMESTAMP;",
+        "ALTER TABLE grafana_sync_meta ADD COLUMN IF NOT EXISTS pending_drop_ral INT;",
+        "ALTER TABLE grafana_sync_meta ADD COLUMN IF NOT EXISTS pending_drop_rec INT;",
+        "ALTER TABLE grafana_sync_meta ADD COLUMN IF NOT EXISTS pending_drop_at TIMESTAMP;",
+        "ALTER TABLE grafana_sync_meta ADD COLUMN IF NOT EXISTS pending_drop_by VARCHAR(150);",
     ]:
         cur.execute(col_sql)
+
+
+def _check_grafana_drop_protection(cur, parsed_tickets, target_types, now_brt, source_label="Coletor"):
+    """
+    Protege o painel Grafana contra quedas bruscas de RAL/REC por falha parcial de coleta.
+    Quando há queda acentuada, exige uma 2ª conferência consecutiva antes de aplicar a atualização.
+    """
+    cur.execute("""
+        SELECT
+            COUNT(*) FILTER (WHERE ticket_type = 'RAL' AND COALESCE(is_qualidade, FALSE) = FALSE) AS cur_ral,
+            COUNT(*) FILTER (WHERE ticket_type = 'REC' AND COALESCE(is_qualidade, FALSE) = FALSE) AS cur_rec
+        FROM grafana_tickets;
+    """)
+    row_cur = cur.fetchone() or {}
+    cur_ral = int(row_cur.get("cur_ral") or 0)
+    cur_rec = int(row_cur.get("cur_rec") or 0)
+
+    new_ral = sum(1 for v in parsed_tickets.values() if v.get("ticket_type") == "RAL" and not v.get("is_qualidade")) if "RAL" in target_types else cur_ral
+    new_rec = sum(1 for v in parsed_tickets.values() if v.get("ticket_type") == "REC" and not v.get("is_qualidade")) if "REC" in target_types else cur_rec
+
+    ral_drop = ("RAL" in target_types) and cur_ral >= 6 and new_ral <= int(cur_ral * 0.55) and (cur_ral - new_ral) >= 5
+    rec_drop = ("REC" in target_types) and cur_rec >= 6 and new_rec <= int(cur_rec * 0.55) and (cur_rec - new_rec) >= 5
+    zero_drop = (("RAL" in target_types and cur_ral >= 4 and new_ral == 0) or ("REC" in target_types and cur_rec >= 4 and new_rec == 0))
+
+    if not (ral_drop or rec_drop or zero_drop):
+        cur.execute("""
+            UPDATE grafana_sync_meta
+            SET pending_drop_ral = NULL, pending_drop_rec = NULL, pending_drop_at = NULL, pending_drop_by = NULL
+            WHERE id = 1 AND pending_drop_at IS NOT NULL;
+        """)
+        return True, None, new_ral, new_rec
+
+    cur.execute("SELECT pending_drop_ral, pending_drop_rec, pending_drop_at FROM grafana_sync_meta WHERE id = 1;")
+    meta = cur.fetchone() or {}
+    p_at = meta.get("pending_drop_at")
+    p_ral = meta.get("pending_drop_ral")
+    p_rec = meta.get("pending_drop_rec")
+
+    if p_at is not None and p_ral is not None and p_rec is not None:
+        elapsed = (now_brt - p_at).total_seconds()
+        if 0 <= elapsed <= 900 and abs(int(p_ral) - new_ral) <= 3 and abs(int(p_rec) - new_rec) <= 3:
+            cur.execute("""
+                UPDATE grafana_sync_meta
+                SET pending_drop_ral = NULL, pending_drop_rec = NULL, pending_drop_at = NULL, pending_drop_by = NULL
+                WHERE id = 1;
+            """)
+            return True, None, new_ral, new_rec
+
+    cur.execute("""
+        INSERT INTO grafana_sync_meta (id, pending_drop_ral, pending_drop_rec, pending_drop_at, pending_drop_by)
+        VALUES (1, %s, %s, %s, %s)
+        ON CONFLICT (id) DO UPDATE SET
+            pending_drop_ral = EXCLUDED.pending_drop_ral,
+            pending_drop_rec = EXCLUDED.pending_drop_rec,
+            pending_drop_at = EXCLUDED.pending_drop_at,
+            pending_drop_by = EXCLUDED.pending_drop_by;
+    """, (new_ral, new_rec, now_brt, str(source_label or "Coletor")[:150]))
+
+    warn_msg = (
+        f"Proteção contra queda brusca ativada (RAL {cur_ral}→{new_ral}, REC {cur_rec}→{new_rec}). "
+        "Aguardando segunda conferência do coletor."
+    )
+    return False, warn_msg, new_ral, new_rec
 
 
 def _norm_grafana_row(row):
@@ -21002,8 +21069,20 @@ def _grafana_sync_from_web(triggered_by="Sistema (5 min)"):
         if not locked:
             return {"success": False, "error": "Sincronização já está em andamento."}, 409
 
-        batch_res = _apply_grafana_ticket_batch(cur, parsed_tickets, {"RAL", "REC"}, now_brt, preserve_qualidade=True)
         who = str(triggered_by or "Sistema")[:150]
+        allowed, warn_msg, p_ral_cnt, p_rec_cnt = _check_grafana_drop_protection(
+            cur, parsed_tickets, {"RAL", "REC"}, now_brt, source_label=who
+        )
+        if not allowed:
+            conn.commit()
+            return {
+                "success": False,
+                "needs_second_check": True,
+                "error": warn_msg,
+                "counts": {"ral": p_ral_cnt, "rec": p_rec_cnt},
+            }, 202
+
+        batch_res = _apply_grafana_ticket_batch(cur, parsed_tickets, {"RAL", "REC"}, now_brt, preserve_qualidade=True)
         cur.execute("""
             INSERT INTO grafana_sync_meta (
                 id, last_sync_at, last_sync_status, last_sync_error,
@@ -21984,6 +22063,29 @@ def api_grafana_grafana_ingest():
             target_types = {"RAL", "REC"}
 
         if parsed_tickets:
+            allowed, warn_msg, p_ral_cnt, p_rec_cnt = _check_grafana_drop_protection(
+                cur, parsed_tickets, target_types, now_brt, source_label=collector_name
+            )
+            if not allowed:
+                _grafana_upsert_collector_heartbeat(
+                    cur, collector_id, collector_name, auth_info.get("user_name") or collector_name,
+                    True, now_brt
+                )
+                if request_uid:
+                    cur.execute("""
+                        UPDATE grafana_sync_requests
+                        SET step_code = 'second_check',
+                            step_message = %s
+                        WHERE request_uid = %s;
+                    """, (warn_msg[:240], request_uid))
+                conn.commit()
+                return jsonify({
+                    "success": False,
+                    "needs_second_check": True,
+                    "db_saved": False,
+                    "message": warn_msg,
+                    "counts": {"ral": p_ral_cnt, "rec": p_rec_cnt},
+                }), 202
             batch_res = _apply_grafana_ticket_batch(cur, parsed_tickets, target_types, now_brt, preserve_qualidade=True)
         else:
             cur.execute("SELECT COUNT(*) FILTER (WHERE is_qualidade) AS qual_cnt FROM grafana_tickets;")

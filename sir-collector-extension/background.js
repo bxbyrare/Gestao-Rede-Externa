@@ -743,7 +743,7 @@ async function runCollection(manual = false, requestUid = null, preferredOrigin 
       }, cfg, preferredOrigin);
     }
 
-    const ingestRes = await portalApiRequest('/api/grafana/grafana-ingest', {
+    let ingestRes = await portalApiRequest('/api/grafana/grafana-ingest', {
       collector_id: cfg.collectorId,
       collector_name: cfg.collectorName || 'Máquina VPN',
       request_uid: requestUid || undefined,
@@ -752,6 +752,29 @@ async function runCollection(manual = false, requestUid = null, preferredOrigin 
       cf_counts: cfCounts,
       manual,
     }, cfg, preferredOrigin, logs);
+
+    // Proteção contra queda brusca: se o portal solicitar 2ª conferência, aguarda 4s e re-coleta ao vivo
+    if (ingestRes.status === 202 || ingestRes.data?.needs_second_check) {
+      logs.push(`2ª conferência solicitada: ${ingestRes.data?.message || 'queda brusca detectada'}`);
+      await setPipe('db', 'run', '2ª conferência (queda brusca)...');
+      await new Promise((r) => setTimeout(r, 4000));
+
+      const ralRes2 = await collectSourcePreferringOpenTab(GRAFANA_SOURCES[0], logs);
+      const recRes2 = await collectSourcePreferringOpenTab(GRAFANA_SOURCES[1], logs);
+      const cfCounts2 = {};
+      extractCfCountsFromRows(ralRes2.rows, 'RAL', cfCounts2);
+      extractCfCountsFromRows(recRes2.rows, 'REC', cfCounts2);
+
+      ingestRes = await portalApiRequest('/api/grafana/grafana-ingest', {
+        collector_id: cfg.collectorId,
+        collector_name: cfg.collectorName || 'Máquina VPN',
+        request_uid: requestUid || undefined,
+        ral_rows: ralRes2.rows,
+        rec_rows: recRes2.rows,
+        cf_counts: cfCounts2,
+        manual,
+      }, cfg, preferredOrigin, logs);
+    }
 
     if (!ingestRes.ok) {
       const errMsg = ingestRes.data?.error || `Portal retornou HTTP ${ingestRes.status}`;
