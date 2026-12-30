@@ -15650,6 +15650,266 @@ def api_delete_route_file(file_id):
         return jsonify({"error": "Erro ao excluir arquivo."}), 500
 
 
+def _sor_read_cstr(buf, pos, end):
+    if pos >= end:
+        return "", end
+    nul = buf.find(b"\x00", pos, end)
+    if nul == -1:
+        return buf[pos:end].decode("latin-1", errors="ignore").strip(), end
+    return buf[pos:nul].decode("latin-1", errors="ignore").strip(), nul + 1
+
+
+def _parse_sor_bytes(raw_bytes):
+    """Parser nativo Telcordia GR-196 / SR-4731 (.SOR v1 e v2) para curva OTDR e eventos."""
+    import struct
+
+    n_bytes = len(raw_bytes)
+    if n_bytes < 32:
+        raise ValueError("Arquivo .SOR inválido ou muito pequeno.")
+
+    pos = 0
+    is_v2 = raw_bytes[:4] == b"Map\x00"
+    if is_v2:
+        pos = 4
+    if pos + 8 > n_bytes:
+        raise ValueError("Cabeçalho Map ausente no arquivo .SOR.")
+
+    map_rev, map_size, num_blocks = struct.unpack_from("<HIH", raw_bytes, pos)
+    pos += 8
+
+    blocks = {}
+    cursor = map_size
+    for _ in range(max(0, num_blocks - 1)):
+        if pos >= map_size or pos >= n_bytes:
+            break
+        bname, pos = _sor_read_cstr(raw_bytes, pos, min(map_size, n_bytes))
+        if pos + 6 > min(map_size, n_bytes):
+            break
+        brev, bsize = struct.unpack_from("<HI", raw_bytes, pos)
+        pos += 6
+        b_start = cursor
+        b_end = min(n_bytes, cursor + bsize)
+        blocks[bname] = (b_start, b_end, brev)
+        cursor += bsize
+
+    summary = {
+        "version": f"v{2 if is_v2 else 1}.{(map_rev / 100.0):.2f}",
+        "cable_id": "",
+        "fiber_id": "",
+        "location_a": "",
+        "location_b": "",
+        "wavelength": "-",
+        "range_km": "-",
+        "pulse_width_ns": "-",
+        "group_index": 1.468,
+        "total_loss_db": "-",
+        "orl_db": "-",
+        "date_time": "-",
+    }
+
+    # 1. GenParams
+    if "GenParams" in blocks:
+        s, e, _ = blocks["GenParams"]
+        gp = s
+        if gp + 4 <= e and raw_bytes[gp:gp + 10] == b"GenParams\x00":
+            gp += 10
+        if gp + 2 <= e:
+            gp += 2  # language
+            summary["cable_id"], gp = _sor_read_cstr(raw_bytes, gp, e)
+            summary["fiber_id"], gp = _sor_read_cstr(raw_bytes, gp, e)
+            if is_v2 and gp + 2 <= e:
+                gp += 2  # fiber type
+            if gp + 2 <= e:
+                wl = struct.unpack_from("<H", raw_bytes, gp)[0]
+                gp += 2
+                if 800 <= wl <= 1700:
+                    summary["wavelength"] = f"{wl} nm"
+            summary["location_a"], gp = _sor_read_cstr(raw_bytes, gp, e)
+            summary["location_b"], gp = _sor_read_cstr(raw_bytes, gp, e)
+
+    # 2. FxdParams
+    dx_km = 0.001
+    group_index = 1.468
+    c_km_s = 299792.458
+    if "FxdParams" in blocks:
+        s, e, _ = blocks["FxdParams"]
+        fp = s
+        if fp + 10 <= e and raw_bytes[fp:fp + 10] == b"FxdParams\x00":
+            fp += 10
+        if fp + 22 <= e:
+            ts_val = struct.unpack_from("<I", raw_bytes, fp)[0]
+            if 946684800 <= ts_val <= 2524608000:
+                summary["date_time"] = datetime.datetime.utcfromtimestamp(ts_val).strftime("%d/%m/%Y %H:%M")
+            fp += 6  # ts + units(2)
+            wl_tenths = struct.unpack_from("<H", raw_bytes, fp)[0]
+            if summary["wavelength"] == "-" and 8000 <= wl_tenths <= 17000:
+                summary["wavelength"] = f"{wl_tenths / 10.0:.0f} nm"
+            fp += 2
+            fp += 8 if is_v2 else 4  # acquisition offset (+ dist in v2)
+            if fp + 2 <= e:
+                num_pw = max(1, min(16, struct.unpack_from("<H", raw_bytes, fp)[0]))
+                fp += 2
+                if fp + num_pw * 2 <= e:
+                    pw0 = struct.unpack_from("<H", raw_bytes, fp)[0]
+                    if pw0 > 0:
+                        summary["pulse_width_ns"] = f"{pw0} ns"
+                    fp += num_pw * 2
+                if fp + num_pw * 4 <= e:
+                    ds0 = struct.unpack_from("<I", raw_bytes, fp)[0]
+                    fp += num_pw * 4
+                else:
+                    ds0 = 0
+                if fp + num_pw * 4 <= e:
+                    fp += num_pw * 4  # num_data_points per pw
+                if fp + 4 <= e:
+                    gi_raw = struct.unpack_from("<I", raw_bytes, fp)[0]
+                    fp += 4
+                    if 130000 <= gi_raw <= 170000:
+                        group_index = gi_raw / 100000.0
+                        summary["group_index"] = round(group_index, 5)
+                if ds0 > 0:
+                    # data_spacing em unidades de 100 psec
+                    dx_km = (ds0 * 1e-10) * (c_km_s / group_index) / 2.0
+                if fp + 6 <= e:
+                    fp += 2  # backscatter
+                    acq_range = struct.unpack_from("<I", raw_bytes, fp)[0]
+                    if acq_range > 0:
+                        rng_km = (acq_range * 1e-10) * (c_km_s / group_index) / 2.0
+                        if 0.05 <= rng_km <= 500:
+                            summary["range_km"] = f"{rng_km:.3f} km"
+
+    # 3. KeyEvents
+    events = []
+    if "KeyEvents" in blocks:
+        s, e, _ = blocks["KeyEvents"]
+        ke = s
+        if ke + 10 <= e and raw_bytes[ke:ke + 10] == b"KeyEvents\x00":
+            ke += 10
+        if ke + 2 <= e:
+            num_ev = min(200, struct.unpack_from("<H", raw_bytes, ke)[0])
+            ke += 2
+            for _ in range(num_ev):
+                if ke + 22 > e:
+                    break
+                ev_num, tot_100ps, slope_m, splice_m, refl_m = struct.unpack_from("<HIhhi", raw_bytes, ke)
+                ke += 16
+                ev_code = raw_bytes[ke:ke + 6].decode("ascii", errors="ignore").strip("\x00 ")
+                ke += 6
+                if is_v2:
+                    if ke + 22 > e:
+                        break
+                    ke += 22  # loss_meas_tech(2) + 5*marker_locs(20)
+                comment, ke = _sor_read_cstr(raw_bytes, ke, e)
+                dist_km = (tot_100ps * 1e-10) * (c_km_s / group_index) / 2.0
+                is_refl = ev_code[1:2] == "1" if len(ev_code) >= 2 else False
+                ev_type = "Evento Reflexivo" if is_refl else "Fusão / Emenda"
+                if ev_num == 1:
+                    ev_type = "Início / Conector"
+                events.append({
+                    "evento": str(ev_num),
+                    "distancia_km": round(dist_km, 4),
+                    "distancia": f"{dist_km:.3f} km",
+                    "tipo": ev_type,
+                    "perda_db": f"{(splice_m / 1000.0):.3f} dB",
+                    "refletancia_db": f"{(refl_m / 1000.0):.2f} dB" if refl_m != 0 else "-",
+                    "atenuacao_db_km": f"{(slope_m / 1000.0):.3f} dB/km" if slope_m != 0 else "-",
+                    "comentario": comment,
+                })
+            if ke + 14 <= e:
+                e2e_loss, _, _, orl_m = struct.unpack_from("<iIIH", raw_bytes, ke)
+                if -5000 <= e2e_loss <= 100000:
+                    summary["total_loss_db"] = f"{(e2e_loss / 1000.0):.3f} dB"
+                if 0 < orl_m <= 65000:
+                    summary["orl_db"] = f"{(orl_m / 1000.0):.2f} dB"
+
+    # 4. DataPts (curva da fibra)
+    curve_points = []
+    if "DataPts" in blocks:
+        s, e, _ = blocks["DataPts"]
+        dp = s
+        if dp + 8 <= e and raw_bytes[dp:dp + 8] == b"DataPts\x00":
+            dp += 8
+        if dp + 12 <= e:
+            num_pts_hdr, num_traces, num_pts_tr, sf_raw = struct.unpack_from("<IHih", raw_bytes, dp)
+            dp += 12
+            if num_pts_tr <= 0:
+                num_pts_tr = num_pts_hdr
+            sf = (abs(sf_raw) / 1000.0) if sf_raw else 1.0
+            avail_pts = min(max(0, num_pts_tr), (e - dp) // 2)
+            if avail_pts > 2:
+                raw_vals = struct.unpack_from(f"<{avail_pts}H", raw_bytes, dp)
+                # Converte para dB relativo: em SR-4731 valores menores = maior potência; garante inclinação descendente
+                head_avg = sum(raw_vals[:min(20, avail_pts)]) / min(20, avail_pts)
+                tail_avg = sum(raw_vals[max(0, avail_pts - 20):]) / min(20, avail_pts)
+                invert = tail_avg < head_avg
+                base_val = max(raw_vals) if invert else min(raw_vals)
+                db_vals = [
+                    -((base_val - v) if invert else (v - base_val)) * 0.001 * sf
+                    for v in raw_vals
+                ]
+                max_db = max(db_vals)
+                db_vals = [round(v - max_db, 3) for v in db_vals]
+
+                # Downsampling preservando min/max por janela (até ~440 pontos para Mini TV nítida)
+                target_buckets = 220
+                if avail_pts <= target_buckets * 2:
+                    for idx_p, y_v in enumerate(db_vals):
+                        curve_points.append({"d": round(idx_p * dx_km, 4), "y": y_v})
+                else:
+                    step = avail_pts / float(target_buckets)
+                    for b_i in range(target_buckets):
+                        i0 = int(b_i * step)
+                        i1 = min(avail_pts, int((b_i + 1) * step))
+                        if i1 <= i0:
+                            continue
+                        seg = db_vals[i0:i1]
+                        min_i = i0 + seg.index(min(seg))
+                        max_i = i0 + seg.index(max(seg))
+                        for idx_p in sorted({i0, min_i, max_i}):
+                            curve_points.append({"d": round(idx_p * dx_km, 4), "y": db_vals[idx_p]})
+
+                total_dist_km = (avail_pts - 1) * dx_km
+                if summary["range_km"] == "-" and total_dist_km > 0:
+                    summary["range_km"] = f"{total_dist_km:.3f} km"
+
+    return {
+        "summary": summary,
+        "events": events,
+        "curve": curve_points,
+        "points_count": len(curve_points),
+    }
+
+
+@app.route('/api/routes/files/<int:file_id>/sor-view', methods=['GET'], strict_slashes=False)
+@login_required
+def api_view_route_sor_file(file_id):
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        cur.execute("SELECT * FROM route_files WHERE id = %s;", (file_id,))
+        file_row = cur.fetchone()
+        cur.close()
+        conn.close()
+        if not file_row:
+            return jsonify({"error": "Arquivo não encontrado."}), 404
+
+        full_path = os.path.join(UPLOAD_FOLDER, file_row['filepath'])
+        if not os.path.exists(full_path):
+            return jsonify({"error": "Arquivo .SOR não localizado no disco."}), 404
+
+        with open(full_path, "rb") as fp:
+            raw_bytes = fp.read()
+
+        parsed = _parse_sor_bytes(raw_bytes)
+        parsed["filename"] = file_row["filename"]
+        return jsonify(parsed), 200
+    except ValueError as ve:
+        return jsonify({"error": str(ve)}), 400
+    except Exception as e:
+        print("[SOR VIEW ERROR]", e)
+        return jsonify({"error": "Não foi possível ler a curva deste arquivo .SOR."}), 500
+
+
 @app.route('/api/routes/folders/<int:folder_id>', methods=['DELETE'], strict_slashes=False)
 @login_required
 def api_delete_route_folder(folder_id):

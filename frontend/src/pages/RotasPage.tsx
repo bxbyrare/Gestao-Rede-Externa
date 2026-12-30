@@ -27,7 +27,8 @@ import {
   AlertTriangle,
   Zap,
   Play,
-  Bot
+  Bot,
+  Tv
 } from 'lucide-react';
 import { api, ApiError } from '../api/client';
 import type { RouteFile, RouteFolder, RouteItem, RouteKmzFile, RouteKmzPath, RouteKmzPoint, RouteLine } from '../api/types';
@@ -1316,6 +1317,10 @@ function RouteDetail({ route, onBack }: { route: RouteItem; onBack: () => void }
   const [fotonResult, setFotonResult] = useState<{ file: RouteFile; data: any } | null>(null);
   const [showFotonModal, setShowFotonModal] = useState(false);
   const [copiedFoton, setCopiedFoton] = useState(false);
+  const [sorLoadingId, setSorLoadingId] = useState<number | null>(null);
+  const [sorData, setSorData] = useState<any>(null);
+  const [showSorModal, setShowSorModal] = useState(false);
+  const [sorHoverIdx, setSorHoverIdx] = useState<number | null>(null);
   const [copiedSubOtdrKey, setCopiedSubOtdrKey] = useState<'issues' | 'table' | null>(null);
 
   function copySubOtdrClipboard(key: 'issues' | 'table', text: string) {
@@ -1372,6 +1377,20 @@ function RouteDetail({ route, onBack }: { route: RouteItem; onBack: () => void }
       ].join('\t')
     );
     copySubOtdrClipboard('table', [header, ...body].join('\n'));
+  }
+
+  async function openSorViewer(f: RouteFile) {
+    setSorLoadingId(f.id);
+    setSorHoverIdx(null);
+    try {
+      const res = await api.get<any>(`/api/routes/files/${f.id}/sor-view`);
+      setSorData(res);
+      setShowSorModal(true);
+    } catch (err: any) {
+      alert(err?.message || 'Não foi possível abrir a curva .SOR.');
+    } finally {
+      setSorLoadingId(null);
+    }
   }
 
   async function analyzeRouteFoton(f: RouteFile) {
@@ -1804,6 +1823,21 @@ function RouteDetail({ route, onBack }: { route: RouteItem; onBack: () => void }
                       {formatBytes(f.filesize)} · {f.uploaded_at || ''}
                     </div>
                   </div>
+                  {f.filename.toLowerCase().endsWith('.sor') && (
+                    <button
+                      type="button"
+                      disabled={sorLoadingId === f.id}
+                      onClick={() => openSorViewer(f)}
+                      title="Abrir Mini TV — Visualizador de Curva .SOR"
+                      className="w-8 h-8 rounded-lg flex items-center justify-center text-sky-400 hover:text-sky-300 hover:bg-sky-500/15 transition-colors disabled:opacity-50 cursor-pointer"
+                    >
+                      {sorLoadingId === f.id ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <Tv className="w-4 h-4" />
+                      )}
+                    </button>
+                  )}
                   {f.filename.toLowerCase().endsWith('.pdf') && (
                     <>
                       <button
@@ -2264,6 +2298,185 @@ function RouteDetail({ route, onBack }: { route: RouteItem; onBack: () => void }
                   {ev.noteText}
                 </pre>
               </div>
+            </div>
+          );
+        })()}
+      </Modal>
+
+      {/* Mini TV — Visualizador de Curva .SOR */}
+      <Modal
+        open={showSorModal}
+        onClose={() => setShowSorModal(false)}
+        title={`Mini TV (.SOR) — ${sorData?.filename || ''}`}
+        maxWidth="max-w-4xl"
+        footer={
+          <Button onClick={() => setShowSorModal(false)} className="bg-sky-600 hover:bg-sky-500 text-white font-semibold">
+            Fechar
+          </Button>
+        }
+      >
+        {sorData && (() => {
+          const curve: { d: number; y: number }[] = sorData.curve || [];
+          const events: any[] = sorData.events || [];
+          const summary = sorData.summary || {};
+          const w = 780;
+          const h = 270;
+          const padL = 46;
+          const padR = 16;
+          const padT = 18;
+          const padB = 30;
+          const plotW = w - padL - padR;
+          const plotH = h - padT - padB;
+          const maxD = Math.max(0.01, ...(curve.length ? curve.map((p) => p.d) : [1]));
+          const minY = curve.length ? Math.min(...curve.map((p) => p.y)) : -40;
+          const maxY = curve.length ? Math.max(...curve.map((p) => p.y)) : 0;
+          const spanY = Math.max(1, maxY - minY);
+          const toX = (d: number) => padL + (d / maxD) * plotW;
+          const toY = (y: number) => padT + ((maxY - y) / spanY) * plotH;
+          const pathD = curve
+            .map((p, idx) => `${idx === 0 ? 'M' : 'L'}${toX(p.d).toFixed(1)},${toY(p.y).toFixed(1)}`)
+            .join(' ');
+          const hovered = sorHoverIdx !== null && curve[sorHoverIdx] ? curve[sorHoverIdx] : null;
+
+          return (
+            <div className="space-y-4 text-xs">
+              {/* Carcaça da Mini TV */}
+              <div className="rounded-2xl border-2 border-slate-700 bg-[#050a14] p-3 shadow-2xl space-y-2.5">
+                <div className="flex items-center justify-between gap-2 flex-wrap px-1">
+                  <div className="flex items-center gap-2 text-sky-300 font-bold">
+                    <Tv className="w-4 h-4" />
+                    <span>OTDR TRACE VIEWER · {summary.version || 'SR-4731'}</span>
+                  </div>
+                  <div className="flex items-center gap-3 text-[11px] text-emerald-300 font-mono">
+                    <span>λ {summary.wavelength || '-'}</span>
+                    <span>Alcance: {summary.range_km || '-'}</span>
+                    <span>Pulso: {summary.pulse_width_ns || '-'}</span>
+                    <span>Perda: {summary.total_loss_db || '-'}</span>
+                  </div>
+                </div>
+
+                {curve.length > 1 ? (
+                  <div className="relative rounded-xl bg-[#02060d] border border-emerald-500/25 overflow-hidden">
+                    <svg
+                      viewBox={`0 0 ${w} ${h}`}
+                      className="w-full h-auto block select-none"
+                      onMouseMove={(e) => {
+                        const rect = e.currentTarget.getBoundingClientRect();
+                        const relX = ((e.clientX - rect.left) / rect.width) * w;
+                        const targetD = ((relX - padL) / plotW) * maxD;
+                        if (targetD < 0 || targetD > maxD) {
+                          setSorHoverIdx(null);
+                          return;
+                        }
+                        let best = 0;
+                        let bestDiff = Infinity;
+                        for (let i = 0; i < curve.length; i++) {
+                          const diff = Math.abs(curve[i].d - targetD);
+                          if (diff < bestDiff) {
+                            bestDiff = diff;
+                            best = i;
+                          }
+                        }
+                        setSorHoverIdx(best);
+                      }}
+                      onMouseLeave={() => setSorHoverIdx(null)}
+                    >
+                      {/* Grade do osciloscópio */}
+                      {[0, 0.25, 0.5, 0.75, 1].map((frac, i) => {
+                        const gy = padT + frac * plotH;
+                        const yVal = maxY - frac * spanY;
+                        return (
+                          <g key={`gy-${i}`}>
+                            <line x1={padL} y1={gy} x2={w - padR} y2={gy} stroke="#1e293b" strokeDasharray="3 3" />
+                            <text x={padL - 6} y={gy + 3} textAnchor="end" fontSize="9" fill="#64748b">
+                              {yVal.toFixed(1)}
+                            </text>
+                          </g>
+                        );
+                      })}
+                      {[0, 0.2, 0.4, 0.6, 0.8, 1].map((frac, i) => {
+                        const gx = padL + frac * plotW;
+                        const dVal = frac * maxD;
+                        return (
+                          <g key={`gx-${i}`}>
+                            <line x1={gx} y1={padT} x2={gx} y2={h - padB} stroke="#1e293b" strokeDasharray="3 3" />
+                            <text x={gx} y={h - 10} textAnchor="middle" fontSize="9" fill="#64748b">
+                              {dVal.toFixed(2)} km
+                            </text>
+                          </g>
+                        );
+                      })}
+
+                      {/* Marcadores de Eventos */}
+                      {events.map((ev: any, idx: number) => {
+                        const ex = toX(Number(ev.distancia_km || 0));
+                        if (ex < padL || ex > w - padR) return null;
+                        return (
+                          <g key={`ev-${idx}`}>
+                            <line x1={ex} y1={padT} x2={ex} y2={h - padB} stroke="#f59e0b" strokeOpacity="0.45" strokeDasharray="2 2" />
+                            <text x={ex} y={padT + 10} textAnchor="middle" fontSize="8.5" fontWeight="bold" fill="#fbbf24">
+                              #{ev.evento}
+                            </text>
+                          </g>
+                        );
+                      })}
+
+                      {/* Curva OTDR */}
+                      <path d={pathD} fill="none" stroke="#22d3ee" strokeWidth="1.8" strokeLinejoin="round" />
+
+                      {/* Crosshair */}
+                      {hovered && (
+                        <g>
+                          <line x1={toX(hovered.d)} y1={padT} x2={toX(hovered.d)} y2={h - padB} stroke="#38bdf8" strokeOpacity="0.6" />
+                          <circle cx={toX(hovered.d)} cy={toY(hovered.y)} r="4" fill="#38bdf8" stroke="#ffffff" strokeWidth="1.5" />
+                        </g>
+                      )}
+                    </svg>
+                    {hovered && (
+                      <div className="px-3 py-1.5 bg-slate-900/90 border-t border-white/10 text-[11px] font-mono text-sky-300 flex items-center justify-between">
+                        <span>Cursor: {hovered.d.toFixed(3)} km</span>
+                        <span>Nível relativo: {hovered.y.toFixed(2)} dB</span>
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div className="py-10 text-center text-slate-400">
+                    Nenhuma amostra gráfica de curva encontrada neste arquivo .SOR.
+                  </div>
+                )}
+              </div>
+
+              {/* Tabela de Eventos do .SOR */}
+              {events.length > 0 && (
+                <div className="overflow-x-auto border border-white/10 rounded-xl">
+                  <table className="w-full text-left border-collapse text-[11px]">
+                    <thead>
+                      <tr className="bg-white/[0.05] text-slate-300 border-b border-white/10">
+                        <th className="py-2 px-2.5">Evento</th>
+                        <th className="py-2 px-2.5">Distância</th>
+                        <th className="py-2 px-2.5">Tipo</th>
+                        <th className="py-2 px-2.5">Perda</th>
+                        <th className="py-2 px-2.5">Refletância</th>
+                        <th className="py-2 px-2.5">Atenuação</th>
+                        <th className="py-2 px-2.5">Comentário</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {events.map((ev: any, idx: number) => (
+                        <tr key={idx} className="border-b border-white/5 hover:bg-white/[0.03]">
+                          <td className="py-1.5 px-2.5 font-mono font-bold text-amber-300">#{ev.evento}</td>
+                          <td className="py-1.5 px-2.5 font-mono">{ev.distancia}</td>
+                          <td className="py-1.5 px-2.5">{ev.tipo}</td>
+                          <td className="py-1.5 px-2.5 font-mono">{ev.perda_db}</td>
+                          <td className="py-1.5 px-2.5 font-mono">{ev.refletancia_db}</td>
+                          <td className="py-1.5 px-2.5 font-mono">{ev.atenuacao_db_km}</td>
+                          <td className="py-1.5 px-2.5 text-slate-400">{ev.comentario || '-'}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </div>
           );
         })()}
