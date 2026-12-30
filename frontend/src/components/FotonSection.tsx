@@ -53,6 +53,27 @@ interface FotonResponse {
   rows: FotonRow[];
 }
 
+const MONTH_FULL_NAMES: Record<string, string> = {
+  jan: 'Janeiro',
+  fev: 'Fevereiro',
+  mar: 'Março',
+  abr: 'Abril',
+  mai: 'Maio',
+  jun: 'Junho',
+  jul: 'Julho',
+  ago: 'Agosto',
+  set: 'Setembro',
+  out: 'Outubro',
+  nov: 'Novembro',
+  dez: 'Dezembro',
+};
+
+function formatMesFecomFull(mes: string): string {
+  const m = String(mes || '').trim().toLowerCase().match(/^([a-zç]{3})-(\d{2})$/);
+  if (!m) return mes;
+  return `${MONTH_FULL_NAMES[m[1]] || m[1]}/${m[2]}`;
+}
+
 export default function FotonSection() {
   const [data, setData] = useState<FotonResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -145,6 +166,11 @@ export default function FotonSection() {
     return filtered.length > 0 ? filtered : allMeses;
   }, [data, ano]);
 
+  const latestMesFull = useMemo(() => {
+    const first = visibleMesesForYear[0] || data?.meses_fecom?.[0] || '';
+    return first ? formatMesFecomFull(first) : '';
+  }, [visibleMesesForYear, data]);
+
   return (
     <div className="space-y-5">
       {/* Header info + Export */}
@@ -154,9 +180,17 @@ export default function FotonSection() {
             <Zap className="w-5 h-5" />
           </div>
           <div>
-            <h2 className="text-base font-extrabold text-white">
-              Relatório FOTON (Base RAL) — <span className="text-amber-400">Validação DWDM</span>
-            </h2>
+            <div className="flex items-center gap-2 flex-wrap">
+              <h2 className="text-base font-extrabold text-white">
+                Relatório FOTON (Base RAL) — <span className="text-amber-400">Validação DWDM</span>
+              </h2>
+              {latestMesFull && (
+                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-extrabold bg-indigo-500/15 border border-indigo-400/35 text-indigo-300">
+                  <Calendar className="w-3 h-3" />
+                  {latestMesFull}
+                </span>
+              )}
+            </div>
             <p className="text-xs text-neutral-400 mt-0.5">
               {data?.has_file
                 ? `Fonte: Base de Dados → RAL (${data.filename}) · ${data.total_base} registro(s) · "Recuperou? Mediu? Validou no Fóton."`

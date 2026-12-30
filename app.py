@@ -32519,8 +32519,8 @@ def api_get_relatorio_foton():
         meses_fecom = sorted({r["mes_fecom"] for r in base_rows if r["mes_fecom"]}, key=_foton_month_sort_key, reverse=True)
         subclusters = sorted({r["subcluster"] for r in base_rows if r["subcluster"]})
 
-        # Gráfico mensal considera Ano + SubCluster + Busca (sem restringir pelo filtro de Mês Fecom para mostrar evolução mensal)
-        chart_rows = _foton_filter_rows(base_rows, marks_map, ano=ano, meses=None, subcluster=subcluster, foton_filter="", search=search)
+        # Gráfico mensal considera Ano + Meses Fecom selecionados + SubCluster + Busca
+        chart_rows = _foton_filter_rows(base_rows, marks_map, ano=ano, meses=meses, subcluster=subcluster, foton_filter="", search=search)
         chart_map = {}
         for r in chart_rows:
             mk = r["mes_fecom"] or "Sem mês"
