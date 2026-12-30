@@ -154,10 +154,12 @@ export default function FotonSection() {
             <Zap className="w-5 h-5" />
           </div>
           <div>
-            <h2 className="text-base font-extrabold text-white">Relatório FOTON (Base RAL)</h2>
+            <h2 className="text-base font-extrabold text-white">
+              Relatório FOTON (Base RAL) — <span className="text-amber-400">Validação DWDM</span>
+            </h2>
             <p className="text-xs text-neutral-400 mt-0.5">
               {data?.has_file
-                ? `Fonte: Base de Dados → RAL (${data.filename}) · ${data.total_base} registro(s)`
+                ? `Fonte: Base de Dados → RAL (${data.filename}) · ${data.total_base} registro(s) · "Recuperou? Mediu? Validou no Fóton."`
                 : 'Nenhuma planilha RAL encontrada na aba Base de Dados.'}
             </p>
           </div>
@@ -188,34 +190,46 @@ export default function FotonSection() {
       )}
 
       {/* Summary Cards */}
-      {data && (
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-          <Card className="p-4">
-            <div className="text-[11px] font-semibold uppercase tracking-wider text-neutral-400">
-              Registros Filtrados
-            </div>
-            <div className="text-2xl font-extrabold text-white mt-1">{data.summary.total}</div>
-          </Card>
-          <Card className="p-4 border-emerald-500/30">
-            <div className="text-[11px] font-semibold uppercase tracking-wider text-emerald-400">
-              FOTON = SIM
-            </div>
-            <div className="text-2xl font-extrabold text-emerald-400 mt-1">{data.summary.sim}</div>
-          </Card>
-          <Card className="p-4 border-red-500/30">
-            <div className="text-[11px] font-semibold uppercase tracking-wider text-red-400">
-              FOTON = NÃO
-            </div>
-            <div className="text-2xl font-extrabold text-red-400 mt-1">{data.summary.nao}</div>
-          </Card>
-          <Card className="p-4 border-amber-500/30">
-            <div className="text-[11px] font-semibold uppercase tracking-wider text-amber-400">
-              Sem Marcação
-            </div>
-            <div className="text-2xl font-extrabold text-amber-400 mt-1">{data.summary.pendente}</div>
-          </Card>
-        </div>
-      )}
+      {data && (() => {
+        const pctValidado =
+          data.summary.total > 0
+            ? ((data.summary.sim / data.summary.total) * 100).toFixed(1)
+            : '0.0';
+        return (
+          <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+            <Card className="p-4">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-neutral-400">
+                Registros Filtrados
+              </div>
+              <div className="text-2xl font-extrabold text-white mt-1">{data.summary.total}</div>
+            </Card>
+            <Card className="p-4 border-emerald-500/30">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-emerald-400">
+                FOTON = SIM
+              </div>
+              <div className="text-2xl font-extrabold text-emerald-400 mt-1">{data.summary.sim}</div>
+            </Card>
+            <Card className="p-4 border-red-500/30">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-red-400">
+                FOTON = NÃO
+              </div>
+              <div className="text-2xl font-extrabold text-red-400 mt-1">{data.summary.nao}</div>
+            </Card>
+            <Card className="p-4 border-amber-500/30">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-amber-400">
+                Sem Marcação
+              </div>
+              <div className="text-2xl font-extrabold text-amber-400 mt-1">{data.summary.pendente}</div>
+            </Card>
+            <Card className="p-4 border-indigo-500/35 col-span-2 lg:col-span-1">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-indigo-400">
+                % Validado Fóton
+              </div>
+              <div className="text-2xl font-extrabold text-indigo-300 mt-1">{pctValidado}%</div>
+            </Card>
+          </div>
+        );
+      })()}
 
       {/* Gráfico Mensal FOTON */}
       {data && data.monthly_chart.length > 0 && (
