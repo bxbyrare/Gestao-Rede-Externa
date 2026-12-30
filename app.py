@@ -32286,6 +32286,396 @@ def api_delete_c4_controle_photo(photo_id):
             except Exception: pass
 
 
+# ==============================================================================
+# RELATÓRIO -> FOTON (BASE RAL -> MÊS FECOM / ANO / MARCAÇÃO SIM/NÃO / GRÁFICO)
+# ==============================================================================
+_FOTON_TABLE_READY = False
+_FOTON_PARSE_CACHE = {"sig": None, "rows": [], "has_desig2": False, "filename": ""}
+
+
+def _ensure_relatorio_foton_table(cur):
+    global _FOTON_TABLE_READY
+    if _FOTON_TABLE_READY:
+        return
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS relatorio_foton_marks (
+            id SERIAL PRIMARY KEY,
+            row_key VARCHAR(255) UNIQUE NOT NULL,
+            foton_answer VARCHAR(10) NOT NULL DEFAULT '',
+            updated_by VARCHAR(150) NOT NULL DEFAULT '',
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        );
+    """)
+    _FOTON_TABLE_READY = True
+
+
+def _foton_fmt_cell(val):
+    if val is None:
+        return ""
+    if isinstance(val, datetime.datetime):
+        return val.strftime("%d/%m/%Y %H:%M")
+    if isinstance(val, datetime.date):
+        return val.strftime("%d/%m/%Y")
+    return str(val).strip()
+
+
+def _foton_extract_year(ano_raw, mes_fecom, data_abertura):
+    s = str(ano_raw or "").strip()
+    m4 = re.search(r"(20\d{2}|19\d{2})", s)
+    if m4:
+        return m4.group(1)
+    mf = str(mes_fecom or "").strip()
+    m2 = re.search(r"-(\d{2})$", mf)
+    if m2:
+        return f"20{m2.group(1)}"
+    da = str(data_abertura or "").strip()
+    md = re.search(r"(20\d{2})", da)
+    if md:
+        return md.group(1)
+    return ""
+
+
+def _foton_month_sort_key(mes_str):
+    s = str(mes_str or "").strip().lower()
+    m = re.match(r"^([a-zç]{3})-(\d{2})$", s)
+    if m and m.group(1) in _IND_RAL_MONTH_NAMES:
+        return (2000 + int(m.group(2)), _IND_RAL_MONTH_NAMES.index(m.group(1)) + 1, s)
+    return (9999, 99, s)
+
+
+def _foton_load_ral_rows():
+    raw_bytes, filename = _sgo_read_base_slot_bytes("relatorio_ral")
+    if not raw_bytes:
+        return [], False, ""
+
+    import hashlib as _hl
+    sig = f"{filename}:{len(raw_bytes)}:{_hl.sha256(raw_bytes).hexdigest()}"
+    if _FOTON_PARSE_CACHE.get("sig") == sig:
+        return _FOTON_PARSE_CACHE["rows"], _FOTON_PARSE_CACHE["has_desig2"], _FOTON_PARSE_CACHE["filename"]
+
+    fname = (filename or "").lower()
+    raw_table = []
+
+    if fname.endswith((".csv", ".txt", ".tsv")):
+        text = _decode_wfc_csv_bytes(raw_bytes)
+        lines = [ln for ln in text.splitlines() if ln.strip()]
+        if lines:
+            sample = "\n".join(lines[:5])
+            delim = "\t" if fname.endswith(".tsv") else (";" if sample.count(";") >= sample.count(",") else ",")
+            raw_table = list(csv.reader(io.StringIO(text), delimiter=delim))
+    elif fname.endswith((".xlsx", ".xlsm")):
+        import openpyxl
+        wb = openpyxl.load_workbook(io.BytesIO(raw_bytes), read_only=True, data_only=True)
+        try:
+            ws = wb.active
+            for sname in wb.sheetnames:
+                if "analitico" in _dim_norm(sname):
+                    ws = wb[sname]
+                    break
+            for row in ws.iter_rows(values_only=True):
+                raw_table.append(list(row))
+        finally:
+            wb.close()
+
+    header_idx = None
+    col_map = {}
+    desig_indices = []
+    for r_i, row in enumerate(raw_table[:30]):
+        vals = [_foton_fmt_cell(c) for c in row]
+        if not any(vals):
+            continue
+        norms = [_dim_norm(v) for v in vals]
+        idx_ral = next((i for i, n in enumerate(norms) if n in ("ralano", "ral ano", "ral_ano")), None)
+        idx_mes = next((i for i, n in enumerate(norms) if n in ("mes fecom", "mes_fecom", "fecom")), None)
+        if idx_ral is not None or idx_mes is not None:
+            header_idx = r_i
+            desig_indices = [i for i, n in enumerate(norms) if n in ("designacao", "designacao_ref", "circuito")]
+            col_map = {
+                "ral_ano": idx_ral if idx_ral is not None else next((i for i, n in enumerate(norms) if "ral" in n), None),
+                "data_de_abertura": next((i for i, n in enumerate(norms) if n == "data de abertura"), None),
+                "data_abertura": next((i for i, n in enumerate(norms) if n == "data abertura"), None),
+                "mes_fecom": idx_mes,
+                "subcluster": next((i for i, n in enumerate(norms) if n in ("subcluster", "sub cluster", "sub_cluster")), None),
+                "ano": next((i for i, n in enumerate(norms) if n == "ano"), None),
+            }
+            if col_map["data_de_abertura"] is None:
+                col_map["data_de_abertura"] = col_map["data_abertura"]
+            if col_map["data_abertura"] is None:
+                col_map["data_abertura"] = col_map["data_de_abertura"]
+            break
+
+    parsed = []
+    has_desig2 = len(desig_indices) > 1
+    if header_idx is not None:
+        seen_keys = {}
+        for r_i, row in enumerate(raw_table[header_idx + 1:], start=1):
+            rlen = len(row)
+            def _get(idx):
+                return _foton_fmt_cell(row[idx]) if (idx is not None and idx < rlen) else ""
+
+            ral_ano = _get(col_map.get("ral_ano"))
+            desig1 = _get(desig_indices[0]) if len(desig_indices) >= 1 else ""
+            desig2 = _get(desig_indices[1]) if len(desig_indices) >= 2 else ""
+            data_de_ab = _get(col_map.get("data_de_abertura"))
+            data_ab = _get(col_map.get("data_abertura"))
+            mes_raw = _get(col_map.get("mes_fecom"))
+            subcluster = _get(col_map.get("subcluster"))
+            ano_raw = _get(col_map.get("ano"))
+
+            if not any((ral_ano, desig1, data_de_ab, data_ab, mes_raw, subcluster)):
+                continue
+
+            mes_norm = _ind_parse_fecom_month_key(mes_raw) or mes_raw.lower()
+            ano_val = _foton_extract_year(ano_raw, mes_norm, data_de_ab or data_ab)
+
+            base_key = f"{ral_ano}|{desig1}|{data_de_ab or data_ab}"[:230]
+            if not base_key.strip("|"):
+                base_key = f"row_{r_i}"
+            cnt = seen_keys.get(base_key, 0) + 1
+            seen_keys[base_key] = cnt
+            row_key = base_key if cnt == 1 else f"{base_key[:215]}#{cnt}"
+
+            parsed.append({
+                "row_key": row_key,
+                "ral_ano": ral_ano,
+                "designacao": desig1,
+                "designacao_2": desig2,
+                "data_de_abertura": data_de_ab,
+                "mes_fecom": mes_norm,
+                "data_abertura": data_ab,
+                "subcluster": subcluster,
+                "ano": ano_val,
+            })
+
+    _FOTON_PARSE_CACHE["sig"] = sig
+    _FOTON_PARSE_CACHE["rows"] = parsed
+    _FOTON_PARSE_CACHE["has_desig2"] = has_desig2
+    _FOTON_PARSE_CACHE["filename"] = filename or ""
+    return parsed, has_desig2, (filename or "")
+
+
+def _foton_filter_rows(rows, marks_map, ano="", meses=None, subcluster="", foton_filter="", search=""):
+    meses_set = {m.strip().lower() for m in (meses or []) if m.strip()}
+    q = (search or "").strip().lower()
+    ano_q = (ano or "").strip()
+    sub_q = (subcluster or "").strip().lower()
+    fot_q = (foton_filter or "").strip().upper()
+
+    out = []
+    for r in rows:
+        ans = marks_map.get(r["row_key"], "")
+        if ano_q and ano_q.upper() != "TODOS" and r["ano"] != ano_q:
+            continue
+        if meses_set and r["mes_fecom"].lower() not in meses_set:
+            continue
+        if sub_q and sub_q != "todos" and r["subcluster"].lower() != sub_q:
+            continue
+        if fot_q and fot_q != "TODOS":
+            if fot_q == "PENDENTE" and ans != "":
+                continue
+            elif fot_q in ("SIM", "NÃO", "NAO"):
+                expected = "NÃO" if fot_q == "NAO" else fot_q
+                if ans != expected:
+                    continue
+        if q:
+            hay = " ".join((
+                r["ral_ano"], r["designacao"], r["designacao_2"],
+                r["data_de_abertura"], r["mes_fecom"], r["data_abertura"],
+                r["subcluster"], r["ano"], ans
+            )).lower()
+            if q not in hay:
+                continue
+        out.append({**r, "foton": ans})
+    return out
+
+
+@app.route('/api/relatorio/foton', methods=['GET'], strict_slashes=False)
+@login_required
+def api_get_relatorio_foton():
+    conn = None
+    cur = None
+    try:
+        ano = (request.args.get("ano") or "").strip()
+        mes_raw = (request.args.get("mes_fecom") or "").strip()
+        meses = [m.strip() for m in re.split(r"[;,]+", mes_raw) if m.strip()] if mes_raw else []
+        subcluster = (request.args.get("subcluster") or "").strip()
+        foton_filter = (request.args.get("foton") or "").strip()
+        search = (request.args.get("search") or "").strip()
+        try:
+            limit = min(5000, max(50, int(request.args.get("limit") or 500)))
+        except (ValueError, TypeError):
+            limit = 500
+
+        base_rows, has_desig2, filename = _foton_load_ral_rows()
+
+        conn = get_db()
+        cur = conn.cursor()
+        _ensure_relatorio_foton_table(cur)
+        conn.commit()
+        cur.execute("SELECT row_key, foton_answer FROM relatorio_foton_marks;")
+        marks_map = {r["row_key"]: (r.get("foton_answer") or "") for r in (cur.fetchall() or [])}
+
+        anos = sorted({r["ano"] for r in base_rows if r["ano"]}, reverse=True)
+        meses_fecom = sorted({r["mes_fecom"] for r in base_rows if r["mes_fecom"]}, key=_foton_month_sort_key, reverse=True)
+        subclusters = sorted({r["subcluster"] for r in base_rows if r["subcluster"]})
+
+        # Gráfico mensal considera Ano + SubCluster + Busca (sem restringir pelo filtro de Mês Fecom para mostrar evolução mensal)
+        chart_rows = _foton_filter_rows(base_rows, marks_map, ano=ano, meses=None, subcluster=subcluster, foton_filter="", search=search)
+        chart_map = {}
+        for r in chart_rows:
+            mk = r["mes_fecom"] or "Sem mês"
+            if mk not in chart_map:
+                chart_map[mk] = {"mes": mk, "sim": 0, "nao": 0, "pendente": 0, "total": 0}
+            chart_map[mk]["total"] += 1
+            if r["foton"] == "SIM":
+                chart_map[mk]["sim"] += 1
+            elif r["foton"] == "NÃO":
+                chart_map[mk]["nao"] += 1
+            else:
+                chart_map[mk]["pendente"] += 1
+        monthly_chart = [chart_map[k] for k in sorted(chart_map.keys(), key=_foton_month_sort_key)]
+
+        filtered = _foton_filter_rows(base_rows, marks_map, ano=ano, meses=meses, subcluster=subcluster, foton_filter=foton_filter, search=search)
+        summary = {
+            "total": len(filtered),
+            "sim": sum(1 for r in filtered if r["foton"] == "SIM"),
+            "nao": sum(1 for r in filtered if r["foton"] == "NÃO"),
+            "pendente": sum(1 for r in filtered if not r["foton"]),
+        }
+
+        return jsonify({
+            "has_file": bool(filename),
+            "filename": filename,
+            "has_desig2": has_desig2,
+            "total_base": len(base_rows),
+            "total_filtered": len(filtered),
+            "summary": summary,
+            "anos": anos,
+            "meses_fecom": meses_fecom,
+            "subclusters": subclusters,
+            "monthly_chart": monthly_chart,
+            "rows": filtered[:limit],
+        }), 200
+    except Exception as e:
+        print("[RELATORIO FOTON GET ERROR]", e)
+        return jsonify({"error": "Erro ao carregar relatório FOTON."}), 500
+    finally:
+        if cur:
+            try: cur.close()
+            except Exception: pass
+        if conn:
+            try: conn.close()
+            except Exception: pass
+
+
+@app.route('/api/relatorio/foton/mark', methods=['PUT', 'POST'], strict_slashes=False)
+@login_required
+def api_mark_relatorio_foton():
+    data = request.get_json(silent=True) or {}
+    row_key = str(data.get("row_key") or "").strip()[:255]
+    raw_ans = str(data.get("foton") or "").strip().upper()
+    if raw_ans == "NAO":
+        raw_ans = "NÃO"
+    if raw_ans not in ("SIM", "NÃO", ""):
+        return jsonify({"error": "Valor inválido para FOTON (use SIM, NÃO ou vazio)."}), 400
+    if not row_key:
+        return jsonify({"error": "Informe row_key."}), 400
+
+    who = (session.get("user_name") or session.get("username") or "Operador").strip()[:150]
+    now_brt = _grafana_now_brt()
+    conn = None
+    cur = None
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        _ensure_relatorio_foton_table(cur)
+        if raw_ans == "":
+            cur.execute("DELETE FROM relatorio_foton_marks WHERE row_key = %s;", (row_key,))
+        else:
+            cur.execute("""
+                INSERT INTO relatorio_foton_marks (row_key, foton_answer, updated_by, updated_at)
+                VALUES (%s, %s, %s, %s)
+                ON CONFLICT (row_key) DO UPDATE SET
+                    foton_answer = EXCLUDED.foton_answer,
+                    updated_by = EXCLUDED.updated_by,
+                    updated_at = EXCLUDED.updated_at;
+            """, (row_key, raw_ans, who, now_brt))
+        conn.commit()
+        return jsonify({"success": True, "row_key": row_key, "foton": raw_ans}), 200
+    except Exception as e:
+        if conn:
+            try: conn.rollback()
+            except Exception: pass
+        print("[RELATORIO FOTON MARK ERROR]", e)
+        return jsonify({"error": "Erro ao salvar marcação FOTON."}), 500
+    finally:
+        if cur:
+            try: cur.close()
+            except Exception: pass
+        if conn:
+            try: conn.close()
+            except Exception: pass
+
+
+@app.route('/api/relatorio/foton/export', methods=['GET'], strict_slashes=False)
+@login_required
+def api_export_relatorio_foton():
+    conn = None
+    cur = None
+    try:
+        ano = (request.args.get("ano") or "").strip()
+        mes_raw = (request.args.get("mes_fecom") or "").strip()
+        meses = [m.strip() for m in re.split(r"[;,]+", mes_raw) if m.strip()] if mes_raw else []
+        subcluster = (request.args.get("subcluster") or "").strip()
+        foton_filter = (request.args.get("foton") or "").strip()
+        search = (request.args.get("search") or "").strip()
+
+        base_rows, has_desig2, _ = _foton_load_ral_rows()
+        conn = get_db()
+        cur = conn.cursor()
+        _ensure_relatorio_foton_table(cur)
+        conn.commit()
+        cur.execute("SELECT row_key, foton_answer FROM relatorio_foton_marks;")
+        marks_map = {r["row_key"]: (r.get("foton_answer") or "") for r in (cur.fetchall() or [])}
+
+        filtered = _foton_filter_rows(base_rows, marks_map, ano=ano, meses=meses, subcluster=subcluster, foton_filter=foton_filter, search=search)
+
+        buf = io.StringIO()
+        writer = csv.writer(buf, delimiter=";")
+        headers = ["RalAno", "Designação", "Data de Abertura", "Mês Fecom", "Data Abertura", "SubCluster"]
+        if has_desig2:
+            headers.append("Designação 2")
+        headers.extend(["Ano", "FOTON"])
+        writer.writerow(headers)
+
+        for r in filtered:
+            line = [
+                r["ral_ano"], r["designacao"], r["data_de_abertura"],
+                r["mes_fecom"], r["data_abertura"], r["subcluster"],
+            ]
+            if has_desig2:
+                line.append(r["designacao_2"])
+            line.extend([r["ano"], r["foton"] or ""])
+            writer.writerow(line)
+
+        csv_bytes = ("\ufeff" + buf.getvalue()).encode("utf-8")
+        return Response(
+            csv_bytes,
+            mimetype="text/csv; charset=utf-8",
+            headers={"Content-Disposition": 'attachment; filename="relatorio_foton.csv"'},
+        )
+    except Exception as e:
+        print("[RELATORIO FOTON EXPORT ERROR]", e)
+        return jsonify({"error": "Erro ao exportar CSV do FOTON."}), 500
+    finally:
+        if cur:
+            try: cur.close()
+            except Exception: pass
+        if conn:
+            try: conn.close()
+            except Exception: pass
+
+
 if __name__ == '__main__':
     port = int(os.environ.get("PORT", 5000))
     print(f"[BOOT] Servidor Claro Gestao iniciado na porta {port} em tempo recorde!", flush=True)

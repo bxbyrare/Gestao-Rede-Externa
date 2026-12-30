@@ -26,10 +26,12 @@ import {
   TrendingUp,
   Users,
   X,
+  Zap,
 } from 'lucide-react';
 import { api, ApiError } from '../api/client';
 import { Button, Card, Input, PageHeader, Select } from '../components/ui';
 import AnopSection from '../components/AnopSection';
+import FotonSection from '../components/FotonSection';
 import { hasPermission, useAuth } from '../state/AuthContext';
 
 interface WfcUploadMeta {
@@ -616,7 +618,7 @@ export default function RelatorioPage() {
   const canUpload = hasPermission(user, 'relatorio.create') || hasPermission(user, 'relatorio.edit');
   const canEdit = hasPermission(user, 'relatorio.edit') || hasPermission(user, 'relatorio.create');
 
-  const [reportTab, setReportTab] = useState<'wfc' | 'dimensionamento' | 'anop' | 'bfm'>('wfc');
+  const [reportTab, setReportTab] = useState<'wfc' | 'dimensionamento' | 'anop' | 'bfm' | 'foton'>('wfc');
   const [wfcView, setWfcView] = useState<'graficos' | 'base'>('graficos');
   const [loading, setLoading] = useState(true);
   const [savingRowId, setSavingRowId] = useState<number | null>(null);
@@ -1224,6 +1226,18 @@ export default function RelatorioPage() {
             <TrendingUp className="w-4 h-4" />
             BFM
           </button>
+          <button
+            type="button"
+            onClick={() => setReportTab('foton')}
+            className={`px-5 py-2 rounded-xl text-sm font-bold transition-all flex items-center gap-2 cursor-pointer ${
+              reportTab === 'foton'
+                ? 'bg-red-500/15 text-red-400 border border-red-500/30'
+                : 'text-slate-400 hover:text-slate-200 hover:bg-white/[0.04]'
+            }`}
+          >
+            <Zap className="w-4 h-4" />
+            FOTON
+          </button>
         </div>
 
         {reportTab === 'wfc' && uploadMeta && (
@@ -1262,6 +1276,8 @@ export default function RelatorioPage() {
         <AnopSection />
       ) : reportTab === 'bfm' ? (
         <BfmReportTab />
+      ) : reportTab === 'foton' ? (
+        <FotonSection />
       ) : (
         <>
           {errorMsg && (
