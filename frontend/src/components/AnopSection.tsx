@@ -4,7 +4,9 @@ import {
   ArrowDown,
   ArrowUp,
   ArrowUpDown,
+  Check,
   CheckCircle2,
+  Copy,
   Brain,
   Download,
   FileText,
@@ -127,7 +129,33 @@ export default function AnopSection() {
     value: string;
   } | null>(null);
   const [statusModal, setStatusModal] = useState<{ ticket: string; status: string } | null>(null);
+  const [copiedTicketId, setCopiedTicketId] = useState<number | null>(null);
   const txtFileRef = useRef<HTMLInputElement | null>(null);
+
+  function extractSirTicketNumber(ref: string): string {
+    const beforeSlash = String(ref || '').split('/')[0];
+    const match = beforeSlash.match(/\d{4,}/);
+    return match ? match[0] : beforeSlash.replace(/\D+/g, '');
+  }
+
+  async function handleCopySirTicket(rowId: number, ref: string) {
+    const digits = extractSirTicketNumber(ref);
+    if (!digits) return;
+    try {
+      await navigator.clipboard.writeText(digits);
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = digits;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+    }
+    setCopiedTicketId(rowId);
+    window.setTimeout(() => {
+      setCopiedTicketId((prev) => (prev === rowId ? null : prev));
+    }, 1800);
+  }
 
   function syncDrafts(list: AnopRecord[]) {
     const next: Record<number, { responsabilidade: string; nota_rede_externa: string; acao: string; analise_at_bkb: string; nota_at_bkb: string }> = {};
@@ -721,7 +749,31 @@ export default function AnopSection() {
                   return (
                     <tr key={r.id} className="hover:bg-white/[0.02] align-middle h-11">
                       <td className="py-2 px-3 whitespace-nowrap font-mono font-semibold text-amber-300" title={r.designacao || ''}>
-                        {r.referencia || '-'}
+                        {(() => {
+                          const sirDigits = extractSirTicketNumber(r.referencia || '');
+                          return (
+                            <div className="inline-flex items-center gap-1.5">
+                              <span>{r.referencia || '-'}</span>
+                              {sirDigits && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleCopySirTicket(r.id, r.referencia || '')}
+                                  title={`Copiar apenas o número para consulta no SIR: ${sirDigits}`}
+                                  className="p-1 rounded-md hover:bg-white/10 text-slate-400 hover:text-emerald-300 transition cursor-pointer shrink-0"
+                                >
+                                  {copiedTicketId === r.id ? (
+                                    <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-emerald-400">
+                                      <Check className="w-3.5 h-3.5" />
+                                      {sirDigits}
+                                    </span>
+                                  ) : (
+                                    <Copy className="w-3.5 h-3.5" />
+                                  )}
+                                </button>
+                              )}
+                            </div>
+                          );
+                        })()}
                       </td>
                       <td className="py-2 px-3 text-center font-mono font-bold text-red-300 tabular-nums">
                         {r.impacto_ral}
