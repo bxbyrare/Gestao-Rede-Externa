@@ -1312,6 +1312,10 @@ function RouteDetail({ route, onBack }: { route: RouteItem; onBack: () => void }
   const [subOtdrLoadingId, setSubOtdrLoadingId] = useState<number | null>(null);
   const [subOtdrResult, setSubOtdrResult] = useState<any>(null);
   const [showSubOtdrModal, setShowSubOtdrModal] = useState(false);
+  const [fotonLoadingId, setFotonLoadingId] = useState<number | null>(null);
+  const [fotonResult, setFotonResult] = useState<{ file: RouteFile; data: any } | null>(null);
+  const [showFotonModal, setShowFotonModal] = useState(false);
+  const [copiedFoton, setCopiedFoton] = useState(false);
   const [copiedSubOtdrKey, setCopiedSubOtdrKey] = useState<'issues' | 'table' | null>(null);
 
   function copySubOtdrClipboard(key: 'issues' | 'table', text: string) {
@@ -1368,6 +1372,148 @@ function RouteDetail({ route, onBack }: { route: RouteItem; onBack: () => void }
       ].join('\t')
     );
     copySubOtdrClipboard('table', [header, ...body].join('\n'));
+  }
+
+  async function analyzeRouteFoton(f: RouteFile) {
+    setFotonLoadingId(f.id);
+    try {
+      const fileResp = await fetch(`/uploads/${f.filepath}`, { credentials: 'include' });
+      if (!fileResp.ok) throw new Error('Não foi possível baixar o PDF da rota.');
+      const blob = await fileResp.blob();
+      const fd = new FormData();
+      fd.append('file', blob, f.filename);
+      const res = await fetch('/api/rotas/analyze-otdr', {
+        method: 'POST',
+        body: fd,
+        credentials: 'include',
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        alert(data?.error || 'Erro ao gerar parecer Fóton.');
+        return;
+      }
+      setFotonResult({ file: f, data });
+      setShowFotonModal(true);
+    } catch (err: any) {
+      alert(err?.message || 'Falha ao gerar parecer Fóton.');
+    } finally {
+      setFotonLoadingId(null);
+    }
+  }
+
+  function evaluateFotonReport(payload: { file: RouteFile; data: any } | null) {
+    if (!payload) return null;
+    const { file, data } = payload;
+    const measurements: any[] = data?.measurements || [];
+    const issues: string[] = data?.attenuation_issues || [];
+    const changes: string[] = data?.cable_change_points || [];
+
+    const criticalEvents = measurements.filter((m) =>
+      String(m.status || '').toLowerCase().includes('crítica'),
+    );
+    const highEvents = measurements.filter(
+      (m) =>
+        String(m.status || '').toLowerCase().includes('alta') ||
+        String(m.status || '').toLowerCase().includes('degradado'),
+    );
+    const reflEvents = changes.filter((c) => c.toLowerCase().includes('reflex'));
+
+    let status: 'APROVADO' | 'APROVADO COM PLANO DE MELHORIA' | 'REPROVADO' = 'APROVADO';
+    let risk: 'Baixo' | 'Médio' | 'Alto' = 'Baixo';
+    let viability = 'Fibra apta ao transporte DWDM dentro dos critérios ópticos recomendados.';
+    const plan: string[] = [];
+
+    if (criticalEvents.length > 0) {
+      status = 'REPROVADO';
+      risk = 'Alto';
+      viability =
+        'Trecho com risco elevado para transporte DWDM. Recuperação deve permanecer aberta até correção e nova medição OTDR.';
+      plan.push('Refazer emendas/fusões nos eventos críticos apontados (> 0,75 dB) e limpar/inspecionar conectores.');
+      plan.push('Executar novas medições OTDR nos dois sentidos (A → B e B → A) após saneamento.');
+    } else if (highEvents.length > 0 || issues.length > 0 || reflEvents.length > 0) {
+      status = 'APROVADO COM PLANO DE MELHORIA';
+      risk = 'Médio';
+      viability =
+        'Enlace operacional e viável para DWDM, porém possui pontos de atenção que exigem saneamento futuro.';
+      if (highEvents.length > 0) {
+        plan.push('Programar refusão preventiva nos eventos com atenuação acima de 0,30 dB ou trecho degradado.');
+      }
+      if (reflEvents.length > 0) {
+        plan.push('Verificar pontos com reflexão elevada (> -40 dB) — possível emenda mecânica ou conectorização.');
+      }
+    } else if (measurements.length === 0) {
+      status = 'APROVADO COM PLANO DE MELHORIA';
+      risk = 'Médio';
+      viability =
+        'PDF sem tabela numérica extraível automaticamente; validar visualmente a curva OTDR nos dois sentidos (A → B e B → A).';
+      plan.push('Anexar medição complementar com tabela de eventos legível, se aplicável.');
+    }
+
+    const routeLabel = route?.name || 'Rota';
+    const noteLines = [
+      'RELATÓRIO FÓTON — VALIDAÇÃO TÉCNICA DWDM',
+      `Rota: ${routeLabel}`,
+      `Arquivo: ${file.filename}`,
+      `Parecer: ${status}`,
+      `Viabilidade DWDM: ${viability}`,
+      `Risco Operacional: ${risk}`,
+      '',
+      'INVENTÁRIO DA MEDIÇÃO:',
+      `- Comprimento de onda: ${data?.summary?.wavelength || '-'}`,
+      `- Distância total: ${data?.summary?.total_distance || '-'}`,
+      `- Perda total: ${data?.summary?.total_loss || '-'}`,
+      `- Atenuação média: ${data?.summary?.avg_attenuation || '-'}`,
+      `- Eventos analisados: ${measurements.length}`,
+      ...(issues.length > 0 ? ['', 'EVENTOS RELEVANTES / EMENDAS CRÍTICAS:', ...issues.map((x) => `- ${x}`)] : []),
+      ...(changes.length > 0 ? ['', 'PONTOS DE REFLEXÃO / TROCA DE CABO:', ...changes.map((x) => `- ${x}`)] : []),
+      ...(plan.length > 0 ? ['', 'PLANO DE MELHORIA:', ...plan.map((x) => `- ${x}`)] : []),
+    ];
+
+    return {
+      status,
+      risk,
+      viability,
+      measurements,
+      issues,
+      changes,
+      plan,
+      noteText: noteLines.join('\n'),
+    };
+  }
+
+  async function handleCopyFotonNote(text: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+    }
+    setCopiedFoton(true);
+    window.setTimeout(() => setCopiedFoton(false), 1800);
+  }
+
+  function handlePrintFotonPdf(noteText: string, filename: string) {
+    const win = window.open('', '_blank', 'width=900,height=720');
+    if (!win) return;
+    const escaped = noteText
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+    win.document.write(`<!doctype html><html><head><title>Relatório Fóton — ${filename}</title>
+      <style>
+        body { font-family: Arial, sans-serif; padding: 32px; color: #111827; line-height: 1.5; }
+        h1 { font-size: 18px; margin-bottom: 12px; color: #0f172a; border-bottom: 2px solid #e20613; padding-bottom: 8px; }
+        pre { white-space: pre-wrap; font-family: Consolas, monospace; font-size: 12.5px; background: #f8fafc; padding: 16px; border-radius: 8px; border: 1px solid #cbd5e1; }
+      </style></head><body>
+      <h1>Parecer Técnico Fóton — Validação DWDM</h1>
+      <pre>${escaped}</pre>
+      <script>window.onload = function(){ window.print(); };</script>
+      </body></html>`);
+    win.document.close();
   }
 
   async function analyzeRoutePdf(f: RouteFile) {
@@ -1660,15 +1806,19 @@ function RouteDetail({ route, onBack }: { route: RouteItem; onBack: () => void }
                   </div>
                   {f.filename.toLowerCase().endsWith('.pdf') && (
                     <>
-                      <a
-                        href="https://copilot.cloud.microsoft/chat/agent/T_6504c651-e525-1267-4021-b97d5baf310e.f2b26ed8-b1b1-4acb-8b25-b6c10d5f4c01.gpt.5d3b75b3-4646-46b2-ae50-584757407e6a?lhredirected=1&es=AutoSignIn"
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        title="Acionar Fóton no Copilot"
-                        className="w-8 h-8 rounded-lg flex items-center justify-center text-amber-400 hover:text-amber-300 hover:bg-amber-500/15 transition-colors"
+                      <button
+                        type="button"
+                        disabled={fotonLoadingId === f.id}
+                        onClick={() => analyzeRouteFoton(f)}
+                        title="Gerar Parecer Técnico Fóton no portal"
+                        className="w-8 h-8 rounded-lg flex items-center justify-center text-amber-400 hover:text-amber-300 hover:bg-amber-500/15 transition-colors disabled:opacity-50 cursor-pointer"
                       >
-                        <Bot className="w-4 h-4" />
-                      </a>
+                        {fotonLoadingId === f.id ? (
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                        ) : (
+                          <Bot className="w-4 h-4" />
+                        )}
+                      </button>
                       <button
                         type="button"
                         disabled={subOtdrLoadingId === f.id}
@@ -1978,6 +2128,145 @@ function RouteDetail({ route, onBack }: { route: RouteItem; onBack: () => void }
             </div>
           </div>
         )}
+      </Modal>
+
+      {/* Modal Parecer Técnico Fóton (DWDM) */}
+      <Modal
+        open={showFotonModal}
+        onClose={() => setShowFotonModal(false)}
+        title={`Parecer Técnico Fóton — ${fotonResult?.file?.filename || ''}`}
+        maxWidth="max-w-3xl"
+        footer={
+          <div className="flex items-center justify-between w-full gap-2 flex-wrap">
+            <a
+              href="https://copilot.cloud.microsoft/chat/agent/T_6504c651-e525-1267-4021-b97d5baf310e.f2b26ed8-b1b1-4acb-8b25-b6c10d5f4c01.gpt.5d3b75b3-4646-46b2-ae50-584757407e6a?lhredirected=1&es=AutoSignIn"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-amber-300 text-xs font-bold transition"
+            >
+              <Bot className="w-3.5 h-3.5" />
+              Abrir Fóton no Copilot
+            </a>
+            <div className="flex items-center gap-2">
+              {(() => {
+                const ev = evaluateFotonReport(fotonResult);
+                if (!ev) return null;
+                return (
+                  <>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={() => handleCopyFotonNote(ev.noteText)}
+                      className="gap-1.5 text-xs"
+                    >
+                      {copiedFoton ? <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                      {copiedFoton ? 'Nota Copiada!' : 'Copiar Parecer'}
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={() => handlePrintFotonPdf(ev.noteText, fotonResult?.file?.filename || 'foton')}
+                      className="gap-1.5 text-xs"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      Salvar PDF
+                    </Button>
+                  </>
+                );
+              })()}
+              <Button onClick={() => setShowFotonModal(false)} className="bg-emerald-600 hover:bg-emerald-500 text-white font-semibold">
+                Fechar
+              </Button>
+            </div>
+          </div>
+        }
+      >
+        {(() => {
+          const ev = evaluateFotonReport(fotonResult);
+          if (!ev || !fotonResult) return null;
+          const badgeCls =
+            ev.status === 'APROVADO'
+              ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+              : ev.status === 'REPROVADO'
+              ? 'bg-red-500/15 border-red-500/40 text-red-300'
+              : 'bg-amber-500/15 border-amber-500/40 text-amber-300';
+          return (
+            <div className="space-y-4 text-xs">
+              <div className={`rounded-xl border p-3.5 space-y-1.5 ${badgeCls}`}>
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <span className="font-extrabold text-sm uppercase tracking-wide">
+                    Status: {ev.status}
+                  </span>
+                  <span className="px-2.5 py-0.5 rounded-full bg-black/25 text-[11px] font-bold">
+                    Risco Operacional: {ev.risk}
+                  </span>
+                </div>
+                <p className="text-xs opacity-90">{ev.viability}</p>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                <div className="bg-white/[0.04] border border-white/10 rounded-xl p-2.5">
+                  <div className="text-slate-400">Comprimento</div>
+                  <div className="font-bold text-white mt-0.5">{fotonResult.data?.summary?.wavelength || '-'}</div>
+                </div>
+                <div className="bg-white/[0.04] border border-white/10 rounded-xl p-2.5">
+                  <div className="text-slate-400">Distância Total</div>
+                  <div className="font-bold text-white mt-0.5">{fotonResult.data?.summary?.total_distance || '-'}</div>
+                </div>
+                <div className="bg-white/[0.04] border border-white/10 rounded-xl p-2.5">
+                  <div className="text-slate-400">Perda Total</div>
+                  <div className="font-bold text-white mt-0.5">{fotonResult.data?.summary?.total_loss || '-'}</div>
+                </div>
+                <div className="bg-white/[0.04] border border-white/10 rounded-xl p-2.5">
+                  <div className="text-slate-400">Atenuação Média</div>
+                  <div className="font-bold text-white mt-0.5">{fotonResult.data?.summary?.avg_attenuation || '-'}</div>
+                </div>
+              </div>
+
+              {ev.issues.length > 0 && (
+                <div className="bg-amber-500/10 border border-amber-500/30 rounded-xl p-3 space-y-1">
+                  <div className="font-bold text-amber-300 uppercase text-[11px]">
+                    Eventos Relevantes / Emendas Críticas ({ev.issues.length})
+                  </div>
+                  {ev.issues.map((msg, i) => (
+                    <div key={i} className="text-amber-100">• {msg}</div>
+                  ))}
+                </div>
+              )}
+
+              {ev.changes.length > 0 && (
+                <div className="bg-sky-500/10 border border-sky-500/30 rounded-xl p-3 space-y-1">
+                  <div className="font-bold text-sky-300 uppercase text-[11px]">
+                    Pontos de Reflexão / Troca de Cabo ({ev.changes.length})
+                  </div>
+                  {ev.changes.map((msg, i) => (
+                    <div key={i} className="text-sky-100">• {msg}</div>
+                  ))}
+                </div>
+              )}
+
+              {ev.plan.length > 0 && (
+                <div className="bg-indigo-500/10 border border-indigo-500/30 rounded-xl p-3 space-y-1">
+                  <div className="font-bold text-indigo-300 uppercase text-[11px]">
+                    Plano de Melhoria / Recomendações
+                  </div>
+                  {ev.plan.map((msg, i) => (
+                    <div key={i} className="text-indigo-100">• {msg}</div>
+                  ))}
+                </div>
+              )}
+
+              <div className="bg-white/[0.03] border border-white/10 rounded-xl p-3">
+                <div className="font-bold text-slate-300 uppercase text-[11px] mb-1.5">
+                  Nota Completa do Parecer (Pronta para Copiar)
+                </div>
+                <pre className="whitespace-pre-wrap font-mono text-[11px] text-slate-200 leading-relaxed">
+                  {ev.noteText}
+                </pre>
+              </div>
+            </div>
+          );
+        })()}
       </Modal>
     </div>
   );
