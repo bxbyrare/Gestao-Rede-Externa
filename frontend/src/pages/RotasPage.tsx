@@ -26,7 +26,8 @@ import {
   CheckCircle2,
   AlertTriangle,
   Zap,
-  Play
+  Play,
+  Bot
 } from 'lucide-react';
 import { api, ApiError } from '../api/client';
 import type { RouteFile, RouteFolder, RouteItem, RouteKmzFile, RouteKmzPath, RouteKmzPoint, RouteLine } from '../api/types';
@@ -1658,15 +1659,26 @@ function RouteDetail({ route, onBack }: { route: RouteItem; onBack: () => void }
                     </div>
                   </div>
                   {f.filename.toLowerCase().endsWith('.pdf') && (
-                    <button
-                      type="button"
-                      disabled={subOtdrLoadingId === f.id}
-                      onClick={() => analyzeRoutePdf(f)}
-                      title="Analisar curva OTDR com Play"
-                      className="w-8 h-8 rounded-lg flex items-center justify-center text-emerald-400 hover:text-emerald-300 hover:bg-emerald-500/15 transition-colors disabled:opacity-50"
-                    >
-                      <Play className="w-3.5 h-3.5 fill-current" />
-                    </button>
+                    <>
+                      <a
+                        href="https://copilot.cloud.microsoft/home?lhredirected=1&es=AutoSignIn"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        title="Acionar Fóton no Copilot"
+                        className="w-8 h-8 rounded-lg flex items-center justify-center text-amber-400 hover:text-amber-300 hover:bg-amber-500/15 transition-colors"
+                      >
+                        <Bot className="w-4 h-4" />
+                      </a>
+                      <button
+                        type="button"
+                        disabled={subOtdrLoadingId === f.id}
+                        onClick={() => analyzeRoutePdf(f)}
+                        title="Analisar curva OTDR com Play"
+                        className="w-8 h-8 rounded-lg flex items-center justify-center text-emerald-400 hover:text-emerald-300 hover:bg-emerald-500/15 transition-colors disabled:opacity-50"
+                      >
+                        <Play className="w-3.5 h-3.5 fill-current" />
+                      </button>
+                    </>
                   )}
                   <a
                     href={`/uploads/${f.filepath}`}
