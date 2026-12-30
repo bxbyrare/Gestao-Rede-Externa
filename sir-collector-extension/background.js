@@ -121,18 +121,73 @@ function getPortalCandidates(cfg, preferredOrigin = null) {
   return list;
 }
 
-async function portalApiRequest(path, bodyObj, cfg, preferredOrigin = null, logs = []) {
-  // 1. Tenta primeiro via aba aberta do portal (usa a sessão autenticada e evita bloqueio/lentidão de proxy/Cloudflare)
+async function sendViaPortalTab(tabId, path, bodyObj, syncToken) {
+  // 1a. Tenta via content script portal-bridge.js (não precisa de chrome.scripting)
   try {
-    const tabs = await chrome.tabs.query({
-      url: [
-        'https://gestaoredeexterna.shardweb.app/*',
-        'https://gestaoredeexterna.com.br/*',
-        'https://www.gestaoredeexterna.com.br/*',
-        'http://127.0.0.1/*',
-        'http://localhost/*',
-      ],
+    const bridgeRes = await new Promise((resolve) => {
+      chrome.tabs.sendMessage(
+        tabId,
+        { action: 'relayPortalFetch', path, payload: bodyObj || {}, token: syncToken },
+        (resp) => {
+          if (chrome.runtime.lastError || !resp) return resolve(null);
+          resolve(resp);
+        }
+      );
     });
+    if (bridgeRes && bridgeRes.status > 0 && bridgeRes.status !== 403) {
+      return bridgeRes;
+    }
+  } catch { /* tenta executeScript */ }
+
+  // 1b. Tenta via chrome.scripting.executeScript na aba do portal
+  try {
+    const results = await chrome.scripting.executeScript({
+      target: { tabId },
+      func: async (apiPath, payload, token) => {
+        try {
+          const ctrl = new AbortController();
+          const timer = setTimeout(() => ctrl.abort(), 15000);
+          const r = await fetch(apiPath, {
+            method: 'POST',
+            credentials: 'include',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-SIR-Sync-Token': token,
+            },
+            body: JSON.stringify(payload || {}),
+            signal: ctrl.signal,
+          });
+          clearTimeout(timer);
+          const txt = await r.text();
+          let j = {};
+          try { j = JSON.parse(txt || '{}'); } catch { j = {}; }
+          return { ok: r.ok, status: r.status, data: j, basePortal: window.location.origin };
+        } catch (err) {
+          return { ok: false, status: 0, error: err?.message || 'relay_err' };
+        }
+      },
+      args: [path, bodyObj || {}, syncToken],
+    });
+    const res = results?.[0]?.result;
+    if (res && res.status > 0 && res.status !== 403) {
+      return res;
+    }
+  } catch { /* ignore */ }
+  return null;
+}
+
+async function portalApiRequest(path, bodyObj, cfg, preferredOrigin = null, logs = []) {
+  const portalTabPatterns = [
+    'https://gestaoredeexterna.shardweb.app/*',
+    'https://gestaoredeexterna.com.br/*',
+    'https://www.gestaoredeexterna.com.br/*',
+    'http://127.0.0.1/*',
+    'http://localhost/*',
+  ];
+
+  // Camada 1: Relay via aba já aberta do portal (mesma origem, usa proxy/cookies/Cloudflare do navegador)
+  try {
+    const tabs = await chrome.tabs.query({ url: portalTabPatterns });
     const orderedTabs = [...(tabs || [])].sort((a, b) => {
       if (preferredOrigin) {
         const aMatch = (a.url || '').startsWith(preferredOrigin) ? 1 : 0;
@@ -143,41 +198,14 @@ async function portalApiRequest(path, bodyObj, cfg, preferredOrigin = null, logs
     });
     for (const tab of orderedTabs) {
       if (!tab?.id) continue;
-      const results = await chrome.scripting.executeScript({
-        target: { tabId: tab.id },
-        func: async (apiPath, payload, token) => {
-          try {
-            const ctrl = new AbortController();
-            const timer = setTimeout(() => ctrl.abort(), 15000);
-            const r = await fetch(apiPath, {
-              method: 'POST',
-              credentials: 'include',
-              headers: {
-                'Content-Type': 'application/json',
-                'X-SIR-Sync-Token': token,
-              },
-              body: JSON.stringify(payload || {}),
-              signal: ctrl.signal,
-            });
-            clearTimeout(timer);
-            const txt = await r.text();
-            let j = {};
-            try { j = JSON.parse(txt || '{}'); } catch { j = {}; }
-            return { ok: r.ok, status: r.status, data: j };
-          } catch (err) {
-            return { ok: false, status: 0, error: err?.message || 'relay_err' };
-          }
-        },
-        args: [path, bodyObj || {}, cfg.syncToken],
-      });
-      const res = results?.[0]?.result;
-      if (res && res.status > 0 && res.status !== 403) {
-        return res;
-      }
+      const res = await sendViaPortalTab(tab.id, path, bodyObj, cfg.syncToken);
+      if (res) return res;
     }
-  } catch { /* fallback direto */ }
+  } catch (e) {
+    if (logs) logs.push(`Relay aba aberta indisponível: ${e?.message || 'erro'}`);
+  }
 
-  // 2. Fallback direto se não houver aba aberta do portal
+  // Camada 2: Fetch direto do Service Worker
   const candidates = getPortalCandidates(cfg, preferredOrigin);
   let lastErr = null;
 
@@ -191,7 +219,7 @@ async function portalApiRequest(path, bodyObj, cfg, preferredOrigin = null, logs
           'X-SIR-Sync-Token': cfg.syncToken,
         },
         body: JSON.stringify(bodyObj || {}),
-      }, 12000);
+      }, 10000);
       const rawText = await resp.text().catch(() => '');
       let data = {};
       try { data = JSON.parse(rawText || '{}'); } catch { data = {}; }
@@ -201,11 +229,33 @@ async function portalApiRequest(path, bodyObj, cfg, preferredOrigin = null, logs
       lastErr = new Error(`HTTP 403 em ${basePortal}`);
     } catch (e) {
       lastErr = e;
-      if (logs) logs.push(`Falha ${url}: ${e?.message || 'erro'}`);
+      if (logs) logs.push(`Falha direta ${url}: ${e?.message || 'erro'}`);
     }
   }
 
-  throw lastErr || new Error('Portal inacessível');
+  // Camada 3: Se proxy corporativo bloqueou o Service Worker e não havia aba aberta, abre aba oculta temporária do portal
+  for (const basePortal of candidates.slice(0, 2)) {
+    let tempTab = null;
+    try {
+      tempTab = await chrome.tabs.create({ url: `${basePortal}/grafana`, active: false });
+      if (tempTab?.id) {
+        for (let i = 0; i < 12; i++) {
+          await new Promise((r) => setTimeout(r, 700));
+          const tInfo = await chrome.tabs.get(tempTab.id).catch(() => null);
+          if (tInfo && tInfo.status === 'complete') break;
+        }
+        const res = await sendViaPortalTab(tempTab.id, path, bodyObj, cfg.syncToken);
+        if (res) return res;
+      }
+    } catch { /* ignore */ }
+    finally {
+      if (tempTab?.id) {
+        try { await chrome.tabs.remove(tempTab.id); } catch { /* ignore */ }
+      }
+    }
+  }
+
+  throw lastErr || new Error('Portal inacessível pelo notebook corporativo. Mantenha a aba do portal aberta.');
 }
 
 function flattenPanels(panels, out = []) {

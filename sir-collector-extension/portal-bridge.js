@@ -3,9 +3,41 @@
   if (window.__gestaoSirBridgeLoaded) return;
   window.__gestaoSirBridgeLoaded = true;
 
-  // Informa à página que a extensão v4.1.1 está instalada
+  // Informa à página que a extensão v5.0.0 está instalada
   try {
-    window.postMessage({ type: 'GESTAO_EXTERNA_PONG', version: '4.1.1' }, window.location.origin);
+    window.postMessage({ type: 'GESTAO_EXTERNA_PONG', version: '5.0.0' }, window.location.origin);
+  } catch { /* ignore */ }
+
+  // Relay same-origin para contornar bloqueios de proxy/CORS em notebooks corporativos
+  try {
+    chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+      if (!msg || msg.action !== 'relayPortalFetch') return false;
+      (async () => {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 15000);
+        try {
+          const r = await fetch(msg.path, {
+            method: 'POST',
+            credentials: 'include',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-SIR-Sync-Token': msg.token || '',
+            },
+            body: JSON.stringify(msg.payload || {}),
+            signal: ctrl.signal,
+          });
+          const txt = await r.text();
+          let data = {};
+          try { data = JSON.parse(txt || '{}'); } catch { data = {}; }
+          sendResponse({ ok: r.ok, status: r.status, data, basePortal: window.location.origin });
+        } catch (err) {
+          sendResponse({ ok: false, status: 0, error: err?.message || 'relay_fetch_error' });
+        } finally {
+          clearTimeout(timer);
+        }
+      })();
+      return true;
+    });
   } catch { /* ignore */ }
 
   // Quando o usuário está logado no portal, aciona poll leve no background para atender pedidos remotos de VPN
@@ -28,7 +60,7 @@
 
     if (msg.type === 'GESTAO_EXTERNA_PING') {
       window.postMessage(
-        { type: 'GESTAO_EXTERNA_PONG', version: '4.1.1' },
+        { type: 'GESTAO_EXTERNA_PONG', version: '5.0.0' },
         window.location.origin
       );
       return;
