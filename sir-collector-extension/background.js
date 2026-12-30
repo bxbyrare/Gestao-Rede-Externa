@@ -122,6 +122,62 @@ function getPortalCandidates(cfg, preferredOrigin = null) {
 }
 
 async function portalApiRequest(path, bodyObj, cfg, preferredOrigin = null, logs = []) {
+  // 1. Tenta primeiro via aba aberta do portal (usa a sessão autenticada e evita bloqueio/lentidão de proxy/Cloudflare)
+  try {
+    const tabs = await chrome.tabs.query({
+      url: [
+        'https://gestaoredeexterna.shardweb.app/*',
+        'https://gestaoredeexterna.com.br/*',
+        'https://www.gestaoredeexterna.com.br/*',
+        'http://127.0.0.1/*',
+        'http://localhost/*',
+      ],
+    });
+    const orderedTabs = [...(tabs || [])].sort((a, b) => {
+      if (preferredOrigin) {
+        const aMatch = (a.url || '').startsWith(preferredOrigin) ? 1 : 0;
+        const bMatch = (b.url || '').startsWith(preferredOrigin) ? 1 : 0;
+        if (aMatch !== bMatch) return bMatch - aMatch;
+      }
+      return (b.active ? 1 : 0) - (a.active ? 1 : 0);
+    });
+    for (const tab of orderedTabs) {
+      if (!tab?.id) continue;
+      const results = await chrome.scripting.executeScript({
+        target: { tabId: tab.id },
+        func: async (apiPath, payload, token) => {
+          try {
+            const ctrl = new AbortController();
+            const timer = setTimeout(() => ctrl.abort(), 15000);
+            const r = await fetch(apiPath, {
+              method: 'POST',
+              credentials: 'include',
+              headers: {
+                'Content-Type': 'application/json',
+                'X-SIR-Sync-Token': token,
+              },
+              body: JSON.stringify(payload || {}),
+              signal: ctrl.signal,
+            });
+            clearTimeout(timer);
+            const txt = await r.text();
+            let j = {};
+            try { j = JSON.parse(txt || '{}'); } catch { j = {}; }
+            return { ok: r.ok, status: r.status, data: j };
+          } catch (err) {
+            return { ok: false, status: 0, error: err?.message || 'relay_err' };
+          }
+        },
+        args: [path, bodyObj || {}, cfg.syncToken],
+      });
+      const res = results?.[0]?.result;
+      if (res && res.status > 0 && res.status !== 403) {
+        return res;
+      }
+    }
+  } catch { /* fallback direto */ }
+
+  // 2. Fallback direto se não houver aba aberta do portal
   const candidates = getPortalCandidates(cfg, preferredOrigin);
   let lastErr = null;
 
@@ -135,7 +191,7 @@ async function portalApiRequest(path, bodyObj, cfg, preferredOrigin = null, logs
           'X-SIR-Sync-Token': cfg.syncToken,
         },
         body: JSON.stringify(bodyObj || {}),
-      }, 20000);
+      }, 12000);
       const rawText = await resp.text().catch(() => '');
       let data = {};
       try { data = JSON.parse(rawText || '{}'); } catch { data = {}; }
@@ -148,47 +204,6 @@ async function portalApiRequest(path, bodyObj, cfg, preferredOrigin = null, logs
       if (logs) logs.push(`Falha ${url}: ${e?.message || 'erro'}`);
     }
   }
-
-  // Relay via aba aberta do portal (usa sessão logada do usuário caso haja Cloudflare/proxy)
-  try {
-    const tabs = await chrome.tabs.query({
-      url: [
-        'https://gestaoredeexterna.shardweb.app/*',
-        'https://gestaoredeexterna.com.br/*',
-        'https://www.gestaoredeexterna.com.br/*',
-        'http://127.0.0.1/*',
-        'http://localhost/*',
-      ],
-    });
-    for (const tab of tabs) {
-      if (!tab?.id) continue;
-      const results = await chrome.scripting.executeScript({
-        target: { tabId: tab.id },
-        func: async (apiPath, payload, token) => {
-          try {
-            const r = await fetch(apiPath, {
-              method: 'POST',
-              credentials: 'include',
-              headers: {
-                'Content-Type': 'application/json',
-                'X-SIR-Sync-Token': token,
-              },
-              body: JSON.stringify(payload || {}),
-            });
-            const txt = await r.text();
-            let j = {};
-            try { j = JSON.parse(txt || '{}'); } catch { j = {}; }
-            return { ok: r.ok, status: r.status, data: j };
-          } catch (err) {
-            return { ok: false, status: 0, error: err?.message || 'relay_err' };
-          }
-        },
-        args: [path, bodyObj || {}, cfg.syncToken],
-      });
-      const res = results?.[0]?.result;
-      if (res && res.status > 0) return res;
-    }
-  } catch { /* ignore */ }
 
   throw lastErr || new Error('Portal inacessível');
 }
