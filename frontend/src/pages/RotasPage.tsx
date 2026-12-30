@@ -1661,7 +1661,7 @@ function RouteDetail({ route, onBack }: { route: RouteItem; onBack: () => void }
                   {f.filename.toLowerCase().endsWith('.pdf') && (
                     <>
                       <a
-                        href="https://copilot.cloud.microsoft/home?lhredirected=1&es=AutoSignIn"
+                        href="https://copilot.cloud.microsoft/chat/agent/T_6504c651-e525-1267-4021-b97d5baf310e.f2b26ed8-b1b1-4acb-8b25-b6c10d5f4c01.gpt.5d3b75b3-4646-46b2-ae50-584757407e6a?lhredirected=1&es=AutoSignIn"
                         target="_blank"
                         rel="noopener noreferrer"
                         title="Acionar Fóton no Copilot"
