@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   ChevronRight,
+  Copy,
   Download,
   ExternalLink,
   FolderOpen,
@@ -124,6 +125,11 @@ export default function ProjectsPage() {
   const [isFolderUploading, setIsFolderUploading] = useState(false);
   const [folderUploadError, setFolderUploadError] = useState<string | null>(null);
   const [folderUploadSuccess, setFolderUploadSuccess] = useState<string | null>(null);
+
+  // CTRL+C / CTRL+V de arquivos nas pastas
+  const [selectedFileId, setSelectedFileId] = useState<number | null>(null);
+  const [copiedFile, setCopiedFile] = useState<ProjectFolderFile | null>(null);
+  const [pasteStatus, setPasteStatus] = useState<{ type: 'loading' | 'success' | 'error'; message: string } | null>(null);
 
   const [error, setError] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -326,11 +332,129 @@ export default function ProjectsPage() {
     if (!confirm(`Excluir o arquivo "${f.filename}"?`)) return;
     try {
       await api.delete(`/api/folders/files/${f.id}`);
+      if (selectedFileId === f.id) setSelectedFileId(null);
+      if (copiedFile?.id === f.id) setCopiedFile(null);
       load(currentFolderId);
     } catch (err) {
       alert(err instanceof ApiError ? err.message : 'Erro ao excluir arquivo.');
     }
   }
+
+  async function uploadPastedFiles(files: File[], targetFolderId: number | null) {
+    if (files.length === 0) return;
+    setPasteStatus({ type: 'loading', message: `Colando ${files.length} arquivo(s) na pasta...` });
+    try {
+      const fd = new FormData();
+      if (targetFolderId !== null) {
+        fd.append('folder_id', String(targetFolderId));
+      }
+      files.forEach((f) => fd.append('files', f));
+      const res = await api.postFormData<{ success: boolean; message: string }>('/api/folders/files', fd);
+      setPasteStatus({ type: 'success', message: res.message || `${files.length} arquivo(s) colado(s) com sucesso!` });
+      load(currentFolderId);
+      window.setTimeout(() => setPasteStatus((prev) => (prev?.type === 'success' ? null : prev)), 3000);
+    } catch (err: any) {
+      setPasteStatus({
+        type: 'error',
+        message: err instanceof ApiError ? err.message : (err?.message || 'Erro ao colar arquivo(s).'),
+      });
+    }
+  }
+
+  async function pasteCopiedFolderFile(fileToPaste: ProjectFolderFile, targetFolderId: number | null) {
+    setPasteStatus({ type: 'loading', message: `Colando "${fileToPaste.filename}" na pasta...` });
+    try {
+      await api.post(`/api/folders/files/${fileToPaste.id}/copy`, { folder_id: targetFolderId });
+      setPasteStatus({ type: 'success', message: `Arquivo "${fileToPaste.filename}" colado com sucesso!` });
+      load(currentFolderId);
+      window.setTimeout(() => setPasteStatus((prev) => (prev?.type === 'success' ? null : prev)), 3000);
+    } catch (err: any) {
+      setPasteStatus({
+        type: 'error',
+        message: err instanceof ApiError ? err.message : (err?.message || 'Erro ao colar arquivo.'),
+      });
+    }
+  }
+
+  useEffect(() => {
+    function isTypingTarget(target: EventTarget | null): boolean {
+      const el = target as HTMLElement | null;
+      if (!el) return false;
+      const tag = el.tagName?.toLowerCase();
+      return tag === 'input' || tag === 'textarea' || tag === 'select' || el.isContentEditable;
+    }
+
+    function onKeyDown(e: KeyboardEvent) {
+      if (!(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== 'c') return;
+      if (isTypingTarget(e.target)) return;
+      const sel = window.getSelection()?.toString();
+      if (sel && sel.length > 0) return;
+      if (!selectedFileId) return;
+      const found = folderFiles.find((f) => f.id === selectedFileId);
+      if (found) {
+        e.preventDefault();
+        setCopiedFile(found);
+        setPasteStatus({ type: 'success', message: `Arquivo "${found.filename}" copiado. Use Ctrl+V na pasta desejada para colar.` });
+        window.setTimeout(() => setPasteStatus((prev) => (prev?.type === 'success' ? null : prev)), 3000);
+      }
+    }
+
+    function onPaste(e: ClipboardEvent) {
+      const dt = e.clipboardData;
+      const extracted: File[] = [];
+      if (dt?.files && dt.files.length > 0) {
+        extracted.push(...Array.from(dt.files));
+      } else if (dt?.items && dt.items.length > 0) {
+        for (const item of Array.from(dt.items)) {
+          if (item.kind === 'file') {
+            const f = item.getAsFile();
+            if (f) extracted.push(f);
+          }
+        }
+      }
+
+      if (folderUploadOpen) {
+        if (extracted.length > 0) {
+          e.preventDefault();
+          setSelectedFolderFiles((prev) => [...prev, ...extracted]);
+        }
+        return;
+      }
+
+      if (folderModalOpen || projectModalOpen || quickUploadProject) return;
+      if (!(canCreate || canEdit)) return;
+      if (isTypingTarget(e.target) && extracted.length === 0) return;
+
+      if (extracted.length > 0) {
+        e.preventDefault();
+        void uploadPastedFiles(extracted, currentFolderId);
+        return;
+      }
+
+      if (copiedFile && !isTypingTarget(e.target)) {
+        e.preventDefault();
+        void pasteCopiedFolderFile(copiedFile, currentFolderId);
+      }
+    }
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('paste', onPaste);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('paste', onPaste);
+    };
+  }, [
+    selectedFileId,
+    folderFiles,
+    copiedFile,
+    currentFolderId,
+    folderUploadOpen,
+    folderModalOpen,
+    projectModalOpen,
+    quickUploadProject,
+    canCreate,
+    canEdit,
+  ]);
 
   const attachmentCount = useMemo(() => (p: Project) => {
     const kmz = p.kmz_path ? p.kmz_path.split(';').length : 0;
@@ -449,6 +573,52 @@ export default function ProjectsPage() {
         </div>
       )}
 
+      {(canCreate || canEdit) && (
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--color-text-faint)]">
+          <span>
+            Dica: pressione <kbd className="px-1.5 py-0.5 rounded bg-white/10 text-[var(--color-text)] font-mono text-[10px]">Ctrl+V</kbd> para colar arquivos direto nesta pasta (ou clique em um arquivo e use <kbd className="px-1.5 py-0.5 rounded bg-white/10 text-[var(--color-text)] font-mono text-[10px]">Ctrl+C</kbd> / <kbd className="px-1.5 py-0.5 rounded bg-white/10 text-[var(--color-text)] font-mono text-[10px]">Ctrl+V</kbd>).
+          </span>
+          {copiedFile && (
+            <div className="flex items-center gap-2 px-3 py-1.5 rounded-full bg-sky-500/10 border border-sky-500/30 text-sky-300">
+              <Copy className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate max-w-[200px]">Copiado: <strong>{copiedFile.filename}</strong></span>
+              <button
+                type="button"
+                onClick={() => void pasteCopiedFolderFile(copiedFile, currentFolderId)}
+                className="px-2 py-0.5 rounded-full bg-sky-500/20 hover:bg-sky-500/30 text-white font-semibold transition-colors"
+              >
+                Colar aqui
+              </button>
+              <button
+                type="button"
+                onClick={() => setCopiedFile(null)}
+                className="p-0.5 hover:text-white"
+                title="Limpar área de transferência"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {pasteStatus && (
+        <div
+          className={`mb-4 rounded-xl px-4 py-3 text-xs flex items-center gap-2 border ${
+            pasteStatus.type === 'loading'
+              ? 'bg-sky-500/10 border-sky-500/30 text-sky-300'
+              : pasteStatus.type === 'success'
+                ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                : 'bg-rose-500/10 border-rose-500/30 text-rose-300'
+          }`}
+        >
+          {pasteStatus.type === 'loading' && <RefreshCw className="w-4 h-4 animate-spin shrink-0" />}
+          {pasteStatus.type === 'success' && <CheckCircle2 className="w-4 h-4 shrink-0" />}
+          {pasteStatus.type === 'error' && <AlertCircle className="w-4 h-4 shrink-0" />}
+          <span>{pasteStatus.message}</span>
+        </div>
+      )}
+
       {loading ? (
         <p className="text-sm text-[var(--color-text-muted)]">Carregando...</p>
       ) : filteredFolders.length === 0 && filteredProjects.length === 0 && filteredFolderFiles.length === 0 ? (
@@ -486,8 +656,15 @@ export default function ProjectsPage() {
           ))}
           {filteredFolderFiles.map((file) => {
             const ext = file.filename.includes('.') ? file.filename.split('.').pop()?.toUpperCase() : 'ARQ';
+            const isSelected = selectedFileId === file.id;
             return (
-              <Card key={`ff-${file.id}`} className="p-4 flex flex-col gap-2.5 animate-in">
+              <Card
+                key={`ff-${file.id}`}
+                onClick={() => setSelectedFileId(file.id)}
+                className={`p-4 flex flex-col gap-2.5 animate-in cursor-pointer transition-all ${
+                  isSelected ? 'ring-2 ring-sky-500/70 border-sky-500/50' : 'hover:border-white/20'
+                }`}
+              >
                 <div className="flex items-start gap-3">
                   <div className="w-10 h-10 rounded-xl bg-sky-500/15 border border-sky-500/30 flex items-center justify-center shrink-0">
                     <FileText className="w-5 h-5 text-sky-400" />
@@ -510,14 +687,37 @@ export default function ProjectsPage() {
                   <a
                     href={file.url}
                     download={file.filename}
+                    onClick={(e) => e.stopPropagation()}
                     className="h-8 px-3 rounded-full bg-sky-500/10 border border-sky-500/30 text-sky-400 hover:bg-sky-500/20 hover:text-sky-300 transition-colors flex items-center gap-1.5 text-xs font-semibold"
                   >
                     <Download className="w-3.5 h-3.5" /> Baixar
                   </a>
+                  {(canCreate || canEdit) && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setSelectedFileId(file.id);
+                        setCopiedFile(file);
+                        setPasteStatus({
+                          type: 'success',
+                          message: `Arquivo "${file.filename}" copiado. Navegue até a pasta desejada e pressione Ctrl+V para colar.`,
+                        });
+                        window.setTimeout(() => setPasteStatus((prev) => (prev?.type === 'success' ? null : prev)), 3000);
+                      }}
+                      title="Copiar arquivo (Ctrl+C)"
+                      className="h-8 px-2.5 rounded-full bg-white/[0.04] border border-white/10 text-[var(--color-text-muted)] hover:text-white hover:bg-white/[0.08] transition-colors flex items-center gap-1.5 text-xs font-semibold"
+                    >
+                      <Copy className="w-3.5 h-3.5" /> Copiar
+                    </button>
+                  )}
                   {canDelete && (
                     <button
                       type="button"
-                      onClick={() => deleteFolderFile(file)}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void deleteFolderFile(file);
+                      }}
                       aria-label="Excluir arquivo"
                       className="ml-auto w-8 h-8 rounded-full flex items-center justify-center text-[var(--color-text-muted)] hover:text-[var(--color-danger)] hover:bg-[var(--color-danger-dim)]"
                     >

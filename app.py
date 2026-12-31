@@ -11100,6 +11100,85 @@ def api_delete_folder_file(file_id):
             try: conn.close()
             except Exception: pass
 
+
+@app.route('/api/folders/files/<int:file_id>/copy', methods=['POST'], strict_slashes=False)
+@login_required
+def api_copy_folder_file(file_id):
+    data = request.get_json(silent=True) or {}
+    folder_id_raw = data.get('folder_id')
+    if folder_id_raw in (None, '', 'null', 'undefined'):
+        target_folder_id = None
+    else:
+        try:
+            target_folder_id = int(folder_id_raw)
+        except (ValueError, TypeError):
+            return jsonify({"error": "Pasta de destino inválida."}), 400
+
+    who = (session.get('user_name') or session.get('username') or 'Operador').strip()[:150]
+    now_brt = _grafana_now_brt()
+    conn = None
+    cur = None
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        _ensure_project_folder_files_table(cur, conn)
+
+        if target_folder_id is not None:
+            cur.execute("SELECT id FROM project_folders WHERE id = %s;", (target_folder_id,))
+            if not cur.fetchone():
+                return jsonify({"error": "Pasta de destino não encontrada."}), 404
+
+        cur.execute(
+            "SELECT filename, content_type, file_size, file_data FROM project_folder_files WHERE id = %s;",
+            (file_id,),
+        )
+        src = cur.fetchone()
+        if not src:
+            return jsonify({"error": "Arquivo de origem não encontrado."}), 404
+
+        cur.execute("""
+            INSERT INTO project_folder_files (folder_id, filename, content_type, file_size, file_data, uploaded_by, created_at)
+            VALUES (%s, %s, %s, %s, %s, %s, %s)
+            RETURNING id, folder_id, filename, content_type, file_size, uploaded_by, created_at;
+        """, (
+            target_folder_id,
+            src["filename"],
+            src["content_type"],
+            src["file_size"],
+            psycopg2.Binary(bytes(src["file_data"])),
+            who,
+            now_brt,
+        ))
+        r = cur.fetchone()
+        conn.commit()
+        log_action(session.get('user_id'), session.get('username'), f"Colou arquivo '{src['filename']}' na pasta ID {target_folder_id or 'raiz'}")
+        return jsonify({
+            "success": True,
+            "file": {
+                "id": r["id"],
+                "folder_id": r["folder_id"],
+                "filename": r["filename"],
+                "content_type": r["content_type"],
+                "file_size": r["file_size"],
+                "uploaded_by": r["uploaded_by"],
+                "created_at": r["created_at"].strftime('%d/%m/%Y %H:%M') if r.get("created_at") else '',
+                "url": f"/api/folders/files/{r['id']}/download",
+            },
+        }), 201
+    except Exception as e:
+        if conn:
+            try: conn.rollback()
+            except Exception: pass
+        print("[FOLDER FILE COPY ERROR]", e)
+        return jsonify({"error": "Erro ao colar arquivo na pasta."}), 500
+    finally:
+        if cur:
+            try: cur.close()
+            except Exception: pass
+        if conn:
+            try: conn.close()
+            except Exception: pass
+
 # --- BULK AND EXPORTS ---
 @app.route('/api/technicians/export', methods=['GET'])
 @login_required
