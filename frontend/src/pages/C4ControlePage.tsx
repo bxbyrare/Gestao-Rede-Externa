@@ -4,6 +4,8 @@ import {
   Camera,
   Check,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Copy,
   Download,
   FileText,
@@ -103,8 +105,31 @@ export default function C4ControlePage() {
   const [saving, setSaving] = useState(false);
   const [modalError, setModalError] = useState<string | null>(null);
 
-  // Lightbox
-  const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
+  // Lightbox com navegação entre fotos
+  const [lightboxState, setLightboxState] = useState<{ photos: C4Photo[]; index: number } | null>(null);
+
+  useEffect(() => {
+    if (!lightboxState) return;
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === 'Escape') {
+        setLightboxState(null);
+      } else if (e.key === 'ArrowLeft') {
+        setLightboxState((prev) =>
+          prev && prev.photos.length > 1
+            ? { ...prev, index: (prev.index - 1 + prev.photos.length) % prev.photos.length }
+            : prev,
+        );
+      } else if (e.key === 'ArrowRight') {
+        setLightboxState((prev) =>
+          prev && prev.photos.length > 1
+            ? { ...prev, index: (prev.index + 1) % prev.photos.length }
+            : prev,
+        );
+      }
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [lightboxState]);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -592,11 +617,11 @@ export default function C4ControlePage() {
                       Fotos anexadas ({c.photos.length})
                     </div>
                     <div className="flex flex-wrap gap-2">
-                      {c.photos.map((ph) => (
+                      {c.photos.map((ph, phIdx) => (
                         <button
                           key={ph.id}
                           type="button"
-                          onClick={() => setLightboxUrl(ph.url)}
+                          onClick={() => setLightboxState({ photos: c.photos, index: phIdx })}
                           className="w-16 h-16 rounded-xl overflow-hidden border border-white/15 hover:border-indigo-400 transition cursor-pointer shrink-0"
                           title={ph.filename}
                         >
@@ -864,25 +889,93 @@ export default function C4ControlePage() {
         </div>
       </Modal>
 
-      {/* Lightbox */}
-      {lightboxUrl && (
+      {/* Lightbox com navegação entre fotos */}
+      {lightboxState && lightboxState.photos[lightboxState.index] && (
         <div
-          className="fixed inset-0 z-[60] bg-black/90 flex items-center justify-center p-4"
-          onClick={() => setLightboxUrl(null)}
+          className="fixed inset-0 z-[60] bg-black/92 flex flex-col items-center justify-center p-4 gap-3"
+          onClick={() => setLightboxState(null)}
         >
-          <button
-            type="button"
-            onClick={() => setLightboxUrl(null)}
-            className="absolute top-4 right-4 p-2 rounded-full bg-white/10 hover:bg-white/20 text-white cursor-pointer"
-          >
-            <X className="w-5 h-5" />
-          </button>
-          <img
-            src={lightboxUrl}
-            alt="Foto do caso C4"
-            className="max-w-full max-h-[88vh] rounded-2xl object-contain shadow-2xl"
+          <div
+            className="w-full max-w-4xl flex items-center justify-between text-xs text-slate-300 px-1"
             onClick={(e) => e.stopPropagation()}
-          />
+          >
+            <span className="font-semibold truncate">
+              {lightboxState.photos[lightboxState.index].filename} ({lightboxState.index + 1} / {lightboxState.photos.length})
+            </span>
+            <button
+              type="button"
+              onClick={() => setLightboxState(null)}
+              className="p-2 rounded-full bg-white/10 hover:bg-white/20 text-white cursor-pointer"
+              title="Fechar (Esc)"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+
+          <div
+            className="relative flex items-center justify-center w-full max-w-4xl flex-1 min-h-0"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {lightboxState.photos.length > 1 && (
+              <button
+                type="button"
+                onClick={() =>
+                  setLightboxState((prev) =>
+                    prev
+                      ? { ...prev, index: (prev.index - 1 + prev.photos.length) % prev.photos.length }
+                      : null,
+                  )
+                }
+                className="absolute left-2 sm:left-4 z-10 p-2.5 rounded-full bg-black/70 hover:bg-black/90 border border-white/20 text-white cursor-pointer transition"
+                title="Foto anterior (←)"
+              >
+                <ChevronLeft className="w-6 h-6" />
+              </button>
+            )}
+
+            <img
+              src={lightboxState.photos[lightboxState.index].url}
+              alt={lightboxState.photos[lightboxState.index].filename}
+              className="max-w-full max-h-[76vh] rounded-2xl object-contain shadow-2xl select-none"
+            />
+
+            {lightboxState.photos.length > 1 && (
+              <button
+                type="button"
+                onClick={() =>
+                  setLightboxState((prev) =>
+                    prev ? { ...prev, index: (prev.index + 1) % prev.photos.length } : null,
+                  )
+                }
+                className="absolute right-2 sm:right-4 z-10 p-2.5 rounded-full bg-black/70 hover:bg-black/90 border border-white/20 text-white cursor-pointer transition"
+                title="Próxima foto (→)"
+              >
+                <ChevronRight className="w-6 h-6" />
+              </button>
+            )}
+          </div>
+
+          {lightboxState.photos.length > 1 && (
+            <div
+              className="flex items-center gap-2 overflow-x-auto max-w-full py-1 px-2"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {lightboxState.photos.map((ph, idx) => (
+                <button
+                  key={ph.id}
+                  type="button"
+                  onClick={() => setLightboxState((prev) => (prev ? { ...prev, index: idx } : null))}
+                  className={`w-12 h-12 rounded-lg overflow-hidden border-2 transition cursor-pointer shrink-0 ${
+                    idx === lightboxState.index
+                      ? 'border-indigo-400 scale-105'
+                      : 'border-white/20 opacity-60 hover:opacity-100'
+                  }`}
+                >
+                  <img src={ph.url} alt={ph.filename} className="w-full h-full object-cover" />
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       )}
     </div>
