@@ -32267,6 +32267,9 @@ def _ensure_c4_controle_tables(cur):
             address VARCHAR(400) NOT NULL DEFAULT '',
             material TEXT NOT NULL DEFAULT '',
             teams_count VARCHAR(80) NOT NULL DEFAULT '',
+            opening_date VARCHAR(40) NOT NULL DEFAULT '',
+            closing_date VARCHAR(40) NOT NULL DEFAULT '',
+            affected_base VARCHAR(150) NOT NULL DEFAULT '',
             notes TEXT NOT NULL DEFAULT '',
             status VARCHAR(60) NOT NULL DEFAULT 'Encaminhado',
             created_by VARCHAR(150) NOT NULL DEFAULT '',
@@ -32277,6 +32280,9 @@ def _ensure_c4_controle_tables(cur):
     """)
     cur.execute("ALTER TABLE c4_controle_cases ADD COLUMN IF NOT EXISTS material TEXT NOT NULL DEFAULT '';")
     cur.execute("ALTER TABLE c4_controle_cases ADD COLUMN IF NOT EXISTS teams_count VARCHAR(80) NOT NULL DEFAULT '';")
+    cur.execute("ALTER TABLE c4_controle_cases ADD COLUMN IF NOT EXISTS opening_date VARCHAR(40) NOT NULL DEFAULT '';")
+    cur.execute("ALTER TABLE c4_controle_cases ADD COLUMN IF NOT EXISTS closing_date VARCHAR(40) NOT NULL DEFAULT '';")
+    cur.execute("ALTER TABLE c4_controle_cases ADD COLUMN IF NOT EXISTS affected_base VARCHAR(150) NOT NULL DEFAULT '';")
     cur.execute("""
         CREATE TABLE IF NOT EXISTS c4_controle_photos (
             id SERIAL PRIMARY KEY,
@@ -32302,6 +32308,9 @@ def _serialize_c4_case(row, photos_by_case):
         "address": row.get("address") or "",
         "material": row.get("material") or "",
         "teams_count": row.get("teams_count") or "",
+        "opening_date": row.get("opening_date") or "",
+        "closing_date": row.get("closing_date") or "",
+        "affected_base": row.get("affected_base") or "",
         "notes": row.get("notes") or "",
         "status": row.get("status") or "Encaminhado",
         "created_by": row.get("created_by") or "",
@@ -32371,6 +32380,9 @@ def api_create_c4_controle():
     address = str(data.get("address") or "").strip()[:400]
     material = str(data.get("material") or "").strip()
     teams_count = str(data.get("teams_count") or "").strip()[:80]
+    opening_date = str(data.get("opening_date") or "").strip()[:40]
+    closing_date = str(data.get("closing_date") or "").strip()[:40]
+    affected_base = str(data.get("affected_base") or "").strip()[:150]
     notes = str(data.get("notes") or "").strip()
     status = str(data.get("status") or "Encaminhado").strip()[:60] or "Encaminhado"
 
@@ -32386,10 +32398,10 @@ def api_create_c4_controle():
         cur = conn.cursor()
         _ensure_c4_controle_tables(cur)
         cur.execute("""
-            INSERT INTO c4_controle_cases (ticket, c4_id, cause, address, material, teams_count, notes, status, created_by, updated_by, created_at, updated_at)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            INSERT INTO c4_controle_cases (ticket, c4_id, cause, address, material, teams_count, opening_date, closing_date, affected_base, notes, status, created_by, updated_by, created_at, updated_at)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             RETURNING *;
-        """, (ticket, c4_id, cause, address, material, teams_count, notes, status, who, who, now_brt, now_brt))
+        """, (ticket, c4_id, cause, address, material, teams_count, opening_date, closing_date, affected_base, notes, status, who, who, now_brt, now_brt))
         row = cur.fetchone()
         conn.commit()
         log_action(session.get("user_id"), session.get("username"), f"C4 - Controle: criou caso {ticket or c4_id}")
@@ -32419,6 +32431,9 @@ def api_update_c4_controle(case_id):
     address = str(data.get("address") or "").strip()[:400]
     material = str(data.get("material") or "").strip()
     teams_count = str(data.get("teams_count") or "").strip()[:80]
+    opening_date = str(data.get("opening_date") or "").strip()[:40]
+    closing_date = str(data.get("closing_date") or "").strip()[:40]
+    affected_base = str(data.get("affected_base") or "").strip()[:150]
     notes = str(data.get("notes") or "").strip()
     status = str(data.get("status") or "Encaminhado").strip()[:60] or "Encaminhado"
 
@@ -32441,13 +32456,16 @@ def api_update_c4_controle(case_id):
                 address = %s,
                 material = %s,
                 teams_count = %s,
+                opening_date = %s,
+                closing_date = %s,
+                affected_base = %s,
                 notes = %s,
                 status = %s,
                 updated_by = %s,
                 updated_at = %s
             WHERE id = %s
             RETURNING *;
-        """, (ticket, c4_id, cause, address, material, teams_count, notes, status, who, now_brt, case_id))
+        """, (ticket, c4_id, cause, address, material, teams_count, opening_date, closing_date, affected_base, notes, status, who, now_brt, case_id))
         row = cur.fetchone()
         if not row:
             conn.rollback()

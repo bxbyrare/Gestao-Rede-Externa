@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
+  Calendar,
   Camera,
   Check,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  Clock,
   Copy,
+  Database,
   Download,
   FileText,
   Hash,
@@ -43,6 +46,9 @@ interface C4Case {
   address: string;
   material: string;
   teams_count: string;
+  opening_date: string;
+  closing_date: string;
+  affected_base: string;
   notes: string;
   status: string;
   created_by: string;
@@ -98,6 +104,9 @@ export default function C4ControlePage() {
   const [address, setAddress] = useState('');
   const [material, setMaterial] = useState('');
   const [teamsCount, setTeamsCount] = useState('');
+  const [openingDate, setOpeningDate] = useState('');
+  const [closingDate, setClosingDate] = useState('');
+  const [affectedBase, setAffectedBase] = useState('');
   const [notes, setNotes] = useState('');
   const [status, setStatus] = useState('Encaminhado');
   const [pendingFiles, setPendingFiles] = useState<File[]>([]);
@@ -161,6 +170,19 @@ export default function C4ControlePage() {
     };
   }, [pendingPreviews]);
 
+  function formatDateTimeBrInput(value: string): string {
+    const trimmed = value.trim();
+    if (!trimmed) return '';
+    const digits = trimmed.replace(/\D/g, '');
+    if (digits.length === 12) {
+      return `${digits.slice(0, 2)}/${digits.slice(2, 4)}/${digits.slice(4, 8)} ${digits.slice(8, 10)}:${digits.slice(10, 12)}`;
+    }
+    if (digits.length === 8 && !trimmed.includes('/')) {
+      return `${digits.slice(0, 2)}/${digits.slice(2, 4)}/${digits.slice(4, 8)}`;
+    }
+    return trimmed;
+  }
+
   function openNewModal() {
     setEditingCase(null);
     setTicket('');
@@ -169,6 +191,9 @@ export default function C4ControlePage() {
     setAddress('');
     setMaterial('');
     setTeamsCount('');
+    setOpeningDate('');
+    setClosingDate('');
+    setAffectedBase('');
     setNotes('');
     setStatus('Encaminhado');
     setPendingFiles([]);
@@ -185,6 +210,9 @@ export default function C4ControlePage() {
     setAddress(c.address);
     setMaterial(c.material || '');
     setTeamsCount(c.teams_count || '');
+    setOpeningDate(c.opening_date || '');
+    setClosingDate(c.closing_date || '');
+    setAffectedBase(c.affected_base || '');
     setNotes(c.notes);
     setStatus(c.status || 'Encaminhado');
     setPendingFiles([]);
@@ -201,6 +229,9 @@ export default function C4ControlePage() {
     address: string;
     material: string;
     teams_count: string;
+    opening_date: string;
+    closing_date: string;
+    affected_base: string;
     notes: string;
     photosCount?: number;
   }) {
@@ -209,6 +240,9 @@ export default function C4ControlePage() {
       `Ticket: ${fields.ticket || '-'}`,
       `ID C4: ${fields.c4_id || '-'}`,
       `Status: ${fields.status || '-'}`,
+      `Data de Abertura: ${fields.opening_date || '-'}`,
+      `Data de Fechamento: ${fields.closing_date || '-'}`,
+      `Base Afetada: ${fields.affected_base || '-'}`,
       `Causa: ${fields.cause || '-'}`,
       `Endereço: ${fields.address || '-'}`,
       `Material: ${fields.material || '-'}`,
@@ -259,6 +293,9 @@ export default function C4ControlePage() {
             address: address.trim(),
             material: material.trim(),
             teams_count: teamsCount.trim(),
+            opening_date: formatDateTimeBrInput(openingDate),
+            closing_date: formatDateTimeBrInput(closingDate),
+            affected_base: affectedBase.trim(),
             notes: notes.trim(),
             status,
           },
@@ -272,6 +309,9 @@ export default function C4ControlePage() {
           address: address.trim(),
           material: material.trim(),
           teams_count: teamsCount.trim(),
+          opening_date: formatDateTimeBrInput(openingDate),
+          closing_date: formatDateTimeBrInput(closingDate),
+          affected_base: affectedBase.trim(),
           notes: notes.trim(),
           status,
         });
@@ -327,6 +367,9 @@ export default function C4ControlePage() {
         c.address.toLowerCase().includes(q) ||
         (c.material || '').toLowerCase().includes(q) ||
         (c.teams_count || '').toLowerCase().includes(q) ||
+        (c.opening_date || '').toLowerCase().includes(q) ||
+        (c.closing_date || '').toLowerCase().includes(q) ||
+        (c.affected_base || '').toLowerCase().includes(q) ||
         c.notes.toLowerCase().includes(q) ||
         c.created_by.toLowerCase().includes(q)
       );
@@ -349,6 +392,9 @@ export default function C4ControlePage() {
       'ID',
       'Ticket',
       'ID C4',
+      'Data de Abertura',
+      'Data de Fechamento',
+      'Base Afetada',
       'Causa',
       'Endereço',
       'Material',
@@ -364,6 +410,9 @@ export default function C4ControlePage() {
       c.id,
       c.ticket,
       c.c4_id,
+      c.opening_date || '',
+      c.closing_date || '',
+      c.affected_base || '',
       c.cause,
       c.address,
       c.material || '',
@@ -530,6 +579,9 @@ export default function C4ControlePage() {
                             address: c.address,
                             material: c.material || '',
                             teams_count: c.teams_count || '',
+                            opening_date: c.opening_date || '',
+                            closing_date: c.closing_date || '',
+                            affected_base: c.affected_base || '',
                             notes: c.notes,
                             photosCount: c.photos?.length || 0,
                           }),
@@ -570,6 +622,29 @@ export default function C4ControlePage() {
                 </div>
 
                 <div className="space-y-1.5 text-xs">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pb-1.5 mb-1 border-b border-white/10">
+                    <div className="flex items-start gap-1.5 text-neutral-200">
+                      <Calendar className="w-3.5 h-3.5 text-cyan-400 shrink-0 mt-0.5" />
+                      <span>
+                        <strong className="text-neutral-400">Data de abertura:</strong>{' '}
+                        {c.opening_date || '-'}
+                      </span>
+                    </div>
+                    <div className="flex items-start gap-1.5 text-neutral-200">
+                      <Clock className="w-3.5 h-3.5 text-rose-400 shrink-0 mt-0.5" />
+                      <span>
+                        <strong className="text-neutral-400">Data de fechamento:</strong>{' '}
+                        {c.closing_date || '-'}
+                      </span>
+                    </div>
+                    <div className="flex items-start gap-1.5 text-neutral-200">
+                      <Database className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+                      <span>
+                        <strong className="text-neutral-400">Base afetada:</strong>{' '}
+                        {c.affected_base || '-'}
+                      </span>
+                    </div>
+                  </div>
                   {c.cause && (
                     <div className="flex items-start gap-2 text-neutral-200">
                       <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
@@ -671,6 +746,9 @@ export default function C4ControlePage() {
                     address: address.trim(),
                     material: material.trim(),
                     teams_count: teamsCount.trim(),
+                    opening_date: formatDateTimeBrInput(openingDate),
+                    closing_date: formatDateTimeBrInput(closingDate),
+                    affected_base: affectedBase.trim(),
                     notes: notes.trim(),
                     photosCount: existingPhotos.length + pendingFiles.length,
                   }),
@@ -716,6 +794,37 @@ export default function C4ControlePage() {
                   value={c4Id}
                   onChange={(e) => setC4Id(e.target.value)}
                   placeholder="Ex: C4-2026-00123"
+                />
+              </Field>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <Field label="Data de Abertura">
+                <Input
+                  type="text"
+                  value={openingDate}
+                  onChange={(e) => setOpeningDate(e.target.value)}
+                  onBlur={(e) => setOpeningDate(formatDateTimeBrInput(e.target.value))}
+                  placeholder="23/12/2025 02:36"
+                  maxLength={16}
+                />
+              </Field>
+              <Field label="Data de Fechamento">
+                <Input
+                  type="text"
+                  value={closingDate}
+                  onChange={(e) => setClosingDate(e.target.value)}
+                  onBlur={(e) => setClosingDate(formatDateTimeBrInput(e.target.value))}
+                  placeholder="23/12/2025 02:36"
+                  maxLength={16}
+                />
+              </Field>
+              <Field label="Base Afetada">
+                <Input
+                  type="text"
+                  value={affectedBase}
+                  onChange={(e) => setAffectedBase(e.target.value)}
+                  placeholder="Ex: 1500 clientes / Bangu"
                 />
               </Field>
             </div>
