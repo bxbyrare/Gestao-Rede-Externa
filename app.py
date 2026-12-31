@@ -3841,7 +3841,7 @@ def _resolve_required_permission(path, method):
         return 'veiculos.delete'
 
     # Projects & Folders
-    if p in ('/api/projects', '/api/folders') and method == 'POST':
+    if p in ('/api/projects', '/api/folders', '/api/folders/files') and method == 'POST':
         return 'projetos.create'
     if (p.startswith('/api/projects/') or p.startswith('/api/folders/')) and method in ('POST', 'PUT'):
         return 'projetos.edit'
@@ -10692,16 +10692,43 @@ def api_people_bulk():
         return jsonify({"error": "Erro interno ao processar a requisição."}), 500
 
 
+_PROJECT_FOLDER_FILES_READY = False
+
+
+def _ensure_project_folder_files_table(cur):
+    global _PROJECT_FOLDER_FILES_READY
+    if _PROJECT_FOLDER_FILES_READY:
+        return
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS project_folder_files (
+            id SERIAL PRIMARY KEY,
+            folder_id INT REFERENCES project_folders(id) ON DELETE CASCADE,
+            filename VARCHAR(255) NOT NULL,
+            content_type VARCHAR(150) NOT NULL DEFAULT 'application/octet-stream',
+            file_size BIGINT NOT NULL DEFAULT 0,
+            file_data BYTEA NOT NULL,
+            uploaded_by VARCHAR(150) NOT NULL DEFAULT '',
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        );
+    """)
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_project_folder_files_folder ON project_folder_files(folder_id);")
+    _PROJECT_FOLDER_FILES_READY = True
+
+
 def get_recursive_folder_counts(conn, folder_ids):
     if not folder_ids:
         return {}
     
     cur = conn.cursor()
+    _ensure_project_folder_files_table(cur)
     cur.execute("SELECT id, parent_id FROM project_folders;")
     all_folders = cur.fetchall()
     
     cur.execute("SELECT id, folder_id FROM projects WHERE folder_id IS NOT NULL;")
     all_projects = cur.fetchall()
+
+    cur.execute("SELECT id, folder_id FROM project_folder_files WHERE folder_id IS NOT NULL;")
+    all_folder_files = cur.fetchall()
     cur.close()
     
     children_map = {}
@@ -10712,6 +10739,9 @@ def get_recursive_folder_counts(conn, folder_ids):
     direct_files_map = {}
     for p in all_projects:
         fid = p['folder_id']
+        direct_files_map[fid] = direct_files_map.get(fid, 0) + 1
+    for ff in all_folder_files:
+        fid = ff['folder_id']
         direct_files_map[fid] = direct_files_map.get(fid, 0) + 1
         
     results = {}
@@ -10754,6 +10784,7 @@ def api_get_folders():
     try:
         conn = get_db()
         cur = conn.cursor()
+        _ensure_project_folder_files_table(cur)
         
         if search:
             search_pattern = f"%{search.lower()}%"
@@ -10766,6 +10797,14 @@ def api_get_folders():
                 ORDER BY created_at DESC;
             """, (search_pattern, search_pattern, search_pattern))
             projects = cur.fetchall()
+
+            cur.execute("""
+                SELECT id, folder_id, filename, content_type, file_size, uploaded_by, created_at
+                FROM project_folder_files
+                WHERE LOWER(filename) LIKE %s
+                ORDER BY created_at DESC, id DESC;
+            """, (search_pattern,))
+            folder_files = cur.fetchall()
         else:
             if parent_id is None:
                 cur.execute("SELECT * FROM project_folders WHERE parent_id IS NULL ORDER BY name ASC;")
@@ -10778,6 +10817,22 @@ def api_get_folders():
             else:
                 cur.execute("SELECT * FROM projects WHERE folder_id = %s ORDER BY created_at DESC;", (parent_id,))
             projects = cur.fetchall()
+
+            if parent_id is None:
+                cur.execute("""
+                    SELECT id, folder_id, filename, content_type, file_size, uploaded_by, created_at
+                    FROM project_folder_files
+                    WHERE folder_id IS NULL
+                    ORDER BY created_at DESC, id DESC;
+                """)
+            else:
+                cur.execute("""
+                    SELECT id, folder_id, filename, content_type, file_size, uploaded_by, created_at
+                    FROM project_folder_files
+                    WHERE folder_id = %s
+                    ORDER BY created_at DESC, id DESC;
+                """, (parent_id,))
+            folder_files = cur.fetchall()
         
         folder_ids = [f['id'] for f in folders]
         rec_counts = get_recursive_folder_counts(conn, folder_ids)
@@ -10792,10 +10847,14 @@ def api_get_folders():
             f['folder_count'] = counts['folder_count']
         for p in projects:
             p['created_at'] = p['created_at'].strftime('%d/%m/%Y %H:%M')
+        for ff in folder_files:
+            ff['created_at'] = ff['created_at'].strftime('%d/%m/%Y %H:%M') if ff.get('created_at') else ''
+            ff['url'] = f"/api/folders/files/{ff['id']}/download"
             
         return jsonify({
             "folders": folders,
-            "projects": projects
+            "projects": projects,
+            "files": folder_files
         })
     except Exception as e:
         print("Backend error log:", e)
@@ -10879,6 +10938,165 @@ def api_delete_folder(folder_id):
     except Exception as e:
         print("Backend error log:", e)
         return jsonify({"error": "Erro interno ao processar a requisição."}), 500
+
+
+@app.route('/api/folders/files', methods=['POST'], strict_slashes=False)
+@login_required
+def api_upload_folder_files():
+    folder_id_raw = request.form.get('folder_id')
+    if folder_id_raw in (None, '', 'null', 'undefined'):
+        folder_id = None
+    else:
+        try:
+            folder_id = int(folder_id_raw)
+        except (ValueError, TypeError):
+            return jsonify({"error": "Pasta inválida."}), 400
+
+    all_files = []
+    if 'files' in request.files:
+        all_files.extend(request.files.getlist('files'))
+    if 'file' in request.files:
+        all_files.extend(request.files.getlist('file'))
+    all_files = [f for f in all_files if f and (f.filename or '').strip()]
+
+    if not all_files:
+        return jsonify({"error": "Selecione ao menos um arquivo para carregar."}), 400
+
+    who = (session.get('user_name') or session.get('username') or 'Operador').strip()[:150]
+    now_brt = _grafana_now_brt()
+    conn = None
+    cur = None
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        _ensure_project_folder_files_table(cur)
+
+        if folder_id is not None:
+            cur.execute("SELECT id, name FROM project_folders WHERE id = %s;", (folder_id,))
+            folder_row = cur.fetchone()
+            if not folder_row:
+                cur.close()
+                conn.close()
+                return jsonify({"error": "Pasta não encontrada."}), 404
+
+        saved_files = []
+        for f in all_files:
+            raw_name = os.path.basename(f.filename or '').strip()
+            if not raw_name:
+                continue
+            safe_name = raw_name[:255]
+            raw_bytes = f.read()
+            if not raw_bytes:
+                continue
+            ctype = (f.mimetype or 'application/octet-stream')[:150]
+            cur.execute("""
+                INSERT INTO project_folder_files (folder_id, filename, content_type, file_size, file_data, uploaded_by, created_at)
+                VALUES (%s, %s, %s, %s, %s, %s, %s)
+                RETURNING id, folder_id, filename, content_type, file_size, uploaded_by, created_at;
+            """, (folder_id, safe_name, ctype, len(raw_bytes), psycopg2.Binary(raw_bytes), who, now_brt))
+            r = cur.fetchone()
+            saved_files.append({
+                "id": r["id"],
+                "folder_id": r["folder_id"],
+                "filename": r["filename"],
+                "content_type": r["content_type"],
+                "file_size": r["file_size"],
+                "uploaded_by": r["uploaded_by"],
+                "created_at": r["created_at"].strftime('%d/%m/%Y %H:%M') if r.get("created_at") else '',
+                "url": f"/api/folders/files/{r['id']}/download",
+            })
+
+        if not saved_files:
+            conn.rollback()
+            return jsonify({"error": "Nenhum arquivo válido (não vazio) enviado."}), 400
+
+        conn.commit()
+        log_action(session.get('user_id'), session.get('username'), f"Carregou {len(saved_files)} arquivo(s) na pasta ID {folder_id or 'raiz'}")
+        return jsonify({
+            "success": True,
+            "uploaded_count": len(saved_files),
+            "message": f"{len(saved_files)} arquivo(s) carregado(s) com sucesso!",
+            "files": saved_files,
+        }), 201
+    except Exception as e:
+        if conn:
+            try: conn.rollback()
+            except Exception: pass
+        print("[FOLDER FILES UPLOAD ERROR]", e)
+        return jsonify({"error": "Erro interno ao carregar arquivo(s) na pasta."}), 500
+    finally:
+        if cur:
+            try: cur.close()
+            except Exception: pass
+        if conn:
+            try: conn.close()
+            except Exception: pass
+
+
+@app.route('/api/folders/files/<int:file_id>/download', methods=['GET'], strict_slashes=False)
+@login_required
+def api_download_folder_file(file_id):
+    conn = None
+    cur = None
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        _ensure_project_folder_files_table(cur)
+        cur.execute("SELECT filename, content_type, file_data FROM project_folder_files WHERE id = %s;", (file_id,))
+        row = cur.fetchone()
+        if not row:
+            return jsonify({"error": "Arquivo não encontrado."}), 404
+        raw = bytes(row["file_data"])
+        resp = send_file(
+            io.BytesIO(raw),
+            mimetype=row.get("content_type") or "application/octet-stream",
+            as_attachment=True,
+            download_name=row.get("filename") or f"arquivo_{file_id}",
+        )
+        resp.headers["X-Content-Type-Options"] = "nosniff"
+        return resp
+    except Exception as e:
+        print("[FOLDER FILE DOWNLOAD ERROR]", e)
+        return jsonify({"error": "Erro ao baixar arquivo."}), 500
+    finally:
+        if cur:
+            try: cur.close()
+            except Exception: pass
+        if conn:
+            try: conn.close()
+            except Exception: pass
+
+
+@app.route('/api/folders/files/<int:file_id>', methods=['DELETE'], strict_slashes=False)
+@login_required
+def api_delete_folder_file(file_id):
+    conn = None
+    cur = None
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        _ensure_project_folder_files_table(cur)
+        cur.execute("DELETE FROM project_folder_files WHERE id = %s RETURNING filename;", (file_id,))
+        deleted = cur.fetchone()
+        if not deleted:
+            conn.rollback()
+            return jsonify({"error": "Arquivo não encontrado."}), 404
+        conn.commit()
+        log_action(session.get('user_id'), session.get('username'), f"Excluiu o arquivo da pasta: {deleted['filename']}")
+        return jsonify({"success": True}), 200
+    except Exception as e:
+        if conn:
+            try: conn.rollback()
+            except Exception: pass
+        print("[FOLDER FILE DELETE ERROR]", e)
+        return jsonify({"error": "Erro ao excluir arquivo."}), 500
+    finally:
+        if cur:
+            try: cur.close()
+            except Exception: pass
+        if conn:
+            try: conn.close()
+            except Exception: pass
 
 # --- BULK AND EXPORTS ---
 @app.route('/api/technicians/export', methods=['GET'])

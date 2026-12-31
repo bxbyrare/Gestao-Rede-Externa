@@ -244,6 +244,17 @@ export interface ProjectFolder {
   folder_count: number;
 }
 
+export interface ProjectFolderFile {
+  id: number;
+  folder_id: number | null;
+  filename: string;
+  content_type: string;
+  file_size: number;
+  uploaded_by: string;
+  created_at: string;
+  url: string;
+}
+
 export interface Project {
   id: number;
   name: string;
