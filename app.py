@@ -26552,6 +26552,160 @@ def api_get_wfc_report():
         return jsonify({"error": "Erro ao carregar base WFC."}), 500
 
 
+def _ingest_wfc_bytes_to_relatorio(cur, raw_bytes, fname, user_id, username):
+    """Processa arquivo WFC (.csv ou .xlsx/.xlsm) e atualiza wfc_uploads, wfc_rows e snapshot diário."""
+    lower_name = (fname or '').lower()
+    if lower_name.endswith(('.xlsx', '.xlsm')):
+        import openpyxl
+        wb = openpyxl.load_workbook(io.BytesIO(raw_bytes), read_only=True, data_only=True)
+        try:
+            ws = wb.active
+            all_rows = [
+                [
+                    (c.strftime('%d/%m/%Y') if isinstance(c, (datetime.datetime, datetime.date)) else (str(c).strip() if c is not None else ''))
+                    for c in row
+                ]
+                for row in ws.iter_rows(values_only=True)
+            ]
+            all_rows = [r for r in all_rows if any(c.strip() for c in r)]
+        finally:
+            wb.close()
+    else:
+        text = _decode_wfc_csv_bytes(raw_bytes)
+        lines = [ln for ln in text.splitlines() if ln.strip()]
+        if len(lines) < 2:
+            raise ValueError("O arquivo .csv precisa conter cabeçalho e ao menos uma linha de dados.")
+        sample = "\n".join(lines[:5])
+        delimiter = ';' if sample.count(';') >= sample.count(',') else ','
+        reader = csv.reader(io.StringIO(text), delimiter=delimiter)
+        all_rows = [row for row in reader if any(str(c or '').strip() for c in row)]
+
+    if len(all_rows) < 2:
+        raise ValueError("Nenhuma linha de dados válida encontrada no arquivo WFC.")
+
+    raw_headers = [str(h or '').strip() for h in all_rows[0]]
+    headers = []
+    seen_h = {}
+    for idx, h in enumerate(raw_headers):
+        base_h = h if h else f"Coluna_{idx + 1}"
+        if base_h in seen_h:
+            seen_h[base_h] += 1
+            headers.append(f"{base_h} ({seen_h[base_h]})")
+        else:
+            seen_h[base_h] = 1
+            headers.append(base_h)
+
+    col_map = _detect_wfc_columns(headers)
+    data_rows = all_rows[1:]
+
+    def _cell(row_vals, idx):
+        if idx is None or idx < 0 or idx >= len(row_vals):
+            return ""
+        return str(row_vals[idx] or "").strip()
+
+    parsed_rows = []
+    for r_idx, row_vals in enumerate(data_rows, start=1):
+        row_dict = {}
+        for c_idx, h_name in enumerate(headers):
+            if h_name.lower() == 'prioridade':
+                continue
+            row_dict[h_name] = str(row_vals[c_idx] or '').strip() if c_idx < len(row_vals) else ''
+
+        status_v = _cell(row_vals, col_map['status'])[:150]
+        area_v = _cell(row_vals, col_map['area'])[:150]
+        construtora_v = _cell(row_vals, col_map['construtora'])[:200]
+        classe_v = _cell(row_vals, col_map['classe'])[:100]
+        cidade_v = _cell(row_vals, col_map['cidade'])[:150]
+        uf_raw = _cell(row_vals, col_map['uf'])
+        uf_v = _infer_wfc_uf(uf_raw, area_v, cidade_v)[:10]
+
+        ref_date_v = None
+        for dc_idx in col_map['date_candidates']:
+            ref_date_v = _parse_wfc_date(_cell(row_vals, dc_idx))
+            if ref_date_v:
+                break
+        if ref_date_v is None:
+            for val in row_vals:
+                if '/' in str(val) or '-' in str(val):
+                    ref_date_v = _parse_wfc_date(val)
+                    if ref_date_v:
+                        break
+
+        prio_raw = _norm_wfc_text(_cell(row_vals, col_map['prioridade'])) if col_map['prioridade'] is not None else ''
+        prioridade_v = 'sim' if prio_raw in ('sim', 's', 'yes', 'true', '1') else 'não'
+
+        parsed_rows.append((
+            r_idx,
+            status_v,
+            area_v,
+            construtora_v,
+            classe_v,
+            cidade_v,
+            uf_v,
+            ref_date_v,
+            prioridade_v,
+            json.dumps(row_dict, ensure_ascii=False),
+        ))
+
+    _ensure_wfc_tables(cur)
+    cur.execute("DELETE FROM wfc_uploads;")
+    cur.execute("""
+        INSERT INTO wfc_uploads (filename, headers_json, column_map_json, row_count, uploaded_by, uploaded_by_name)
+        VALUES (%s, %s::jsonb, %s::jsonb, %s, %s, %s)
+        RETURNING id;
+    """, (
+        fname[:255],
+        json.dumps([h for h in headers if h.lower() != 'prioridade'], ensure_ascii=False),
+        json.dumps(col_map, ensure_ascii=False),
+        len(parsed_rows),
+        user_id,
+        username or '',
+    ))
+    upload_id = cur.fetchone()['id']
+
+    from psycopg2.extras import execute_values
+    insert_tuples = [(upload_id, *item) for item in parsed_rows]
+    execute_values(
+        cur,
+        """
+        INSERT INTO wfc_rows (
+            upload_id, row_index, status, area, construtora, classe, cidade, uf, ref_date, prioridade, raw_json
+        ) VALUES %s
+        """,
+        insert_tuples,
+        template="(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb)",
+        page_size=500,
+    )
+
+    snap_totals = _compute_wfc_snapshot_totals(parsed_rows)
+    today_brt = _grafana_now_brt().date()
+    cur.execute("""
+        INSERT INTO wfc_daily_snapshots (
+            snapshot_date, total_rj, capital_rj, interior_rj, total_es, total_geral, note, recorded_by, updated_at
+        )
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, CURRENT_TIMESTAMP)
+        ON CONFLICT (snapshot_date) DO UPDATE SET
+            total_rj = EXCLUDED.total_rj,
+            capital_rj = EXCLUDED.capital_rj,
+            interior_rj = EXCLUDED.interior_rj,
+            total_es = EXCLUDED.total_es,
+            total_geral = EXCLUDED.total_geral,
+            note = CASE WHEN wfc_daily_snapshots.note <> '' THEN wfc_daily_snapshots.note ELSE EXCLUDED.note END,
+            recorded_by = EXCLUDED.recorded_by,
+            updated_at = CURRENT_TIMESTAMP;
+    """, (
+        today_brt,
+        snap_totals['total_rj'],
+        snap_totals['capital_rj'],
+        snap_totals['interior_rj'],
+        snap_totals['total_es'],
+        snap_totals['total_geral'],
+        f"Upload WFC ({fname[:80]})",
+        username or '',
+    ))
+    return upload_id, len(parsed_rows)
+
+
 @app.route('/api/relatorio/wfc/upload', methods=['POST'], strict_slashes=False)
 @login_required
 def api_upload_wfc_csv():
@@ -26569,149 +26723,52 @@ def api_upload_wfc_csv():
         return jsonify({"error": "Arquivo excede o limite de 25 MB."}), 400
 
     try:
-        text = _decode_wfc_csv_bytes(raw_bytes)
-        lines = [ln for ln in text.splitlines() if ln.strip()]
-        if len(lines) < 2:
-            return jsonify({"error": "O arquivo .csv precisa conter cabeçalho e ao menos uma linha de dados."}), 400
-
-        sample = "\n".join(lines[:5])
-        delimiter = ';' if sample.count(';') >= sample.count(',') else ','
-        reader = csv.reader(io.StringIO(text), delimiter=delimiter)
-        all_rows = [row for row in reader if any(str(c or '').strip() for c in row)]
-        if len(all_rows) < 2:
-            return jsonify({"error": "Nenhuma linha de dados válida encontrada no .csv."}), 400
-
-        raw_headers = [str(h or '').strip() for h in all_rows[0]]
-        headers = []
-        seen_h = {}
-        for idx, h in enumerate(raw_headers):
-            base_h = h if h else f"Coluna_{idx + 1}"
-            if base_h in seen_h:
-                seen_h[base_h] += 1
-                headers.append(f"{base_h} ({seen_h[base_h]})")
-            else:
-                seen_h[base_h] = 1
-                headers.append(base_h)
-
-        col_map = _detect_wfc_columns(headers)
-        data_rows = all_rows[1:]
-
-        def _cell(row_vals, idx):
-            if idx is None or idx < 0 or idx >= len(row_vals):
-                return ""
-            return str(row_vals[idx] or "").strip()
-
-        parsed_rows = []
-        for r_idx, row_vals in enumerate(data_rows, start=1):
-            row_dict = {}
-            for c_idx, h_name in enumerate(headers):
-                if h_name.lower() == 'prioridade':
-                    continue
-                row_dict[h_name] = str(row_vals[c_idx] or '').strip() if c_idx < len(row_vals) else ''
-
-            status_v = _cell(row_vals, col_map['status'])[:150]
-            area_v = _cell(row_vals, col_map['area'])[:150]
-            construtora_v = _cell(row_vals, col_map['construtora'])[:200]
-            classe_v = _cell(row_vals, col_map['classe'])[:100]
-            cidade_v = _cell(row_vals, col_map['cidade'])[:150]
-            uf_raw = _cell(row_vals, col_map['uf'])
-            uf_v = _infer_wfc_uf(uf_raw, area_v, cidade_v)[:10]
-
-            ref_date_v = None
-            for dc_idx in col_map['date_candidates']:
-                ref_date_v = _parse_wfc_date(_cell(row_vals, dc_idx))
-                if ref_date_v:
-                    break
-            if ref_date_v is None:
-                for val in row_vals:
-                    if '/' in str(val) or '-' in str(val):
-                        ref_date_v = _parse_wfc_date(val)
-                        if ref_date_v:
-                            break
-
-            prio_raw = _norm_wfc_text(_cell(row_vals, col_map['prioridade'])) if col_map['prioridade'] is not None else ''
-            prioridade_v = 'sim' if prio_raw in ('sim', 's', 'yes', 'true', '1') else 'não'
-
-            parsed_rows.append((
-                r_idx,
-                status_v,
-                area_v,
-                construtora_v,
-                classe_v,
-                cidade_v,
-                uf_v,
-                ref_date_v,
-                prioridade_v,
-                json.dumps(row_dict, ensure_ascii=False),
-            ))
-
         conn = get_db()
         cur = conn.cursor()
-        _ensure_wfc_tables(cur)
-        cur.execute("DELETE FROM wfc_uploads;")
-        cur.execute("""
-            INSERT INTO wfc_uploads (filename, headers_json, column_map_json, row_count, uploaded_by, uploaded_by_name)
-            VALUES (%s, %s::jsonb, %s::jsonb, %s, %s, %s)
-            RETURNING id;
-        """, (
-            fname[:255],
-            json.dumps([h for h in headers if h.lower() != 'prioridade'], ensure_ascii=False),
-            json.dumps(col_map, ensure_ascii=False),
-            len(parsed_rows),
-            session['user_id'],
-            session.get('username', ''),
-        ))
-        upload_id = cur.fetchone()['id']
-
-        from psycopg2.extras import execute_values
-        insert_tuples = [
-            (upload_id, *item) for item in parsed_rows
-        ]
-        execute_values(
-            cur,
-            """
-            INSERT INTO wfc_rows (
-                upload_id, row_index, status, area, construtora, classe, cidade, uf, ref_date, prioridade, raw_json
-            ) VALUES %s
-            """,
-            insert_tuples,
-            template="(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb)",
-            page_size=500,
+        upload_id, row_count = _ingest_wfc_bytes_to_relatorio(
+            cur, raw_bytes, fname, session['user_id'], session.get('username', '')
         )
+        # Sincroniza também com a aba Base de Dados -> WFC + WFEP (Arquivo 1)
+        try:
+            _ensure_base_de_dados_tables(cur)
+            cur.execute("""
+                INSERT INTO base_de_dados_files (
+                    slot_key, category, label, filename, content_type, file_size,
+                    is_chunked, chunk_count, file_data, uploaded_by_user_id, uploaded_by_name, uploaded_at
+                )
+                VALUES (%s, %s, %s, %s, %s, %s, FALSE, 0, %s, %s, %s, CURRENT_TIMESTAMP)
+                ON CONFLICT (slot_key) DO UPDATE SET
+                    filename = EXCLUDED.filename,
+                    content_type = EXCLUDED.content_type,
+                    file_size = EXCLUDED.file_size,
+                    is_chunked = FALSE,
+                    chunk_count = 0,
+                    file_data = EXCLUDED.file_data,
+                    uploaded_by_user_id = EXCLUDED.uploaded_by_user_id,
+                    uploaded_by_name = EXCLUDED.uploaded_by_name,
+                    uploaded_at = CURRENT_TIMESTAMP;
+            """, (
+                'wfc_wfep_1',
+                'wfc_wfep',
+                'WFC + WFEP (Arquivo 1)',
+                fname[:255],
+                'text/csv',
+                len(raw_bytes),
+                psycopg2.Binary(raw_bytes),
+                session['user_id'],
+                session.get('username', ''),
+            ))
+        except Exception as sync_bd_err:
+            print("Warning syncing wfc_wfep_1 from Relatorio WFC:", sync_bd_err)
 
-        # Registra automaticamente o snapshot diário de pendências WFC (FFA) para o gráfico histórico
-        snap_totals = _compute_wfc_snapshot_totals(parsed_rows)
-        today_brt = _grafana_now_brt().date()
-        cur.execute("""
-            INSERT INTO wfc_daily_snapshots (
-                snapshot_date, total_rj, capital_rj, interior_rj, total_es, total_geral, note, recorded_by, updated_at
-            )
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, CURRENT_TIMESTAMP)
-            ON CONFLICT (snapshot_date) DO UPDATE SET
-                total_rj = EXCLUDED.total_rj,
-                capital_rj = EXCLUDED.capital_rj,
-                interior_rj = EXCLUDED.interior_rj,
-                total_es = EXCLUDED.total_es,
-                total_geral = EXCLUDED.total_geral,
-                note = CASE WHEN wfc_daily_snapshots.note <> '' THEN wfc_daily_snapshots.note ELSE EXCLUDED.note END,
-                recorded_by = EXCLUDED.recorded_by,
-                updated_at = CURRENT_TIMESTAMP;
-        """, (
-            today_brt,
-            snap_totals['total_rj'],
-            snap_totals['capital_rj'],
-            snap_totals['interior_rj'],
-            snap_totals['total_es'],
-            snap_totals['total_geral'],
-            f"Upload CSV ({fname[:80]})",
-            session.get('username', ''),
-        ))
         conn.commit()
         cur.close()
         conn.close()
 
-        log_action(session['user_id'], session['username'], f"Importou base WFC (.csv): {fname} ({len(parsed_rows)} linhas)")
-        return jsonify({"success": True, "upload_id": upload_id, "row_count": len(parsed_rows)}), 201
+        log_action(session['user_id'], session['username'], f"Importou base WFC (.csv): {fname} ({row_count} linhas)")
+        return jsonify({"success": True, "upload_id": upload_id, "row_count": row_count}), 201
+    except ValueError as ve:
+        return jsonify({"error": str(ve)}), 400
     except Exception as e:
         print("Error uploading WFC CSV:", e)
         traceback.print_exc()
@@ -27230,6 +27287,18 @@ def _save_base_de_dados_payload(slot_key, raw_bytes, raw_name, content_type):
             try:
                 if os.path.exists(tmp_path):
                     os.remove(tmp_path)
+            except Exception:
+                pass
+
+    if slot_key == 'wfc_wfep_1' and ext in {'csv', 'xlsx', 'xlsm'}:
+        try:
+            cur.execute("SAVEPOINT sp_wfc_rel_sync;")
+            _ingest_wfc_bytes_to_relatorio(cur, raw_bytes, safe_name, uploader_user_id, uploader_name)
+            cur.execute("RELEASE SAVEPOINT sp_wfc_rel_sync;")
+        except Exception as wfc_sync_err:
+            print("Warning syncing Relatorio WFC from Base de Dados:", wfc_sync_err)
+            try:
+                cur.execute("ROLLBACK TO SAVEPOINT sp_wfc_rel_sync;")
             except Exception:
                 pass
 
