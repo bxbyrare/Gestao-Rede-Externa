@@ -126,6 +126,7 @@ export default function ProjectsPage() {
   const [folderUploadSuccess, setFolderUploadSuccess] = useState<string | null>(null);
 
   const [error, setError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
 
   const currentFolderId = crumbs[crumbs.length - 1].id;
@@ -139,6 +140,7 @@ export default function ProjectsPage() {
 
   function load(folderId: number | null, query: string = debouncedSearch) {
     setLoading(true);
+    setLoadError(null);
     const params: Record<string, any> = {};
     if (query) {
       params.search = query;
@@ -151,7 +153,10 @@ export default function ProjectsPage() {
         setProjects(res.projects);
         setFolderFiles(Array.isArray(res.files) ? res.files : []);
       })
-      .catch((err) => console.error(err))
+      .catch((err) => {
+        console.error(err);
+        setLoadError(err instanceof ApiError ? err.message : 'Erro ao carregar pastas e arquivos de projetos.');
+      })
       .finally(() => setLoading(false));
   }
 
@@ -434,6 +439,13 @@ export default function ProjectsPage() {
               </button>
             </span>
           ))}
+        </div>
+      )}
+
+      {loadError && (
+        <div className="mb-4 rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-sm text-rose-300 flex items-center gap-2">
+          <AlertCircle className="w-4 h-4 shrink-0" />
+          <span>{loadError}</span>
         </div>
       )}
 

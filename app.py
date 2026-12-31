@@ -10695,7 +10695,7 @@ def api_people_bulk():
 _PROJECT_FOLDER_FILES_READY = False
 
 
-def _ensure_project_folder_files_table(cur):
+def _ensure_project_folder_files_table(cur, conn=None):
     global _PROJECT_FOLDER_FILES_READY
     if _PROJECT_FOLDER_FILES_READY:
         return
@@ -10712,6 +10712,8 @@ def _ensure_project_folder_files_table(cur):
         );
     """)
     cur.execute("CREATE INDEX IF NOT EXISTS idx_project_folder_files_folder ON project_folder_files(folder_id);")
+    if conn is not None:
+        conn.commit()
     _PROJECT_FOLDER_FILES_READY = True
 
 
@@ -10720,7 +10722,7 @@ def get_recursive_folder_counts(conn, folder_ids):
         return {}
     
     cur = conn.cursor()
-    _ensure_project_folder_files_table(cur)
+    _ensure_project_folder_files_table(cur, conn)
     cur.execute("SELECT id, parent_id FROM project_folders;")
     all_folders = cur.fetchall()
     
@@ -10784,7 +10786,7 @@ def api_get_folders():
     try:
         conn = get_db()
         cur = conn.cursor()
-        _ensure_project_folder_files_table(cur)
+        _ensure_project_folder_files_table(cur, conn)
         
         if search:
             search_pattern = f"%{search.lower()}%"
@@ -10841,12 +10843,12 @@ def api_get_folders():
         conn.close()
         
         for f in folders:
-            f['created_at'] = f['created_at'].strftime('%d/%m/%Y %H:%M')
+            f['created_at'] = f['created_at'].strftime('%d/%m/%Y %H:%M') if f.get('created_at') else ''
             counts = rec_counts.get(f['id'], {'file_count': 0, 'folder_count': 0})
             f['file_count'] = counts['file_count']
             f['folder_count'] = counts['folder_count']
         for p in projects:
-            p['created_at'] = p['created_at'].strftime('%d/%m/%Y %H:%M')
+            p['created_at'] = p['created_at'].strftime('%d/%m/%Y %H:%M') if p.get('created_at') else ''
         for ff in folder_files:
             ff['created_at'] = ff['created_at'].strftime('%d/%m/%Y %H:%M') if ff.get('created_at') else ''
             ff['url'] = f"/api/folders/files/{ff['id']}/download"
@@ -10969,7 +10971,7 @@ def api_upload_folder_files():
     try:
         conn = get_db()
         cur = conn.cursor()
-        _ensure_project_folder_files_table(cur)
+        _ensure_project_folder_files_table(cur, conn)
 
         if folder_id is not None:
             cur.execute("SELECT id, name FROM project_folders WHERE id = %s;", (folder_id,))
@@ -11041,7 +11043,7 @@ def api_download_folder_file(file_id):
     try:
         conn = get_db()
         cur = conn.cursor()
-        _ensure_project_folder_files_table(cur)
+        _ensure_project_folder_files_table(cur, conn)
         cur.execute("SELECT filename, content_type, file_data FROM project_folder_files WHERE id = %s;", (file_id,))
         row = cur.fetchone()
         if not row:
@@ -11075,7 +11077,7 @@ def api_delete_folder_file(file_id):
     try:
         conn = get_db()
         cur = conn.cursor()
-        _ensure_project_folder_files_table(cur)
+        _ensure_project_folder_files_table(cur, conn)
         cur.execute("DELETE FROM project_folder_files WHERE id = %s RETURNING filename;", (file_id,))
         deleted = cur.fetchone()
         if not deleted:
