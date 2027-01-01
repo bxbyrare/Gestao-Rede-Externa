@@ -33957,10 +33957,61 @@ def api_execute_comando():
         conn.commit()
 
         try:
-            sent = _telegram_api_call(cfg["bot_token"], "sendMessage", {
-                "chat_id": chat_id,
-                "text": command_text,
-            }, timeout=15)
+            candidate_ids = [chat_id]
+            stripped = chat_id.lstrip("-")
+            if stripped.isdigit():
+                if not chat_id.startswith("-100"):
+                    candidate_ids.append(f"-100{stripped}")
+                if not chat_id.startswith("-"):
+                    candidate_ids.append(f"-{stripped}")
+
+            sent = None
+            last_tg_err = None
+            used_chat_id = chat_id
+            for cid_try in candidate_ids:
+                try:
+                    sent = _telegram_api_call(cfg["bot_token"], "sendMessage", {
+                        "chat_id": cid_try,
+                        "text": command_text,
+                    }, timeout=15)
+                    used_chat_id = cid_try
+                    break
+                except Exception as try_err:
+                    last_tg_err = try_err
+                    err_low = str(try_err).lower()
+                    if "chat not found" not in err_low and "upgraded" not in err_low:
+                        raise
+
+            if sent is None:
+                # Tenta descobrir o chat_id real pelo nome do grupo via getUpdates
+                try:
+                    discovered = _discover_chats_from_token(cfg["bot_token"])
+                    grp_norm = _normalize_group_title(grp["name"])
+                    for dg in discovered:
+                        if _normalize_group_title(dg["name"]) == grp_norm and dg["chat_id"] not in candidate_ids:
+                            sent = _telegram_api_call(cfg["bot_token"], "sendMessage", {
+                                "chat_id": dg["chat_id"],
+                                "text": command_text,
+                            }, timeout=15)
+                            used_chat_id = dg["chat_id"]
+                            break
+                except Exception:
+                    pass
+
+            if sent is None:
+                err_str = str(last_tg_err or "chat not found")
+                if "chat not found" in err_str.lower():
+                    raise RuntimeError(
+                        f"Chat ID '{chat_id}' não encontrado pelo @{cfg['bot_username'] or 'bot'}. "
+                        f"Confirme se o @{cfg['bot_username'] or 'bot'} está dentro do grupo '{grp['name']}', "
+                        f"envie uma mensagem lá e use 'Configurar Telegram -> Descobrir Grupos' para obter o Chat ID correto (geralmente começa com -100)."
+                    )
+                raise last_tg_err
+
+            if used_chat_id != chat_id:
+                cur.execute("UPDATE telegram_command_groups SET chat_id = %s WHERE id = %s;", (used_chat_id, grp["id"]))
+                cur.execute("UPDATE telegram_command_executions SET chat_id = %s WHERE id = %s;", (used_chat_id, exec_row["id"]))
+
             tg_msg_id = sent.get("message_id")
             cur.execute("""
                 UPDATE telegram_command_executions
