@@ -33347,6 +33347,685 @@ def api_export_relatorio_foton():
             except Exception: pass
 
 
+# ==============================================================================
+# COMANDOS -> INTERAÇÃO COM GRUPOS DO TELEGRAM (/grb e retorno de imagens)
+# ==============================================================================
+_COMANDOS_READY = False
+
+
+def _ensure_comandos_tables(cur, conn=None):
+    global _COMANDOS_READY
+    if _COMANDOS_READY:
+        return
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS telegram_command_config (
+            id SERIAL PRIMARY KEY,
+            bot_token VARCHAR(255) NOT NULL DEFAULT '',
+            bot_username VARCHAR(120) NOT NULL DEFAULT '',
+            last_update_id BIGINT NOT NULL DEFAULT 0,
+            updated_by VARCHAR(150) NOT NULL DEFAULT '',
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        );
+    """)
+    cur.execute("ALTER TABLE telegram_command_config ADD COLUMN IF NOT EXISTS bot_username VARCHAR(120) NOT NULL DEFAULT '';")
+    cur.execute("ALTER TABLE telegram_command_config ADD COLUMN IF NOT EXISTS last_update_id BIGINT NOT NULL DEFAULT 0;")
+
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS telegram_command_groups (
+            id SERIAL PRIMARY KEY,
+            name VARCHAR(200) NOT NULL,
+            chat_id VARCHAR(100) NOT NULL DEFAULT '',
+            is_active BOOLEAN NOT NULL DEFAULT TRUE,
+            created_by VARCHAR(150) NOT NULL DEFAULT '',
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        );
+    """)
+
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS telegram_command_executions (
+            id SERIAL PRIMARY KEY,
+            group_id INT REFERENCES telegram_command_groups(id) ON DELETE SET NULL,
+            group_name VARCHAR(200) NOT NULL DEFAULT '',
+            chat_id VARCHAR(100) NOT NULL DEFAULT '',
+            command_text TEXT NOT NULL,
+            telegram_message_id BIGINT,
+            status VARCHAR(40) NOT NULL DEFAULT 'pending',
+            response_text TEXT NOT NULL DEFAULT '',
+            response_image BYTEA,
+            response_image_mime VARCHAR(100) NOT NULL DEFAULT 'image/jpeg',
+            error_message TEXT NOT NULL DEFAULT '',
+            executed_by VARCHAR(150) NOT NULL DEFAULT '',
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            responded_at TIMESTAMP
+        );
+    """)
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_tg_cmd_exec_created ON telegram_command_executions(id DESC);")
+
+    cur.execute("SELECT COUNT(*) AS cnt FROM telegram_command_groups;")
+    cnt_row = cur.fetchone()
+    if (cnt_row or {}).get("cnt", 0) == 0:
+        cur.execute("""
+            INSERT INTO telegram_command_groups (name, chat_id, is_active, created_by)
+            VALUES (%s, %s, TRUE, %s);
+        """, ("NET - FO MTP - DDD22", "", "Sistema"))
+
+    if conn is not None:
+        conn.commit()
+    _COMANDOS_READY = True
+
+
+def _get_telegram_config(cur):
+    cur.execute("SELECT * FROM telegram_command_config ORDER BY id ASC LIMIT 1;")
+    row = cur.fetchone()
+    env_token = (os.environ.get("TELEGRAM_BOT_TOKEN") or "").strip()
+    if row:
+        token = (row.get("bot_token") or "").strip() or env_token
+        return {
+            "id": row["id"],
+            "bot_token": token,
+            "bot_username": (row.get("bot_username") or "").strip(),
+            "last_update_id": int(row.get("last_update_id") or 0),
+        }
+    return {
+        "id": None,
+        "bot_token": env_token,
+        "bot_username": "",
+        "last_update_id": 0,
+    }
+
+
+def _serialize_command_execution(row):
+    has_img = bool(row.get("has_image") if "has_image" in row else row.get("response_image"))
+    return {
+        "id": row["id"],
+        "group_id": row.get("group_id"),
+        "group_name": row.get("group_name") or "",
+        "chat_id": row.get("chat_id") or "",
+        "command_text": row.get("command_text") or "",
+        "telegram_message_id": row.get("telegram_message_id"),
+        "status": row.get("status") or "pending",
+        "response_text": row.get("response_text") or "",
+        "has_image": has_img,
+        "image_url": f"/api/comandos/executions/{row['id']}/image" if has_img else None,
+        "error_message": row.get("error_message") or "",
+        "executed_by": row.get("executed_by") or "",
+        "created_at": row["created_at"].strftime("%d/%m/%Y %H:%M:%S") if row.get("created_at") else "",
+        "responded_at": row["responded_at"].strftime("%d/%m/%Y %H:%M:%S") if row.get("responded_at") else "",
+    }
+
+
+def _telegram_api_call(token, method, payload=None, timeout=15):
+    import requests
+    url = f"https://api.telegram.org/bot{token}/{method}"
+    resp = requests.post(url, json=payload or {}, timeout=timeout)
+    data = resp.json()
+    if not data.get("ok"):
+        raise RuntimeError(data.get("description") or f"Erro Telegram ({resp.status_code})")
+    return data.get("result")
+
+
+def _telegram_download_file(token, file_id):
+    import requests
+    file_info = _telegram_api_call(token, "getFile", {"file_id": file_id}, timeout=15)
+    file_path = file_info.get("file_path") or ""
+    if not file_path:
+        raise RuntimeError("Arquivo sem file_path no Telegram.")
+    file_url = f"https://api.telegram.org/file/bot{token}/{file_path}"
+    resp = requests.get(file_url, timeout=25)
+    resp.raise_for_status()
+    ext = file_path.rsplit(".", 1)[-1].lower() if "." in file_path else "jpg"
+    mime_map = {
+        "png": "image/png",
+        "webp": "image/webp",
+        "gif": "image/gif",
+        "jpg": "image/jpeg",
+        "jpeg": "image/jpeg",
+    }
+    return resp.content, mime_map.get(ext, "image/jpeg")
+
+
+def _mask_token(token):
+    if not token:
+        return ""
+    if len(token) <= 12:
+        return "*" * len(token)
+    return f"{token[:6]}...{token[-4:]}"
+
+
+@app.route('/api/comandos/state', methods=['GET'], strict_slashes=False)
+@login_required
+def api_get_comandos_state():
+    conn = None
+    cur = None
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        _ensure_comandos_tables(cur, conn)
+        cfg = _get_telegram_config(cur)
+        cur.execute("SELECT id, name, chat_id, is_active, created_by, created_at FROM telegram_command_groups ORDER BY name ASC, id ASC;")
+        groups = []
+        for g in (cur.fetchall() or []):
+            groups.append({
+                "id": g["id"],
+                "name": g["name"],
+                "chat_id": g["chat_id"] or "",
+                "is_active": bool(g["is_active"]),
+                "created_by": g["created_by"] or "",
+                "created_at": g["created_at"].strftime("%d/%m/%Y %H:%M") if g.get("created_at") else "",
+            })
+
+        cur.execute("""
+            SELECT id, group_id, group_name, chat_id, command_text, telegram_message_id,
+                   status, response_text, (response_image IS NOT NULL) AS has_image,
+                   error_message, executed_by, created_at, responded_at
+            FROM telegram_command_executions
+            ORDER BY id DESC
+            LIMIT 40;
+        """)
+        executions = [_serialize_command_execution(r) for r in (cur.fetchall() or [])]
+
+        return jsonify({
+            "configured": bool(cfg["bot_token"]),
+            "bot_username": cfg["bot_username"],
+            "token_masked": _mask_token(cfg["bot_token"]),
+            "groups": groups,
+            "executions": executions,
+            "quick_commands": [
+                "/grb ipran_claro rjnit",
+            ],
+        }), 200
+    except Exception as e:
+        print("[COMANDOS STATE ERROR]", e)
+        return jsonify({"error": "Erro ao carregar painel de Comandos."}), 500
+    finally:
+        if cur:
+            try: cur.close()
+            except Exception: pass
+        if conn:
+            try: conn.close()
+            except Exception: pass
+
+
+@app.route('/api/comandos/config', methods=['POST'], strict_slashes=False)
+@login_required
+@roles_required('Coordenador', 'Supervisor')
+def api_save_comandos_config():
+    data = request.get_json(silent=True) or {}
+    bot_token = str(data.get("bot_token") or "").strip()
+    if not bot_token:
+        return jsonify({"error": "Informe o Bot Token do Telegram."}), 400
+
+    try:
+        me = _telegram_api_call(bot_token, "getMe", {})
+        bot_username = (me.get("username") or "").strip()
+    except Exception as e:
+        return jsonify({"error": f"Token inválido ou sem conexão com o Telegram: {e}"}), 400
+
+    who = (session.get("user_name") or session.get("username") or "Operador").strip()[:150]
+    now_brt = _grafana_now_brt()
+    conn = None
+    cur = None
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        _ensure_comandos_tables(cur, conn)
+        cur.execute("SELECT id FROM telegram_command_config ORDER BY id ASC LIMIT 1;")
+        existing = cur.fetchone()
+        if existing:
+            cur.execute("""
+                UPDATE telegram_command_config
+                SET bot_token = %s, bot_username = %s, updated_by = %s, updated_at = %s
+                WHERE id = %s;
+            """, (bot_token, bot_username, who, now_brt, existing["id"]))
+        else:
+            cur.execute("""
+                INSERT INTO telegram_command_config (bot_token, bot_username, updated_by, updated_at)
+                VALUES (%s, %s, %s, %s);
+            """, (bot_token, bot_username, who, now_brt))
+        conn.commit()
+        log_action(session.get("user_id"), session.get("username"), f"Configurou Bot Telegram @{bot_username} na aba Comandos")
+        return jsonify({
+            "success": True,
+            "bot_username": bot_username,
+            "token_masked": _mask_token(bot_token),
+        }), 200
+    except Exception as e:
+        if conn:
+            try: conn.rollback()
+            except Exception: pass
+        print("[COMANDOS CONFIG ERROR]", e)
+        return jsonify({"error": "Erro ao salvar configuração do Telegram."}), 500
+    finally:
+        if cur:
+            try: cur.close()
+            except Exception: pass
+        if conn:
+            try: conn.close()
+            except Exception: pass
+
+
+@app.route('/api/comandos/discover-groups', methods=['GET'], strict_slashes=False)
+@login_required
+def api_discover_telegram_groups():
+    conn = None
+    cur = None
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        _ensure_comandos_tables(cur, conn)
+        cfg = _get_telegram_config(cur)
+        if not cfg["bot_token"]:
+            return jsonify({"error": "Configure o Bot Token do Telegram primeiro."}), 400
+
+        updates = _telegram_api_call(cfg["bot_token"], "getUpdates", {"limit": 100, "allowed_updates": ["message", "my_chat_member"]}, timeout=15)
+        found = {}
+        for u in (updates or []):
+            msg = u.get("message") or (u.get("my_chat_member") or {})
+            chat = msg.get("chat") if isinstance(msg, dict) else None
+            if not chat:
+                continue
+            ctype = chat.get("type")
+            if ctype in ("group", "supergroup", "channel"):
+                cid = str(chat.get("id"))
+                title = (chat.get("title") or cid).strip()
+                found[cid] = {"chat_id": cid, "name": title, "type": ctype}
+        return jsonify({"groups": list(found.values())}), 200
+    except Exception as e:
+        print("[COMANDOS DISCOVER ERROR]", e)
+        return jsonify({"error": f"Falha ao consultar grupos no Telegram: {e}"}), 400
+    finally:
+        if cur:
+            try: cur.close()
+            except Exception: pass
+        if conn:
+            try: conn.close()
+            except Exception: pass
+
+
+@app.route('/api/comandos/groups', methods=['POST'], strict_slashes=False)
+@login_required
+def api_create_comandos_group():
+    data = request.get_json(silent=True) or {}
+    name = str(data.get("name") or "").strip()[:200]
+    chat_id = str(data.get("chat_id") or "").strip()[:100]
+    if not name:
+        return jsonify({"error": "Informe o nome do grupo."}), 400
+    who = (session.get("user_name") or session.get("username") or "Operador").strip()[:150]
+    conn = None
+    cur = None
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        _ensure_comandos_tables(cur, conn)
+        cur.execute("""
+            INSERT INTO telegram_command_groups (name, chat_id, is_active, created_by)
+            VALUES (%s, %s, TRUE, %s)
+            RETURNING id, name, chat_id, is_active, created_by, created_at;
+        """, (name, chat_id, who))
+        g = cur.fetchone()
+        conn.commit()
+        return jsonify({
+            "success": True,
+            "group": {
+                "id": g["id"],
+                "name": g["name"],
+                "chat_id": g["chat_id"] or "",
+                "is_active": bool(g["is_active"]),
+                "created_by": g["created_by"] or "",
+                "created_at": g["created_at"].strftime("%d/%m/%Y %H:%M") if g.get("created_at") else "",
+            },
+        }), 201
+    except Exception as e:
+        if conn:
+            try: conn.rollback()
+            except Exception: pass
+        print("[COMANDOS GROUP CREATE ERROR]", e)
+        return jsonify({"error": "Erro ao cadastrar grupo."}), 500
+    finally:
+        if cur:
+            try: cur.close()
+            except Exception: pass
+        if conn:
+            try: conn.close()
+            except Exception: pass
+
+
+@app.route('/api/comandos/groups/<int:group_id>', methods=['PUT'], strict_slashes=False)
+@login_required
+def api_update_comandos_group(group_id):
+    data = request.get_json(silent=True) or {}
+    name = str(data.get("name") or "").strip()[:200]
+    chat_id = str(data.get("chat_id") or "").strip()[:100]
+    is_active = bool(data.get("is_active", True))
+    if not name:
+        return jsonify({"error": "Informe o nome do grupo."}), 400
+    conn = None
+    cur = None
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        _ensure_comandos_tables(cur, conn)
+        cur.execute("""
+            UPDATE telegram_command_groups
+            SET name = %s, chat_id = %s, is_active = %s
+            WHERE id = %s
+            RETURNING id;
+        """, (name, chat_id, is_active, group_id))
+        if not cur.fetchone():
+            conn.rollback()
+            return jsonify({"error": "Grupo não encontrado."}), 404
+        conn.commit()
+        return jsonify({"success": True}), 200
+    except Exception as e:
+        if conn:
+            try: conn.rollback()
+            except Exception: pass
+        print("[COMANDOS GROUP UPDATE ERROR]", e)
+        return jsonify({"error": "Erro ao atualizar grupo."}), 500
+    finally:
+        if cur:
+            try: cur.close()
+            except Exception: pass
+        if conn:
+            try: conn.close()
+            except Exception: pass
+
+
+@app.route('/api/comandos/groups/<int:group_id>', methods=['DELETE'], strict_slashes=False)
+@login_required
+def api_delete_comandos_group(group_id):
+    conn = None
+    cur = None
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        _ensure_comandos_tables(cur, conn)
+        cur.execute("DELETE FROM telegram_command_groups WHERE id = %s RETURNING id;", (group_id,))
+        if not cur.fetchone():
+            conn.rollback()
+            return jsonify({"error": "Grupo não encontrado."}), 404
+        conn.commit()
+        return jsonify({"success": True}), 200
+    except Exception as e:
+        if conn:
+            try: conn.rollback()
+            except Exception: pass
+        print("[COMANDOS GROUP DELETE ERROR]", e)
+        return jsonify({"error": "Erro ao excluir grupo."}), 500
+    finally:
+        if cur:
+            try: cur.close()
+            except Exception: pass
+        if conn:
+            try: conn.close()
+            except Exception: pass
+
+
+@app.route('/api/comandos/execute', methods=['POST'], strict_slashes=False)
+@login_required
+def api_execute_comando():
+    data = request.get_json(silent=True) or {}
+    group_id = data.get("group_id")
+    command_text = str(data.get("command") or "").strip()
+
+    if not command_text:
+        return jsonify({"error": "Informe o comando para enviar (ex: /grb ipran_claro rjnit)."}), 400
+    if not group_id:
+        return jsonify({"error": "Selecione o grupo do Telegram."}), 400
+
+    who = (session.get("user_name") or session.get("username") or "Operador").strip()[:150]
+    now_brt = _grafana_now_brt()
+    conn = None
+    cur = None
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        _ensure_comandos_tables(cur, conn)
+
+        cur.execute("SELECT id, name, chat_id FROM telegram_command_groups WHERE id = %s;", (int(group_id),))
+        grp = cur.fetchone()
+        if not grp:
+            return jsonify({"error": "Grupo não encontrado."}), 404
+
+        chat_id = (grp.get("chat_id") or "").strip()
+        cfg = _get_telegram_config(cur)
+
+        if not cfg["bot_token"]:
+            return jsonify({"error": "Bot Token do Telegram não configurado. Clique em 'Configurar Telegram' para informar o token."}), 400
+        if not chat_id:
+            return jsonify({"error": f"O grupo '{grp['name']}' ainda não possui Chat ID configurado. Edite o grupo ou use 'Descobrir Grupos'."}), 400
+
+        cur.execute("""
+            INSERT INTO telegram_command_executions
+                (group_id, group_name, chat_id, command_text, status, executed_by, created_at)
+            VALUES (%s, %s, %s, %s, 'pending', %s, %s)
+            RETURNING *;
+        """, (grp["id"], grp["name"], chat_id, command_text, who, now_brt))
+        exec_row = cur.fetchone()
+        conn.commit()
+
+        try:
+            sent = _telegram_api_call(cfg["bot_token"], "sendMessage", {
+                "chat_id": chat_id,
+                "text": command_text,
+            }, timeout=15)
+            tg_msg_id = sent.get("message_id")
+            cur.execute("""
+                UPDATE telegram_command_executions
+                SET telegram_message_id = %s
+                WHERE id = %s
+                RETURNING id, group_id, group_name, chat_id, command_text, telegram_message_id,
+                          status, response_text, (response_image IS NOT NULL) AS has_image,
+                          error_message, executed_by, created_at, responded_at;
+            """, (tg_msg_id, exec_row["id"]))
+            updated = cur.fetchone()
+            conn.commit()
+            log_action(session.get("user_id"), session.get("username"), f"Comandos: enviou '{command_text}' em {grp['name']}")
+            return jsonify({"success": True, "execution": _serialize_command_execution(updated)}), 201
+        except Exception as tg_err:
+            cur.execute("""
+                UPDATE telegram_command_executions
+                SET status = 'error', error_message = %s
+                WHERE id = %s
+                RETURNING id, group_id, group_name, chat_id, command_text, telegram_message_id,
+                          status, response_text, (response_image IS NOT NULL) AS has_image,
+                          error_message, executed_by, created_at, responded_at;
+            """, (str(tg_err)[:500], exec_row["id"]))
+            updated = cur.fetchone()
+            conn.commit()
+            return jsonify({"error": f"Falha ao enviar para o Telegram: {tg_err}", "execution": _serialize_command_execution(updated)}), 502
+    except Exception as e:
+        if conn:
+            try: conn.rollback()
+            except Exception: pass
+        print("[COMANDOS EXECUTE ERROR]", e)
+        return jsonify({"error": "Erro interno ao executar comando."}), 500
+    finally:
+        if cur:
+            try: cur.close()
+            except Exception: pass
+        if conn:
+            try: conn.close()
+            except Exception: pass
+
+
+@app.route('/api/comandos/executions/<int:exec_id>/poll', methods=['POST'], strict_slashes=False)
+@login_required
+def api_poll_comando_response(exec_id):
+    conn = None
+    cur = None
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        _ensure_comandos_tables(cur, conn)
+
+        cur.execute("""
+            SELECT id, group_id, group_name, chat_id, command_text, telegram_message_id,
+                   status, response_text, (response_image IS NOT NULL) AS has_image,
+                   error_message, executed_by, created_at, responded_at
+            FROM telegram_command_executions
+            WHERE id = %s;
+        """, (exec_id,))
+        exec_row = cur.fetchone()
+        if not exec_row:
+            return jsonify({"error": "Execução não encontrada."}), 404
+
+        if exec_row["status"] == "answered":
+            return jsonify({"execution": _serialize_command_execution(exec_row)}), 200
+
+        cfg = _get_telegram_config(cur)
+        if not cfg["bot_token"]:
+            return jsonify({"execution": _serialize_command_execution(exec_row)}), 200
+
+        offset = cfg["last_update_id"] + 1 if cfg["last_update_id"] > 0 else None
+        payload = {"limit": 50, "timeout": 0}
+        if offset is not None:
+            payload["offset"] = offset
+        updates = _telegram_api_call(cfg["bot_token"], "getUpdates", payload, timeout=15) or []
+
+        target_chat = str(exec_row.get("chat_id") or "").strip()
+        sent_msg_id = exec_row.get("telegram_message_id")
+        max_uid = cfg["last_update_id"]
+        matched_msg = None
+
+        for u in updates:
+            uid = int(u.get("update_id") or 0)
+            if uid > max_uid:
+                max_uid = uid
+            msg = u.get("message") or u.get("channel_post")
+            if not isinstance(msg, dict):
+                continue
+            chat = msg.get("chat") or {}
+            if str(chat.get("id") or "") != target_chat:
+                continue
+            msg_id = int(msg.get("message_id") or 0)
+            if sent_msg_id and msg_id <= int(sent_msg_id):
+                continue
+            reply_to = (msg.get("reply_to_message") or {}).get("message_id")
+            has_media = bool(msg.get("photo") or msg.get("document"))
+            has_text = bool((msg.get("text") or msg.get("caption") or "").strip())
+            if (sent_msg_id and reply_to == sent_msg_id) or has_media or has_text:
+                matched_msg = msg
+                if has_media:
+                    break
+
+        if max_uid > cfg["last_update_id"] and cfg.get("id"):
+            cur.execute("UPDATE telegram_command_config SET last_update_id = %s WHERE id = %s;", (max_uid, cfg["id"]))
+
+        if matched_msg:
+            img_bytes = None
+            img_mime = "image/jpeg"
+            resp_text = (matched_msg.get("caption") or matched_msg.get("text") or "").strip()
+            photos = matched_msg.get("photo") or []
+            doc = matched_msg.get("document") or {}
+            file_id = None
+            if photos:
+                file_id = photos[-1].get("file_id")
+            elif doc and (doc.get("mime_type") or "").startswith("image/"):
+                file_id = doc.get("file_id")
+
+            if file_id:
+                img_bytes, img_mime = _telegram_download_file(cfg["bot_token"], file_id)
+
+            now_brt = _grafana_now_brt()
+            cur.execute("""
+                UPDATE telegram_command_executions
+                SET status = 'answered',
+                    response_text = %s,
+                    response_image = %s,
+                    response_image_mime = %s,
+                    responded_at = %s
+                WHERE id = %s
+                RETURNING id, group_id, group_name, chat_id, command_text, telegram_message_id,
+                          status, response_text, (response_image IS NOT NULL) AS has_image,
+                          error_message, executed_by, created_at, responded_at;
+            """, (
+                resp_text,
+                psycopg2.Binary(img_bytes) if img_bytes else None,
+                img_mime,
+                now_brt,
+                exec_id,
+            ))
+            exec_row = cur.fetchone()
+
+        conn.commit()
+        return jsonify({"execution": _serialize_command_execution(exec_row)}), 200
+    except Exception as e:
+        if conn:
+            try: conn.rollback()
+            except Exception: pass
+        print("[COMANDOS POLL ERROR]", e)
+        return jsonify({"error": f"Erro ao verificar resposta no Telegram: {e}"}), 500
+    finally:
+        if cur:
+            try: cur.close()
+            except Exception: pass
+        if conn:
+            try: conn.close()
+            except Exception: pass
+
+
+@app.route('/api/comandos/executions/<int:exec_id>/image', methods=['GET'], strict_slashes=False)
+@login_required
+def api_get_comando_image(exec_id):
+    conn = None
+    cur = None
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        _ensure_comandos_tables(cur, conn)
+        cur.execute("SELECT response_image, response_image_mime FROM telegram_command_executions WHERE id = %s;", (exec_id,))
+        row = cur.fetchone()
+        if not row or not row.get("response_image"):
+            return jsonify({"error": "Imagem não encontrada."}), 404
+        resp = send_file(
+            io.BytesIO(bytes(row["response_image"])),
+            mimetype=row.get("response_image_mime") or "image/jpeg",
+        )
+        resp.headers["X-Content-Type-Options"] = "nosniff"
+        return resp
+    except Exception as e:
+        print("[COMANDOS IMAGE ERROR]", e)
+        return jsonify({"error": "Erro ao carregar imagem."}), 500
+    finally:
+        if cur:
+            try: cur.close()
+            except Exception: pass
+        if conn:
+            try: conn.close()
+            except Exception: pass
+
+
+@app.route('/api/comandos/executions/<int:exec_id>', methods=['DELETE'], strict_slashes=False)
+@login_required
+def api_delete_comando_execution(exec_id):
+    conn = None
+    cur = None
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        _ensure_comandos_tables(cur, conn)
+        cur.execute("DELETE FROM telegram_command_executions WHERE id = %s RETURNING id;", (exec_id,))
+        if not cur.fetchone():
+            conn.rollback()
+            return jsonify({"error": "Registro não encontrado."}), 404
+        conn.commit()
+        return jsonify({"success": True}), 200
+    except Exception as e:
+        if conn:
+            try: conn.rollback()
+            except Exception: pass
+        print("[COMANDOS DELETE ERROR]", e)
+        return jsonify({"error": "Erro ao excluir registro."}), 500
+    finally:
+        if cur:
+            try: cur.close()
+            except Exception: pass
+        if conn:
+            try: conn.close()
+            except Exception: pass
+
+
 if __name__ == '__main__':
     port = int(os.environ.get("PORT", 5000))
     print(f"[BOOT] Servidor Claro Gestao iniciado na porta {port} em tempo recorde!", flush=True)

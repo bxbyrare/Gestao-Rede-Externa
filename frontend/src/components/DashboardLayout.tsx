@@ -5,7 +5,7 @@ import {
   ClipboardCheck, FolderKanban, FileText, Route as RouteIcon, BarChart3,
   Settings, Menu, X, LogOut, BellRing, ShieldCheck, CheckSquare,
   UserCheck, AlertTriangle, ArrowRight, CalendarCheck, Activity, Compass, Radio,
-  ChevronDown, LayoutGrid, FileSpreadsheet, PanelLeftClose, PanelLeftOpen, Database, Cable, Scale,
+  ChevronDown, LayoutGrid, FileSpreadsheet, PanelLeftClose, PanelLeftOpen, Database, Cable, Scale, Terminal,
 } from 'lucide-react';
 import gsap from 'gsap';
 import { useAuth } from '../state/AuthContext';
@@ -57,6 +57,7 @@ const NAV_ITEMS = [
   { to: '/projetos', label: 'Projetos', icon: FolderKanban },
   { to: '/formularios', label: 'Formulários', icon: FileText },
   { to: '/rotas', label: 'Rotas', icon: RouteIcon },
+  { to: '/comandos', label: 'Comandos', icon: Terminal },
   { to: '/indicadores', label: 'Indicadores', icon: BarChart3 },
   { to: '/relatorio', label: 'Relatório', icon: FileSpreadsheet },
   { to: '/perfil', label: 'Meu Perfil', icon: UserCheck },

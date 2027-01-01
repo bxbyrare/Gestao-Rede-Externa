@@ -39,6 +39,7 @@ const ProfilePage = lazy(() => import('./pages/ProfilePage'));
 const FormResponderPage = lazy(() => import('./pages/FormResponderPage'));
 const GrafanaPage = lazy(() => import('./pages/GrafanaPage'));
 const SgoPage = lazy(() => import('./pages/SgoPage'));
+const ComandosPage = lazy(() => import('./pages/ComandosPage'));
 
 function RouteLoader() {
   return (
@@ -139,6 +140,7 @@ export default function App() {
               <Route path="projetos" element={<ProjectsPage />} />
               <Route path="formularios" element={<FormulariosPage />} />
               <Route path="rotas" element={<RotasPage />} />
+              <Route path="comandos" element={<ComandosPage />} />
               <Route path="indicadores" element={<IndicatorsPage />} />
               <Route path="relatorio" element={<RelatorioPage />} />
               <Route path="infra-presenca" element={<InfraPresencaPage />} />
