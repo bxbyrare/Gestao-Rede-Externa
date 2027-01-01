@@ -219,13 +219,19 @@ export default function ComandosPage() {
     setDiscovering(true);
     setConfigMsg(null);
     try {
-      const res = await api.get<{ groups: DiscoveredGroup[] }>('/api/comandos/discover-groups');
+      const res = await api.get<{ groups: DiscoveredGroup[]; auto_bound?: { name: string; chat_id: string }[] }>('/api/comandos/discover-groups');
       const list = Array.isArray(res.groups) ? res.groups : [];
       setDiscoveredGroups(list);
-      if (list.length === 0) {
+      if (Array.isArray(res.auto_bound) && res.auto_bound.length > 0) {
+        await fetchState();
+        setConfigMsg({
+          type: 'ok',
+          text: `Grupo(s) vinculado(s) automaticamente: ${res.auto_bound.map((b) => `${b.name} (${b.chat_id})`).join(', ')}`,
+        });
+      } else if (list.length === 0) {
         setConfigMsg({
           type: 'err',
-          text: 'Nenhum grupo detectado ainda. Envie uma mensagem no grupo com o bot adicionado e tente novamente.',
+          text: 'Nenhum grupo detectado ainda. Adicione o bot como administrador no grupo (ou envie um /teste no grupo) e clique em Descobrir Grupos novamente.',
         });
       }
     } catch (err) {
@@ -586,7 +592,7 @@ export default function ComandosPage() {
               <div>
                 <div className="text-xs font-bold">2. Grupos Autorizados</div>
                 <div className="text-[11px] text-neutral-400">
-                  Cadastre o nome do grupo e o Chat ID (ou clique em Descobrir Grupos após enviar uma mensagem no grupo).
+                  1) Adicione <strong>@{botUsername || 'seu_bot'}</strong> no grupo (ex: <strong>NET - FO MTP - DDD22</strong>). 2) Envie um comando ou mensagem no grupo (ou torne o bot administrador) e clique em <strong>Descobrir Grupos</strong>.
                 </div>
               </div>
               <Button

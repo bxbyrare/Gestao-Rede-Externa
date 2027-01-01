@@ -33604,6 +33604,32 @@ def api_save_comandos_config():
             except Exception: pass
 
 
+def _discover_chats_from_token(token):
+    updates = _telegram_api_call(
+        token,
+        "getUpdates",
+        {"limit": 100, "allowed_updates": ["message", "edited_message", "my_chat_member", "channel_post"]},
+        timeout=15,
+    )
+    found = {}
+    for u in (updates or []):
+        for key in ("message", "edited_message", "my_chat_member", "channel_post"):
+            msg = u.get(key)
+            chat = msg.get("chat") if isinstance(msg, dict) else None
+            if not chat:
+                continue
+            ctype = chat.get("type")
+            if ctype in ("group", "supergroup", "channel"):
+                cid = str(chat.get("id"))
+                title = (chat.get("title") or cid).strip()
+                found[cid] = {"chat_id": cid, "name": title, "type": ctype}
+    return list(found.values())
+
+
+def _normalize_group_title(s):
+    return " ".join((s or "").lower().split())
+
+
 @app.route('/api/comandos/discover-groups', methods=['GET'], strict_slashes=False)
 @login_required
 def api_discover_telegram_groups():
@@ -33617,19 +33643,24 @@ def api_discover_telegram_groups():
         if not cfg["bot_token"]:
             return jsonify({"error": "Configure o Bot Token do Telegram primeiro."}), 400
 
-        updates = _telegram_api_call(cfg["bot_token"], "getUpdates", {"limit": 100, "allowed_updates": ["message", "my_chat_member"]}, timeout=15)
-        found = {}
-        for u in (updates or []):
-            msg = u.get("message") or (u.get("my_chat_member") or {})
-            chat = msg.get("chat") if isinstance(msg, dict) else None
-            if not chat:
-                continue
-            ctype = chat.get("type")
-            if ctype in ("group", "supergroup", "channel"):
-                cid = str(chat.get("id"))
-                title = (chat.get("title") or cid).strip()
-                found[cid] = {"chat_id": cid, "name": title, "type": ctype}
-        return jsonify({"groups": list(found.values())}), 200
+        discovered = _discover_chats_from_token(cfg["bot_token"])
+        auto_bound = []
+        if discovered:
+            cur.execute("SELECT id, name, chat_id FROM telegram_command_groups WHERE COALESCE(chat_id, '') = '';")
+            pending_groups = cur.fetchall() or []
+            for pg in pending_groups:
+                pg_norm = _normalize_group_title(pg["name"])
+                for dg in discovered:
+                    if _normalize_group_title(dg["name"]) == pg_norm:
+                        cur.execute(
+                            "UPDATE telegram_command_groups SET chat_id = %s WHERE id = %s;",
+                            (dg["chat_id"], pg["id"]),
+                        )
+                        auto_bound.append({"name": pg["name"], "chat_id": dg["chat_id"]})
+                        break
+            if auto_bound:
+                conn.commit()
+        return jsonify({"groups": discovered, "auto_bound": auto_bound}), 200
     except Exception as e:
         print("[COMANDOS DISCOVER ERROR]", e)
         return jsonify({"error": f"Falha ao consultar grupos no Telegram: {e}"}), 400
@@ -33657,11 +33688,24 @@ def api_create_comandos_group():
         conn = get_db()
         cur = conn.cursor()
         _ensure_comandos_tables(cur, conn)
-        cur.execute("""
-            INSERT INTO telegram_command_groups (name, chat_id, is_active, created_by)
-            VALUES (%s, %s, TRUE, %s)
-            RETURNING id, name, chat_id, is_active, created_by, created_at;
-        """, (name, chat_id, who))
+        cur.execute(
+            "SELECT id FROM telegram_command_groups WHERE LOWER(TRIM(name)) = LOWER(TRIM(%s)) AND COALESCE(chat_id, '') = '' LIMIT 1;",
+            (name,),
+        )
+        existing_empty = cur.fetchone()
+        if existing_empty and chat_id:
+            cur.execute("""
+                UPDATE telegram_command_groups
+                SET name = %s, chat_id = %s, is_active = TRUE
+                WHERE id = %s
+                RETURNING id, name, chat_id, is_active, created_by, created_at;
+            """, (name, chat_id, existing_empty["id"]))
+        else:
+            cur.execute("""
+                INSERT INTO telegram_command_groups (name, chat_id, is_active, created_by)
+                VALUES (%s, %s, TRUE, %s)
+                RETURNING id, name, chat_id, is_active, created_by, created_at;
+            """, (name, chat_id, who))
         g = cur.fetchone()
         conn.commit()
         return jsonify({
@@ -33793,7 +33837,19 @@ def api_execute_comando():
         if not cfg["bot_token"]:
             return jsonify({"error": "Bot Token do Telegram não configurado. Clique em 'Configurar Telegram' para informar o token."}), 400
         if not chat_id:
-            return jsonify({"error": f"O grupo '{grp['name']}' ainda não possui Chat ID configurado. Edite o grupo ou use 'Descobrir Grupos'."}), 400
+            try:
+                discovered = _discover_chats_from_token(cfg["bot_token"])
+                grp_norm = _normalize_group_title(grp["name"])
+                for dg in discovered:
+                    if _normalize_group_title(dg["name"]) == grp_norm:
+                        chat_id = dg["chat_id"]
+                        cur.execute("UPDATE telegram_command_groups SET chat_id = %s WHERE id = %s;", (chat_id, grp["id"]))
+                        conn.commit()
+                        break
+            except Exception:
+                pass
+        if not chat_id:
+            return jsonify({"error": f"O grupo '{grp['name']}' ainda não possui Chat ID configurado. Adicione o bot @{cfg['bot_username'] or 'do portal'} no grupo, envie uma mensagem lá e clique em 'Configurar Telegram -> Descobrir Grupos'."}), 400
 
         cur.execute("""
             INSERT INTO telegram_command_executions
@@ -33892,7 +33948,7 @@ def api_poll_comando_response(exec_id):
             uid = int(u.get("update_id") or 0)
             if uid > max_uid:
                 max_uid = uid
-            msg = u.get("message") or u.get("channel_post")
+            msg = u.get("message") or u.get("edited_message") or u.get("channel_post")
             if not isinstance(msg, dict):
                 continue
             chat = msg.get("chat") or {}
