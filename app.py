@@ -33627,7 +33627,103 @@ def _discover_chats_from_token(token):
 
 
 def _normalize_group_title(s):
-    return " ".join((s or "").lower().split())
+    import re
+    return re.sub(r'[^a-z0-9]+', '', (s or '').lower())
+
+
+@app.route('/api/comandos/diagnostics', methods=['GET'], strict_slashes=False)
+@login_required
+def api_comandos_diagnostics():
+    conn = None
+    cur = None
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        _ensure_comandos_tables(cur, conn)
+        cfg = _get_telegram_config(cur)
+        if not cfg["bot_token"]:
+            return jsonify({"error": "Bot Token não configurado."}), 400
+        me = _telegram_api_call(cfg["bot_token"], "getMe", {})
+        wh = _telegram_api_call(cfg["bot_token"], "getWebhookInfo", {})
+        updates = _telegram_api_call(
+            cfg["bot_token"],
+            "getUpdates",
+            {"limit": 100, "allowed_updates": ["message", "edited_message", "my_chat_member", "channel_post"]},
+            timeout=15,
+        ) or []
+        chats = _discover_chats_from_token(cfg["bot_token"])
+        return jsonify({
+            "bot_username": me.get("username") or "",
+            "can_read_all_group_messages": bool(me.get("can_read_all_group_messages")),
+            "webhook_url": (wh or {}).get("url") or "",
+            "updates_count": len(updates),
+            "chats_detected": chats,
+        }), 200
+    except Exception as e:
+        return jsonify({"error": f"Erro no diagnóstico Telegram: {e}"}), 400
+    finally:
+        if cur:
+            try: cur.close()
+            except Exception: pass
+        if conn:
+            try: conn.close()
+            except Exception: pass
+
+
+@app.route('/api/comandos/ingest', methods=['POST'], strict_slashes=False)
+def api_ingest_comando_response():
+    """Permite que um bridge/userbot externo (ex: Telethon) envie a imagem/resposta de outro bot no grupo."""
+    secret = (os.environ.get("COMANDOS_INGEST_SECRET") or "").strip()
+    if secret:
+        provided = (request.headers.get("X-Comandos-Secret") or request.form.get("secret") or "").strip()
+        if provided != secret:
+            return jsonify({"error": "Não autorizado."}), 401
+    elif "user_id" not in session:
+        return jsonify({"error": "Não autenticado."}), 401
+
+    exec_id = request.form.get("execution_id") or (request.get_json(silent=True) or {}).get("execution_id")
+    resp_text = str(request.form.get("response_text") or (request.get_json(silent=True) or {}).get("response_text") or "").strip()
+    img_file = request.files.get("image") if request.files else None
+    img_bytes = img_file.read() if img_file else None
+    img_mime = (img_file.mimetype or "image/jpeg") if img_file else "image/jpeg"
+
+    if not exec_id:
+        return jsonify({"error": "Informe execution_id."}), 400
+
+    now_brt = _grafana_now_brt()
+    conn = None
+    cur = None
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        _ensure_comandos_tables(cur, conn)
+        cur.execute("""
+            UPDATE telegram_command_executions
+            SET status = 'answered',
+                response_text = %s,
+                response_image = COALESCE(%s, response_image),
+                response_image_mime = %s,
+                responded_at = %s
+            WHERE id = %s
+            RETURNING id;
+        """, (resp_text, psycopg2.Binary(img_bytes) if img_bytes else None, img_mime, now_brt, int(exec_id)))
+        if not cur.fetchone():
+            conn.rollback()
+            return jsonify({"error": "Execução não encontrada."}), 404
+        conn.commit()
+        return jsonify({"success": True}), 200
+    except Exception as e:
+        if conn:
+            try: conn.rollback()
+            except Exception: pass
+        return jsonify({"error": f"Erro ao registrar resposta: {e}"}), 500
+    finally:
+        if cur:
+            try: cur.close()
+            except Exception: pass
+        if conn:
+            try: conn.close()
+            except Exception: pass
 
 
 @app.route('/api/comandos/discover-groups', methods=['GET'], strict_slashes=False)

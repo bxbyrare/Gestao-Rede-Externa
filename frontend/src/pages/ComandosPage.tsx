@@ -84,6 +84,13 @@ export default function ComandosPage() {
   const [configMsg, setConfigMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [discoveredGroups, setDiscoveredGroups] = useState<DiscoveredGroup[]>([]);
   const [discovering, setDiscovering] = useState(false);
+  const [diagInfo, setDiagInfo] = useState<{
+    bot_username: string;
+    can_read_all_group_messages: boolean;
+    webhook_url: string;
+    updates_count: number;
+    chats_detected: DiscoveredGroup[];
+  } | null>(null);
   const [newGroupName, setNewGroupName] = useState('');
   const [newGroupChatId, setNewGroupChatId] = useState('');
   const [savingGroup, setSavingGroup] = useState(false);
@@ -219,7 +226,13 @@ export default function ComandosPage() {
     setDiscovering(true);
     setConfigMsg(null);
     try {
-      const res = await api.get<{ groups: DiscoveredGroup[]; auto_bound?: { name: string; chat_id: string }[] }>('/api/comandos/discover-groups');
+      const [res, diag] = await Promise.all([
+        api.get<{ groups: DiscoveredGroup[]; auto_bound?: { name: string; chat_id: string }[] }>('/api/comandos/discover-groups'),
+        api.get<any>('/api/comandos/diagnostics').catch(() => null),
+      ]);
+      if (diag && !diag.error) {
+        setDiagInfo(diag);
+      }
       const list = Array.isArray(res.groups) ? res.groups : [];
       setDiscoveredGroups(list);
       if (Array.isArray(res.auto_bound) && res.auto_bound.length > 0) {
@@ -231,7 +244,7 @@ export default function ComandosPage() {
       } else if (list.length === 0) {
         setConfigMsg({
           type: 'err',
-          text: 'Nenhum grupo detectado ainda. Adicione o bot como administrador no grupo (ou envie um /teste no grupo) e clique em Descobrir Grupos novamente.',
+          text: 'Nenhum grupo detectado pelo Telegram ainda. Veja o diagnóstico abaixo.',
         });
       }
     } catch (err) {
@@ -606,6 +619,23 @@ export default function ComandosPage() {
                 Descobrir Grupos
               </Button>
             </div>
+
+            {diagInfo && (
+              <div className="p-2.5 rounded-xl bg-black/25 border border-white/10 text-[11px] space-y-1 text-neutral-300">
+                <div>
+                  <strong>Diagnóstico (@{diagInfo.bot_username}):</strong>{' '}
+                  Leitura total de grupos (Privacy Mode):{' '}
+                  <span className={diagInfo.can_read_all_group_messages ? 'text-emerald-400 font-bold' : 'text-amber-400 font-bold'}>
+                    {diagInfo.can_read_all_group_messages ? 'Liberada (OFF)' : 'Restrita (ON — torne o bot Admin ou desative via /setprivacy no @BotFather)'}
+                  </span>
+                </div>
+                <div>
+                  Updates recentes recebidos: <strong>{diagInfo.updates_count}</strong> · Grupos detectados:{' '}
+                  <strong>{diagInfo.chats_detected?.length || 0}</strong>
+                  {diagInfo.webhook_url ? ` · Webhook ativo: ${diagInfo.webhook_url}` : ''}
+                </div>
+              </div>
+            )}
 
             {discoveredGroups.length > 0 && (
               <div className="space-y-1.5 pt-2">
