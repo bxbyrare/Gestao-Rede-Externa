@@ -15753,7 +15753,7 @@ def api_get_route_contents(route_id):
         
         if folder_id:
             cur.execute("""
-                SELECT rf.*, u.username AS uploader_name 
+                SELECT rf.id, rf.route_id, rf.folder_id, rf.filename, rf.filepath, rf.filesize, rf.filetype, rf.uploaded_by, rf.uploaded_at, u.username AS uploader_name 
                 FROM route_files rf 
                 LEFT JOIN users u ON rf.uploaded_by = u.id 
                 WHERE rf.route_id = %s AND rf.folder_id = %s 
@@ -15761,7 +15761,7 @@ def api_get_route_contents(route_id):
             """, (route_id, folder_id))
         else:
             cur.execute("""
-                SELECT rf.*, u.username AS uploader_name 
+                SELECT rf.id, rf.route_id, rf.folder_id, rf.filename, rf.filepath, rf.filesize, rf.filetype, rf.uploaded_by, rf.uploaded_at, u.username AS uploader_name 
                 FROM route_files rf 
                 LEFT JOIN users u ON rf.uploaded_by = u.id 
                 WHERE rf.route_id = %s AND rf.folder_id IS NULL 
@@ -15863,11 +15863,13 @@ def api_upload_route_files(route_id):
         cur = conn.cursor()
 
         ALLOWED_ROUTE_EXTENSIONS = {
-            'kmz', 'kml', 'pdf', 'zip', 'rar', '7z', 'sor', 'trc', 'otdr',
+            'kmz', 'kml', 'pdf', 'zip', 'rar', '7z', 'sor', 'csor', 'msor', 'trc', 'otdr',
             'xlsx', 'xls', 'csv', 'doc', 'docx', 'ppt', 'pptx',
             'png', 'jpg', 'jpeg', 'webp', 'txt', 'dwg', 'dxf', 'json', 'xml', 'gpx'
         }
         MAX_ROUTE_FILE_SIZE = 50 * 1024 * 1024  # 50 MB por arquivo
+
+        cur.execute("ALTER TABLE route_files ADD COLUMN IF NOT EXISTS file_data BYTEA;")
 
         for f in uploaded_files:
             if not f or not f.filename:
@@ -15881,7 +15883,7 @@ def api_upload_route_files(route_id):
             ext = raw_filename.rsplit('.', 1)[-1].lower() if '.' in raw_filename else ''
             if ext not in ALLOWED_ROUTE_EXTENSIONS:
                 return jsonify({
-                    "error": f"Extensão '.{ext}' não permitida para anexos de rotas. Formatos aceitos: KMZ, KML, PDF, ZIP, RAR, SOR, planilhas, documentos e imagens."
+                    "error": f"Extensão '.{ext}' não permitida para anexos de rotas. Formatos aceitos: KMZ, KML, PDF, ZIP, RAR, SOR, CSOR, planilhas, documentos e imagens."
                 }), 400
             
             unique_prefix = datetime.datetime.now().strftime('%Y%m%d%H%M%S') + '_' + str(os.urandom(3).hex())
@@ -15889,19 +15891,18 @@ def api_upload_route_files(route_id):
             rel_filepath = f"rotas/{route_id}/{saved_filename}"
             full_dest_path = os.path.join(target_dir, saved_filename)
             
-            f.save(full_dest_path)
-            filesize = os.path.getsize(full_dest_path)
+            raw_bytes = f.read()
+            filesize = len(raw_bytes)
             if filesize > MAX_ROUTE_FILE_SIZE:
-                try:
-                    os.remove(full_dest_path)
-                except Exception:
-                    pass
                 return jsonify({"error": f"O arquivo '{raw_filename}' excede o tamanho máximo permitido de 50MB."}), 400
 
+            with open(full_dest_path, 'wb') as out_fp:
+                out_fp.write(raw_bytes)
+
             cur.execute("""
-                INSERT INTO route_files (route_id, folder_id, filename, filepath, filesize, filetype, uploaded_by)
-                VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING id;
-            """, (route_id, folder_id, raw_filename, rel_filepath, filesize, ext, session['user_id']))
+                INSERT INTO route_files (route_id, folder_id, filename, filepath, filesize, filetype, uploaded_by, file_data)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s) RETURNING id;
+            """, (route_id, folder_id, raw_filename, rel_filepath, filesize, ext, session['user_id'], psycopg2.Binary(raw_bytes)))
             file_id = cur.fetchone()['id']
             saved_list.append({"id": file_id, "filename": raw_filename, "filepath": rel_filepath})
 
@@ -15959,8 +15960,30 @@ def _sor_read_cstr(buf, pos, end):
 
 
 def _parse_sor_bytes(raw_bytes):
-    """Parser nativo Telcordia GR-196 / SR-4731 (.SOR v1 e v2) para curva OTDR e eventos."""
+    """Parser nativo Telcordia GR-196 / SR-4731 (.SOR v1 e v2 / .CSOR) para curva OTDR e eventos."""
+    import gzip
     import struct
+    import zipfile
+
+    if raw_bytes[:2] == b"PK":
+        try:
+            with zipfile.ZipFile(io.BytesIO(raw_bytes)) as zf:
+                names = zf.namelist()
+                sor_names = [n for n in names if n.lower().endswith('.sor')] or names
+                if sor_names:
+                    raw_bytes = zf.read(sor_names[0])
+        except Exception:
+            pass
+    elif raw_bytes[:2] == b"\x1f\x8b":
+        try:
+            raw_bytes = gzip.decompress(raw_bytes)
+        except Exception:
+            pass
+
+    if raw_bytes[:4] != b"Map\x00":
+        map_off = raw_bytes.find(b"Map\x00", 0, 512)
+        if map_off > 0:
+            raw_bytes = raw_bytes[map_off:]
 
     n_bytes = len(raw_bytes)
     if n_bytes < 32:
@@ -16193,11 +16216,13 @@ def api_view_route_sor_file(file_id):
             return jsonify({"error": "Arquivo não encontrado."}), 404
 
         full_path = os.path.join(UPLOAD_FOLDER, file_row['filepath'])
-        if not os.path.exists(full_path):
-            return jsonify({"error": "Arquivo .SOR não localizado no disco."}), 404
-
-        with open(full_path, "rb") as fp:
-            raw_bytes = fp.read()
+        if os.path.exists(full_path):
+            with open(full_path, "rb") as fp:
+                raw_bytes = fp.read()
+        elif file_row.get('file_data'):
+            raw_bytes = bytes(file_row['file_data'])
+        else:
+            return jsonify({"error": "Arquivo .SOR/.CSOR não localizado no servidor."}), 404
 
         parsed = _parse_sor_bytes(raw_bytes)
         parsed["filename"] = file_row["filename"]

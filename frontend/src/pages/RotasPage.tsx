@@ -1571,8 +1571,11 @@ function RouteDetail({ route, onBack }: { route: RouteItem; onBack: () => void }
       alert(err instanceof ApiError ? err.message : 'Erro ao excluir arquivo.');
     }
   }
+  const [uploadingFiles, setUploadingFiles] = useState(false);
+
   async function handleFileUpload(fileList: FileList | null) {
     if (!fileList || fileList.length === 0) return;
+    setUploadingFiles(true);
     const fd = new FormData();
     Array.from(fileList).forEach((f) => fd.append('files', f));
     if (currentFolderId !== null) fd.append('folder_id', String(currentFolderId));
@@ -1581,6 +1584,8 @@ function RouteDetail({ route, onBack }: { route: RouteItem; onBack: () => void }
       loadContents();
     } catch (err) {
       alert(err instanceof ApiError ? err.message : 'Erro ao enviar arquivos.');
+    } finally {
+      setUploadingFiles(false);
     }
   }
 
@@ -1636,9 +1641,20 @@ function RouteDetail({ route, onBack }: { route: RouteItem; onBack: () => void }
                 <FolderPlus className="w-4 h-4 mr-1.5 text-sky-400" /> Nova Pasta
               </Button>
               <label className="inline-flex">
-                <input type="file" multiple className="hidden" onChange={(e) => handleFileUpload(e.target.files)} />
-                <span className="h-10 px-5 rounded-xl bg-red-600 hover:bg-red-500 text-white text-sm font-semibold flex items-center gap-2 cursor-pointer shadow-lg shadow-red-600/20 transition-all">
-                  <Upload className="w-4 h-4" /> Enviar Arquivos
+                <input
+                  type="file"
+                  multiple
+                  disabled={uploadingFiles}
+                  className="hidden"
+                  onChange={(e) => {
+                    const files = e.target.files;
+                    void handleFileUpload(files);
+                    e.target.value = '';
+                  }}
+                />
+                <span className={`h-10 px-5 rounded-xl bg-red-600 hover:bg-red-500 text-white text-sm font-semibold flex items-center gap-2 cursor-pointer shadow-lg shadow-red-600/20 transition-all ${uploadingFiles ? 'opacity-60 pointer-events-none' : ''}`}>
+                  {uploadingFiles ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}
+                  {uploadingFiles ? 'Enviando...' : 'Enviar Arquivos'}
                 </span>
               </label>
             </div>
@@ -1823,12 +1839,12 @@ function RouteDetail({ route, onBack }: { route: RouteItem; onBack: () => void }
                       {formatBytes(f.filesize)} · {f.uploaded_at || ''}
                     </div>
                   </div>
-                  {f.filename.toLowerCase().endsWith('.sor') && (
+                  {(f.filename.toLowerCase().endsWith('.sor') || f.filename.toLowerCase().endsWith('.csor')) && (
                     <button
                       type="button"
                       disabled={sorLoadingId === f.id}
                       onClick={() => openSorViewer(f)}
-                      title="Abrir Mini TV — Visualizador de Curva .SOR"
+                      title="Abrir Mini TV — Visualizador de Curva .SOR / .CSOR"
                       className="w-8 h-8 rounded-lg flex items-center justify-center text-sky-400 hover:text-sky-300 hover:bg-sky-500/15 transition-colors disabled:opacity-50 cursor-pointer"
                     >
                       {sorLoadingId === f.id ? (
