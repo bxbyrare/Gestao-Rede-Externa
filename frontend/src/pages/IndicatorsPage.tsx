@@ -70,26 +70,14 @@ function defaultTimeRows(areas: string[], values: Record<string, string> = {}): 
 
 function defaultData(region: IndicatorRegion = 'Interior') {
   const areas = AREAS_BY_REGION[region];
-  if (region === 'Capital') {
-    return {
-      ral: defaultPctRows(areas),
-      rec: defaultPctRows(areas),
-      hfc: defaultPctRows(areas),
-      gpon: defaultPctRows(areas),
-      me11: defaultPctRows(areas),
-      me3_hfc: defaultTimeRows(areas),
-      me3_gpon: defaultTimeRows(areas),
-      justificativas: '',
-    };
-  }
   return {
-    ral: defaultPctRows(areas, { Baixada: [82, 7], Metropolitana: [53, 5], 'Norte Fluminense': [20, 1], 'Serra Fluminense': [32, 3], 'Sul Fluminense': [48, 0], Lagos: [13, 0] }),
-    rec: defaultPctRows(areas, { Baixada: [75, 12], Metropolitana: [52, 13], 'Norte Fluminense': [8, 2], 'Serra Fluminense': [6, 0], 'Sul Fluminense': [25, 1], Lagos: [7, 1] }),
-    hfc: defaultPctRows(areas, { Baixada: [4, 0], Metropolitana: [7, 1], 'Norte Fluminense': [0, 0], 'Serra Fluminense': [0, 0], 'Sul Fluminense': [2, 0], Lagos: [0, 0] }),
-    gpon: defaultPctRows(areas, { Baixada: [5, 2], Metropolitana: [10, 6], 'Norte Fluminense': [1, 0], 'Serra Fluminense': [3, 0], 'Sul Fluminense': [6, 2], Lagos: [5, 1] }),
-    me11: defaultPctRows(areas, { Baixada: [0, 0], Metropolitana: [0, 0], 'Norte Fluminense': [0, 0], 'Serra Fluminense': [0, 0], 'Sul Fluminense': [0, 0], Lagos: [0, 0] }),
-    me3_hfc: defaultTimeRows(areas, { Baixada: '20.07', Metropolitana: '34.06', 'Norte Fluminense': '1.99', 'Serra Fluminense': '1.92', 'Sul Fluminense': '8.54', Lagos: '-' }),
-    me3_gpon: defaultTimeRows(areas, { Baixada: '48.53', Metropolitana: '5.97', 'Norte Fluminense': '17.15', 'Serra Fluminense': '0', 'Sul Fluminense': '1.58', Lagos: '0' }),
+    ral: defaultPctRows(areas),
+    rec: defaultPctRows(areas),
+    hfc: defaultPctRows(areas),
+    gpon: defaultPctRows(areas),
+    me11: defaultPctRows(areas),
+    me3_hfc: defaultTimeRows(areas),
+    me3_gpon: defaultTimeRows(areas),
     justificativas: '',
   };
 }
@@ -113,11 +101,11 @@ function normalizeRegionData(raw: IndicatorData | null | undefined, region: Indi
       const canon = canonicalAreaName(r.area, region);
       byArea.set(canon, { ...r, area: canon });
     });
-    return expectedAreas.map((area, idx) => ({
+    return expectedAreas.map((area) => ({
       area,
-      total: byArea.get(area)?.total ?? rows[idx]?.total ?? 0,
-      fp: byArea.get(area)?.fp ?? rows[idx]?.fp ?? 0,
-      override_color: byArea.get(area)?.override_color ?? rows[idx]?.override_color ?? '',
+      total: byArea.get(area)?.total ?? 0,
+      fp: byArea.get(area)?.fp ?? 0,
+      override_color: byArea.get(area)?.override_color ?? '',
     }));
   };
 
@@ -128,10 +116,10 @@ function normalizeRegionData(raw: IndicatorData | null | undefined, region: Indi
       const canon = canonicalAreaName(r.area, region);
       byArea.set(canon, { ...r, area: canon });
     });
-    return expectedAreas.map((area, idx) => ({
+    return expectedAreas.map((area) => ({
       area,
-      time: byArea.get(area)?.time ?? rows[idx]?.time ?? '-',
-      override_color: byArea.get(area)?.override_color ?? rows[idx]?.override_color ?? '',
+      time: byArea.get(area)?.time ?? '-',
+      override_color: byArea.get(area)?.override_color ?? '',
     }));
   };
 
@@ -343,11 +331,29 @@ export default function IndicatorsPage() {
   const dbMonthKey = region === 'Capital' ? `cap-${month}` : month;
 
   useEffect(() => {
-    setStatus('');
-    api.get<{ month: string; data: IndicatorData | null }>('/api/indicators', { month: dbMonthKey, region }).then((res) => {
-      setData(normalizeRegionData(res.data, region));
-    });
+    let cancelled = false;
+    setStatus('Carregando...');
+    setData(defaultData(region));
+    api
+      .get<{ month: string; data: IndicatorData | null }>('/api/indicators', { month: dbMonthKey, region })
+      .then((res) => {
+        if (cancelled) return;
+        setData(normalizeRegionData(res.data, region));
+        setStatus('');
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setData(defaultData(region));
+        setStatus('Erro ao carregar dados.');
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [dbMonthKey, region]);
+
+  const effectiveTapeteArea = AREAS_BY_REGION[region].includes(tapeteArea)
+    ? tapeteArea
+    : AREAS_BY_REGION[region][0];
 
   const loadTapete = useCallback(async () => {
     setTapeteLoading(true);
@@ -355,7 +361,7 @@ export default function IndicatorsPage() {
       const res = await api.get<TapetePayload>('/api/indicators/tapete', {
         region,
         year: tapeteYear,
-        area: tapeteArea,
+        area: effectiveTapeteArea,
       });
       setTapeteData(res);
     } catch {
@@ -363,7 +369,7 @@ export default function IndicatorsPage() {
     } finally {
       setTapeteLoading(false);
     }
-  }, [region, tapeteYear, tapeteArea]);
+  }, [region, tapeteYear, effectiveTapeteArea]);
 
   useEffect(() => {
     if (viewMode === 'tapete') {
@@ -470,7 +476,11 @@ export default function IndicatorsPage() {
 
             <Select
               value={region}
-              onChange={(e) => setRegion(e.target.value as IndicatorRegion)}
+              onChange={(e) => {
+                const nextReg = e.target.value as IndicatorRegion;
+                setRegion(nextReg);
+                setTapeteArea(AREAS_BY_REGION[nextReg][0]);
+              }}
               className="!w-auto font-semibold"
               aria-label="Selecionar Regional (Interior ou Capital)"
             >
@@ -594,13 +604,13 @@ export default function IndicatorsPage() {
       ) : (
         <>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
-            <PctTable title="RAL" keyName="ral" regionLabel={region} rows={data.ral} onChange={(rows) => updateField('ral', rows)} />
-            <PctTable title="REC" keyName="rec" regionLabel={region} rows={data.rec} onChange={(rows) => updateField('rec', rows)} />
-            <PctTable title="HFC" keyName="hfc" regionLabel={region} rows={data.hfc} onChange={(rows) => updateField('hfc', rows)} />
-            <PctTable title="GPON" keyName="gpon" regionLabel={region} rows={data.gpon} onChange={(rows) => updateField('gpon', rows)} />
-            <PctTable title="ME1" keyName="me11" regionLabel={region} rows={data.me11} onChange={(rows) => updateField('me11', rows)} />
-            <TimeTable title="ME3 - HFC" keyName="me3_hfc" rows={data.me3_hfc} onChange={(rows) => updateField('me3_hfc', rows)} />
-            <TimeTable title="ME3 - GPON" keyName="me3_gpon" rows={data.me3_gpon} onChange={(rows) => updateField('me3_gpon', rows)} />
+            <PctTable key={`${region}-ral`} title="RAL" keyName="ral" regionLabel={region} rows={data.ral} onChange={(rows) => updateField('ral', rows)} />
+            <PctTable key={`${region}-rec`} title="REC" keyName="rec" regionLabel={region} rows={data.rec} onChange={(rows) => updateField('rec', rows)} />
+            <PctTable key={`${region}-hfc`} title="HFC" keyName="hfc" regionLabel={region} rows={data.hfc} onChange={(rows) => updateField('hfc', rows)} />
+            <PctTable key={`${region}-gpon`} title="GPON" keyName="gpon" regionLabel={region} rows={data.gpon} onChange={(rows) => updateField('gpon', rows)} />
+            <PctTable key={`${region}-me1`} title="ME1" keyName="me11" regionLabel={region} rows={data.me11} onChange={(rows) => updateField('me11', rows)} />
+            <TimeTable key={`${region}-me3h`} title="ME3 - HFC" keyName="me3_hfc" rows={data.me3_hfc} onChange={(rows) => updateField('me3_hfc', rows)} />
+            <TimeTable key={`${region}-me3g`} title="ME3 - GPON" keyName="me3_gpon" rows={data.me3_gpon} onChange={(rows) => updateField('me3_gpon', rows)} />
           </div>
 
           <Card className="p-5 border border-white/10 shadow-xl relative">

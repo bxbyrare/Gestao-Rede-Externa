@@ -9906,6 +9906,35 @@ def api_get_monthly_indicators():
 
         cur.execute("SELECT * FROM monthly_indicators WHERE reference_month = %s;", (month,))
         row = cur.fetchone()
+        if row and row.get('data') and month in ('janeiro-27', 'cap-janeiro-27'):
+            raw_d = row['data']
+            if isinstance(raw_d, str):
+                try:
+                    raw_d = json.loads(raw_d)
+                except Exception:
+                    raw_d = {}
+            if isinstance(raw_d, dict):
+                ral_rows = raw_d.get('ral') or []
+                me3_rows = raw_d.get('me3_hfc') or []
+                is_fake_sample = (
+                    len(ral_rows) >= 2
+                    and isinstance(ral_rows[0], dict)
+                    and ral_rows[0].get('area') == 'Baixada'
+                    and ral_rows[0].get('total') == 82
+                    and ral_rows[0].get('fp') == 7
+                    and len(me3_rows) >= 1
+                    and isinstance(me3_rows[0], dict)
+                    and str(me3_rows[0].get('time')) == '20.07'
+                )
+                if is_fake_sample:
+                    zeroed = get_default_indicators_dict('Capital' if month.startswith('cap-') else 'Interior')
+                    cur.execute(
+                        "UPDATE monthly_indicators SET data = %s, updated_at = CURRENT_TIMESTAMP WHERE reference_month = %s;",
+                        (json.dumps(zeroed, ensure_ascii=False), month),
+                    )
+                    conn.commit()
+                    row = {'data': zeroed}
+
         cur.close()
         conn.close()
 
@@ -10010,31 +10039,15 @@ INDICATORS_AREAS_INTERIOR = ['Baixada', 'Metropolitana', 'Norte Fluminense', 'Se
 INDICATORS_AREAS_CAPITAL = ['Norte 1', 'Norte 2', 'Norte 3', 'Centro Zona Sul', 'Zona Oeste', 'Sul 2']
 
 def get_default_indicators_dict(region='Interior'):
-    if str(region).strip().lower() == 'capital':
-        areas = INDICATORS_AREAS_CAPITAL
-        return {
-            'ral': [{'area': a, 'total': 0, 'fp': 0, 'override_color': ''} for a in areas],
-            'rec': [{'area': a, 'total': 0, 'fp': 0, 'override_color': ''} for a in areas],
-            'hfc': [{'area': a, 'total': 0, 'fp': 0, 'override_color': ''} for a in areas],
-            'gpon': [{'area': a, 'total': 0, 'fp': 0, 'override_color': ''} for a in areas],
-            'me11': [{'area': a, 'total': 0, 'fp': 0, 'override_color': ''} for a in areas],
-            'me3_hfc': [{'area': a, 'time': '-', 'override_color': ''} for a in areas],
-            'me3_gpon': [{'area': a, 'time': '-', 'override_color': ''} for a in areas],
-            'justificativas': ''
-        }
-    areas = ['Baixada', 'Metropolitana', 'Norte Fluminense', 'Serra Fluminense', 'Sul Fluminense', 'Lagos']
-    def pct_rows(vals):
-        return [{'area': a, 'total': vals.get(a, [0, 0])[0], 'fp': vals.get(a, [0, 0])[1], 'override_color': ''} for a in areas]
-    def time_rows(vals):
-        return [{'area': a, 'time': vals.get(a, '-'), 'override_color': ''} for a in areas]
+    areas = INDICATORS_AREAS_CAPITAL if str(region).strip().lower() == 'capital' else INDICATORS_AREAS_INTERIOR
     return {
-        'ral': pct_rows({'Baixada': [82, 7], 'Metropolitana': [53, 5], 'Norte Fluminense': [20, 1], 'Serra Fluminense': [32, 3], 'Sul Fluminense': [48, 0], 'Lagos': [13, 0]}),
-        'rec': pct_rows({'Baixada': [75, 12], 'Metropolitana': [52, 13], 'Norte Fluminense': [8, 2], 'Serra Fluminense': [6, 0], 'Sul Fluminense': [25, 1], 'Lagos': [7, 1]}),
-        'hfc': pct_rows({'Baixada': [4, 0], 'Metropolitana': [7, 1], 'Norte Fluminense': [0, 0], 'Serra Fluminense': [0, 0], 'Sul Fluminense': [2, 0], 'Lagos': [0, 0]}),
-        'gpon': pct_rows({'Baixada': [5, 2], 'Metropolitana': [10, 6], 'Norte Fluminense': [1, 0], 'Serra Fluminense': [3, 0], 'Sul Fluminense': [6, 2], 'Lagos': [5, 1]}),
-        'me11': pct_rows({'Baixada': [0, 0], 'Metropolitana': [0, 0], 'Norte Fluminense': [0, 0], 'Serra Fluminense': [0, 0], 'Sul Fluminense': [0, 0], 'Lagos': [0, 0]}),
-        'me3_hfc': time_rows({'Baixada': '20.07', 'Metropolitana': '34.06', 'Norte Fluminense': '1.99', 'Serra Fluminense': '1.92', 'Sul Fluminense': '8.54', 'Lagos': '-'}),
-        'me3_gpon': time_rows({'Baixada': '48.53', 'Metropolitana': '5.97', 'Norte Fluminense': '17.15', 'Serra Fluminense': '0', 'Sul Fluminense': '1.58', 'Lagos': '0'}),
+        'ral': [{'area': a, 'total': 0, 'fp': 0, 'override_color': ''} for a in areas],
+        'rec': [{'area': a, 'total': 0, 'fp': 0, 'override_color': ''} for a in areas],
+        'hfc': [{'area': a, 'total': 0, 'fp': 0, 'override_color': ''} for a in areas],
+        'gpon': [{'area': a, 'total': 0, 'fp': 0, 'override_color': ''} for a in areas],
+        'me11': [{'area': a, 'total': 0, 'fp': 0, 'override_color': ''} for a in areas],
+        'me3_hfc': [{'area': a, 'time': '-', 'override_color': ''} for a in areas],
+        'me3_gpon': [{'area': a, 'time': '-', 'override_color': ''} for a in areas],
         'justificativas': ''
     }
 
@@ -10385,6 +10398,35 @@ def api_export_monthly_indicators():
         cur = conn.cursor()
         cur.execute("SELECT * FROM monthly_indicators WHERE reference_month = %s;", (month,))
         row = cur.fetchone()
+        if row and row.get('data') and month in ('janeiro-27', 'cap-janeiro-27'):
+            raw_d = row['data']
+            if isinstance(raw_d, str):
+                try:
+                    raw_d = json.loads(raw_d)
+                except Exception:
+                    raw_d = {}
+            if isinstance(raw_d, dict):
+                ral_rows = raw_d.get('ral') or []
+                me3_rows = raw_d.get('me3_hfc') or []
+                is_fake_sample = (
+                    len(ral_rows) >= 2
+                    and isinstance(ral_rows[0], dict)
+                    and ral_rows[0].get('area') == 'Baixada'
+                    and ral_rows[0].get('total') == 82
+                    and ral_rows[0].get('fp') == 7
+                    and len(me3_rows) >= 1
+                    and isinstance(me3_rows[0], dict)
+                    and str(me3_rows[0].get('time')) == '20.07'
+                )
+                if is_fake_sample:
+                    zeroed = get_default_indicators_dict('Capital' if month.startswith('cap-') else 'Interior')
+                    cur.execute(
+                        "UPDATE monthly_indicators SET data = %s, updated_at = CURRENT_TIMESTAMP WHERE reference_month = %s;",
+                        (json.dumps(zeroed, ensure_ascii=False), month),
+                    )
+                    conn.commit()
+                    row = {'data': zeroed}
+
         cur.close()
         conn.close()
 
