@@ -300,28 +300,25 @@ function TimeTable({
 }
 
 interface TapeteCell {
-  month_idx: number;
-  value: number | null;
   display: string;
+  out_of_target: boolean;
   total?: number;
   fp?: number;
-  status: 'red' | 'green' | 'empty';
 }
 
-interface TapeteTable {
-  key: string;
+interface TapeteRow {
   label: string;
-  kind: 'pct' | 'time';
-  target: number;
-  rows: { area: string; months: TapeteCell[] }[];
+  meta: string;
+  cells: TapeteCell[];
 }
 
 interface TapetePayload {
   region: IndicatorRegion;
   year: number;
+  area: string;
   areas: string[];
-  months: string[];
-  tables: TapeteTable[];
+  month_headers: string[];
+  rows: TapeteRow[];
 }
 
 export default function IndicatorsPage() {
@@ -339,7 +336,7 @@ export default function IndicatorsPage() {
 
   // Tapete Colorido state
   const [tapeteYear, setTapeteYear] = useState<number>(2026);
-  const [tapeteArea, setTapeteArea] = useState<string>('');
+  const [tapeteArea, setTapeteArea] = useState<string>(AREAS_BY_REGION.Interior[0]);
   const [tapeteData, setTapeteData] = useState<TapetePayload | null>(null);
   const [tapeteLoading, setTapeteLoading] = useState(false);
 
@@ -355,14 +352,18 @@ export default function IndicatorsPage() {
   const loadTapete = useCallback(async () => {
     setTapeteLoading(true);
     try {
-      const res = await api.get<TapetePayload>('/api/indicators/tapete', { region, year: tapeteYear });
+      const res = await api.get<TapetePayload>('/api/indicators/tapete', {
+        region,
+        year: tapeteYear,
+        area: tapeteArea,
+      });
       setTapeteData(res);
     } catch {
       setTapeteData(null);
     } finally {
       setTapeteLoading(false);
     }
-  }, [region, tapeteYear]);
+  }, [region, tapeteYear, tapeteArea]);
 
   useEffect(() => {
     if (viewMode === 'tapete') {
@@ -371,7 +372,7 @@ export default function IndicatorsPage() {
   }, [viewMode, loadTapete]);
 
   useEffect(() => {
-    setTapeteArea('');
+    setTapeteArea(AREAS_BY_REGION[region][0]);
   }, [region]);
 
   useEffect(() => {
@@ -517,20 +518,19 @@ export default function IndicatorsPage() {
               </>
             ) : (
               <>
-                <Select value={String(tapeteYear)} onChange={(e) => setTapeteYear(Number(e.target.value))} className="!w-auto font-semibold">
-                  <option value="2025">2025</option>
-                  <option value="2026">2026</option>
-                  <option value="2027">2027</option>
-                </Select>
-                <Select value={tapeteArea} onChange={(e) => setTapeteArea(e.target.value)} className="!w-auto">
-                  <option value="">Todas as Áreas ({region})</option>
+                <Select value={tapeteArea} onChange={(e) => setTapeteArea(e.target.value)} className="!w-auto font-semibold" aria-label="Escolher área">
                   {AREAS_BY_REGION[region].map((a) => (
                     <option key={a} value={a}>{a}</option>
                   ))}
                 </Select>
-                <Button variant="outline" onClick={handleExportTapeteXlsx} title="Exportar Tapete Colorido em Excel (.xlsx) com cores das metas">
+                <Select value={String(tapeteYear)} onChange={(e) => setTapeteYear(Number(e.target.value))} className="!w-auto font-semibold" aria-label="Escolher ano">
+                  <option value="2025">2025</option>
+                  <option value="2026">2026</option>
+                  <option value="2027">2027</option>
+                </Select>
+                <Button variant="outline" onClick={handleExportTapeteXlsx} title="Exportar planilha completa (.xlsx) com indicadores fora da meta em vermelho">
                   <Download className="w-4 h-4 text-[var(--color-primary)]" />
-                  <span>Exportar Planilha (.xlsx)</span>
+                  <span>Exportar completo</span>
                 </Button>
               </>
             )}
@@ -545,60 +545,50 @@ export default function IndicatorsPage() {
           ) : !tapeteData ? (
             <Card className="p-10 text-center text-sm text-[var(--color-text-muted)]">Não foi possível carregar os dados do Tapete Colorido.</Card>
           ) : (
-            tapeteData.tables.map((tbl) => {
-              const visibleRows = tapeteArea
-                ? tbl.rows.filter((r) => r.area.toLowerCase() === tapeteArea.toLowerCase())
-                : tbl.rows;
-              return (
-                <Card key={tbl.key} className="p-4 overflow-x-auto">
-                  <div className="flex items-center justify-between gap-2 mb-3">
-                    <h3 className="font-bold text-sm">
-                      {tbl.label}{' '}
-                      <span className="text-[var(--color-text-faint)] font-normal">
-                        ({tbl.kind === 'pct' ? `Meta ≥ ${tbl.target}%` : `Meta ≤ ${tbl.target}`}) · {tapeteData.region} {tapeteData.year}
-                      </span>
-                    </h3>
-                    <div className="flex items-center gap-3 text-[11px]">
-                      <span className="inline-flex items-center gap-1"><span className="w-3 h-3 rounded bg-emerald-600 inline-block" /> Na meta</span>
-                      <span className="inline-flex items-center gap-1"><span className="w-3 h-3 rounded bg-red-600 inline-block" /> Fora da meta</span>
-                    </div>
-                  </div>
-                  <table className="w-full text-xs border-collapse">
-                    <thead>
-                      <tr className="text-[10px] uppercase tracking-wider text-[var(--color-text-faint)] border-b border-white/10">
-                        <th className="py-2 pr-3 text-left min-w-[140px]">Área</th>
-                        {tapeteData.months.map((mLbl) => (
-                          <th key={mLbl} className="py-2 px-1.5 text-center min-w-[58px]">{mLbl}</th>
-                        ))}
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {visibleRows.map((aRow) => (
-                        <tr key={aRow.area} className="border-b border-white/5 last:border-0">
-                          <td className="py-1.5 pr-3 font-semibold whitespace-nowrap">{aRow.area}</td>
-                          {aRow.months.map((cell) => (
-                            <td key={cell.month_idx} className="p-1 text-center">
-                              <div
-                                title={cell.total ? `Total: ${cell.total} | FP: ${cell.fp}` : undefined}
-                                className={`rounded px-1.5 py-1.5 font-bold ${
-                                  cell.status === 'red'
-                                    ? 'bg-red-600 text-white'
-                                    : cell.status === 'green'
-                                      ? 'bg-emerald-600 text-white'
-                                      : 'bg-white/[0.03] text-[var(--color-text-faint)]'
-                                }`}
-                              >
-                                {cell.display}
-                              </div>
-                            </td>
-                          ))}
-                        </tr>
+            <Card className="p-4 overflow-x-auto">
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                <h3 className="font-bold text-sm">
+                  Tapete Colorido — {tapeteData.area} ({tapeteData.region} · {tapeteData.year})
+                </h3>
+                <div className="flex items-center gap-2 text-[11px]">
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="w-3 h-3 rounded bg-red-600 inline-block" /> Fora da meta
+                  </span>
+                </div>
+              </div>
+              <table className="w-full text-xs border-collapse border border-white/15">
+                <thead>
+                  <tr className="bg-yellow-400 text-black font-extrabold">
+                    <th className="py-2 px-3 text-left border border-black/20 min-w-[170px]">Indicadores</th>
+                    <th className="py-2 px-2 text-center border border-black/20 min-w-[65px]">Meta</th>
+                    {tapeteData.month_headers.map((mh) => (
+                      <th key={mh} className="py-2 px-2 text-center border border-black/20 min-w-[74px]">{mh}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {tapeteData.rows.map((r) => (
+                    <tr key={r.label} className="border-b border-white/10">
+                      <td className="py-1.5 px-3 font-semibold border border-white/10 whitespace-nowrap">{r.label}</td>
+                      <td className="py-1.5 px-2 text-center font-medium border border-white/10">{r.meta}</td>
+                      {r.cells.map((cell, idx) => (
+                        <td
+                          key={idx}
+                          title={cell.total ? `Total: ${cell.total} | FP: ${cell.fp}` : undefined}
+                          className={`py-1.5 px-2 text-center border border-white/10 ${
+                            cell.out_of_target
+                              ? 'bg-red-600 text-white font-bold'
+                              : 'font-medium'
+                          }`}
+                        >
+                          {cell.display}
+                        </td>
                       ))}
-                    </tbody>
-                  </table>
-                </Card>
-              );
-            })
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </Card>
           )}
         </div>
       ) : (

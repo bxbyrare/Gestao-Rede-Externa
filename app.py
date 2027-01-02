@@ -10442,11 +10442,17 @@ def api_export_monthly_indicators():
         return jsonify({"error": "Erro ao exportar indicadores em CSV."}), 500
 
 
-def _build_tapete_colorido_payload(cur, region='Interior', year=2026):
+_TAPETE_MONTH_SHORT = ['jan', 'fev', 'mar', 'abr', 'mai', 'jun', 'jul', 'ago', 'set', 'out', 'nov', 'dez']
+
+
+def _build_tapete_colorido_payload(cur, region='Interior', year=2026, area_filter=''):
     is_cap = str(region).strip().lower() == 'capital'
     areas = INDICATORS_AREAS_CAPITAL if is_cap else INDICATORS_AREAS_INTERIOR
+    chosen_area = next((a for a in areas if a.lower() == str(area_filter or '').strip().lower()), areas[0])
+
     yr_short = str(year)[-2:]
     month_keys = [f"{m}-{yr_short}" for m in _IND_RAL_MONTH_NAMES]
+    month_headers = [f"{m}/{yr_short}" for m in _TAPETE_MONTH_SHORT]
     db_keys = [f"cap-{mk}" if is_cap else mk for mk in month_keys]
 
     cur.execute(
@@ -10462,16 +10468,6 @@ def _build_tapete_colorido_payload(cur, region='Interior', year=2026):
             except Exception:
                 raw_d = {}
         rows_by_key[r['reference_month']] = raw_d if isinstance(raw_d, dict) else {}
-
-    indicators_meta = [
-        {'key': 'ral', 'label': 'RAL', 'kind': 'pct', 'target': 80},
-        {'key': 'rec', 'label': 'REC', 'kind': 'pct', 'target': 75},
-        {'key': 'hfc', 'label': 'HFC', 'kind': 'pct', 'target': 80},
-        {'key': 'gpon', 'label': 'GPON', 'kind': 'pct', 'target': 70},
-        {'key': 'me11', 'label': 'ME1', 'kind': 'pct', 'target': 90},
-        {'key': 'me3_hfc', 'label': 'ME3 - HFC', 'kind': 'time', 'target': 25},
-        {'key': 'me3_gpon', 'label': 'ME3 - GPON', 'kind': 'time', 'target': 25},
-    ]
 
     area_alias_to_canon = {
         'centro zs': 'Centro Zona Sul',
@@ -10501,70 +10497,74 @@ def _build_tapete_colorido_payload(cur, region='Interior', year=2026):
                 return item
         return None
 
-    tables = []
-    for ind in indicators_meta:
-        area_rows = []
-        for area_name in areas:
-            months_cells = []
-            for m_idx, db_k in enumerate(db_keys):
+    def _build_area_matrix(area_name):
+        spec = [
+            ('RAL', 'ral', 'pct', 80),
+            ('RAL - Quantidade', 'ral', 'qty', None),
+            ('REC', 'rec', 'pct', 75),
+            ('REC - QTD', 'rec', 'qty', None),
+            ('Outage HFC', 'hfc', 'pct', 80),
+            ('Outage HFC - Qtd', 'hfc', 'qty', None),
+            ('ME3 - HFC FO', 'me3_hfc', 'time', 25),
+            ('Outage GPON', 'gpon', 'pct', 70),
+            ('Outage GPON - Qtd', 'gpon', 'qty', None),
+            ('ME3 - GPON', 'me3_gpon', 'time', 25),
+            ('ME 1', 'me11', 'pct', 90),
+        ]
+        matrix_rows = []
+        for label, key, kind, target in spec:
+            cells = []
+            for db_k in db_keys:
                 m_data = rows_by_key.get(db_k) or {}
-                item = _find_row_for_area(m_data.get(ind['key']), area_name)
-                if ind['kind'] == 'pct':
+                item = _find_row_for_area(m_data.get(key), area_name)
+                if kind == 'pct':
                     tot = int((item or {}).get('total') or 0)
                     fp = int((item or {}).get('fp') or 0)
                     if tot > 0:
                         pct = max(0.0, ((tot - fp) / tot) * 100.0)
-                        out_of_target = pct < ind['target']
-                        months_cells.append({
-                            'month_idx': m_idx + 1,
-                            'value': round(pct, 2),
-                            'display': f"{pct:.1f}%",
+                        cells.append({
+                            'display': f"{pct:.2f}%".replace('.', ','),
+                            'out_of_target': pct < target,
                             'total': tot,
                             'fp': fp,
-                            'status': 'red' if out_of_target else 'green',
                         })
                     else:
-                        months_cells.append({
-                            'month_idx': m_idx + 1,
-                            'value': None,
-                            'display': '-',
-                            'total': 0,
-                            'fp': 0,
-                            'status': 'empty',
-                        })
+                        cells.append({'display': '', 'out_of_target': False})
+                elif kind == 'qty':
+                    tot = int((item or {}).get('total') or 0)
+                    cells.append({
+                        'display': str(tot) if tot > 0 else '',
+                        'out_of_target': False,
+                    })
                 else:
-                    t_raw = str((item or {}).get('time') or '-').strip()
-                    try:
-                        num = float(t_raw.replace(',', '.'))
-                        out_of_target = num > ind['target']
-                        months_cells.append({
-                            'month_idx': m_idx + 1,
-                            'value': num,
-                            'display': t_raw,
-                            'status': 'red' if out_of_target else 'green',
-                        })
-                    except Exception:
-                        months_cells.append({
-                            'month_idx': m_idx + 1,
-                            'value': None,
-                            'display': '-',
-                            'status': 'empty',
-                        })
-            area_rows.append({'area': area_name, 'months': months_cells})
-        tables.append({
-            'key': ind['key'],
-            'label': ind['label'],
-            'kind': ind['kind'],
-            'target': ind['target'],
-            'rows': area_rows,
-        })
+                    t_raw = str((item or {}).get('time') or '').strip()
+                    if not t_raw or t_raw == '-':
+                        cells.append({'display': '', 'out_of_target': False})
+                    else:
+                        try:
+                            num = float(t_raw.replace(',', '.'))
+                            cells.append({
+                                'display': t_raw.replace('.', ','),
+                                'out_of_target': num > target,
+                            })
+                        except Exception:
+                            cells.append({'display': t_raw, 'out_of_target': False})
+            meta_str = f"{target}%" if (target is not None and kind == 'pct') else (str(target) if target is not None else '-')
+            matrix_rows.append({
+                'label': label,
+                'meta': meta_str,
+                'cells': cells,
+            })
+        return matrix_rows
 
     return {
         'region': 'Capital' if is_cap else 'Interior',
         'year': int(year),
+        'area': chosen_area,
         'areas': areas,
-        'months': ['JAN', 'FEV', 'MAR', 'ABR', 'MAI', 'JUN', 'JUL', 'AGO', 'SET', 'OUT', 'NOV', 'DEZ'],
-        'tables': tables,
+        'month_headers': month_headers,
+        'rows': _build_area_matrix(chosen_area),
+        'all_areas_matrices': {a: _build_area_matrix(a) for a in areas},
     }
 
 
@@ -10572,6 +10572,7 @@ def _build_tapete_colorido_payload(cur, region='Interior', year=2026):
 @login_required
 def api_get_indicators_tapete():
     region = request.args.get('region', 'Interior').strip()
+    area = request.args.get('area', '').strip()
     try:
         year = int(request.args.get('year', 2026))
     except (ValueError, TypeError):
@@ -10589,8 +10590,15 @@ def api_get_indicators_tapete():
         except Exception:
             try: conn.rollback()
             except Exception: pass
-        payload = _build_tapete_colorido_payload(cur, region=region, year=year)
-        return jsonify(payload), 200
+        payload = _build_tapete_colorido_payload(cur, region=region, year=year, area_filter=area)
+        return jsonify({
+            'region': payload['region'],
+            'year': payload['year'],
+            'area': payload['area'],
+            'areas': payload['areas'],
+            'month_headers': payload['month_headers'],
+            'rows': payload['rows'],
+        }), 200
     except Exception as e:
         print("[INDICATORS TAPETE ERROR]", e)
         return jsonify({"error": "Erro ao carregar Tapete Colorido."}), 500
@@ -10620,75 +10628,62 @@ def api_export_indicators_tapete():
 
         conn = get_db()
         cur = conn.cursor()
-        payload = _build_tapete_colorido_payload(cur, region=region, year=year)
+        payload = _build_tapete_colorido_payload(cur, region=region, year=year, area_filter=area_filter)
 
         wb = openpyxl.Workbook()
-        ws = wb.active
-        ws.title = f"Tapete {payload['region']} {year}"
+        wb.remove(wb.active)
 
-        header_fill = PatternFill("solid", fgColor="1E293B")
-        sub_fill = PatternFill("solid", fgColor="0F172A")
-        red_fill = PatternFill("solid", fgColor="DC2626")
-        green_fill = PatternFill("solid", fgColor="16A34A")
-        empty_fill = PatternFill("solid", fgColor="F1F5F9")
+        yellow_fill = PatternFill("solid", fgColor="FFFF00")
+        red_fill = PatternFill("solid", fgColor="FF0000")
+        white_fill = PatternFill("solid", fgColor="FFFFFF")
 
-        white_bold = Font(color="FFFFFF", bold=True, size=10)
-        dark_font = Font(color="1E293B", bold=False, size=10)
-        dark_bold = Font(color="0F172A", bold=True, size=10)
-        thin = Side(border_style="thin", color="CBD5E1")
+        black_bold = Font(color="000000", bold=True, size=10)
+        black_font = Font(color="000000", bold=False, size=10)
+        red_font = Font(color="FFFFFF", bold=True, size=10)
+        thin = Side(border_style="thin", color="94A3B8")
         border = Border(left=thin, right=thin, top=thin, bottom=thin)
 
-        row_idx = 1
-        ws.cell(row=row_idx, column=1, value=f"TAPETE COLORIDO — {payload['region'].upper()} ({year})").font = Font(bold=True, size=13)
-        row_idx += 2
+        areas_to_export = [payload['area']] + [a for a in payload['areas'] if a != payload['area']]
+        for a_name in areas_to_export:
+            sheet_title = re.sub(r'[\\/*?:\[\]]', '', a_name)[:31] or 'Area'
+            ws = wb.create_sheet(title=sheet_title)
+            ws.cell(row=1, column=1, value=f"{a_name} — {payload['region']} ({year})").font = Font(bold=True, size=12)
 
-        for tbl in payload['tables']:
-            target_txt = f"Meta >= {tbl['target']}%" if tbl['kind'] == 'pct' else f"Meta <= {tbl['target']}"
-            title_cell = ws.cell(row=row_idx, column=1, value=f"{tbl['label']} ({target_txt})")
-            title_cell.font = white_bold
-            title_cell.fill = sub_fill
-            for c_i in range(1, 14):
-                c = ws.cell(row=row_idx, column=c_i)
-                c.fill = sub_fill
-                c.border = border
-            row_idx += 1
+            headers = ['Indicadores', 'Meta'] + payload['month_headers']
+            for c_i, h_txt in enumerate(headers, start=1):
+                hc = ws.cell(row=2, column=c_i, value=h_txt)
+                hc.fill = yellow_fill
+                hc.font = black_bold
+                hc.alignment = Alignment(horizontal="center" if c_i > 1 else "left", vertical="center")
+                hc.border = border
 
-            ws.cell(row=row_idx, column=1, value="Área").font = white_bold
-            ws.cell(row=row_idx, column=1).fill = header_fill
-            ws.cell(row=row_idx, column=1).border = border
-            for m_i, m_lbl in enumerate(payload['months'], start=2):
-                mc = ws.cell(row=row_idx, column=m_i, value=m_lbl)
-                mc.font = white_bold
-                mc.fill = header_fill
-                mc.alignment = Alignment(horizontal="center", vertical="center")
-                mc.border = border
-            row_idx += 1
+            for r_offset, row_obj in enumerate(payload['all_areas_matrices'][a_name], start=3):
+                c1 = ws.cell(row=r_offset, column=1, value=row_obj['label'])
+                c1.font = black_font
+                c1.fill = white_fill
+                c1.border = border
 
-            for a_row in tbl['rows']:
-                if area_filter and a_row['area'].lower() != area_filter.lower():
-                    continue
-                ac = ws.cell(row=row_idx, column=1, value=a_row['area'])
-                ac.font = dark_bold
-                ac.border = border
-                for m_i, cell in enumerate(a_row['months'], start=2):
-                    c = ws.cell(row=row_idx, column=m_i, value=cell['display'])
-                    c.alignment = Alignment(horizontal="center", vertical="center")
-                    c.border = border
-                    if cell['status'] == 'red':
-                        c.fill = red_fill
-                        c.font = white_bold
-                    elif cell['status'] == 'green':
-                        c.fill = green_fill
-                        c.font = white_bold
+                c2 = ws.cell(row=r_offset, column=2, value=row_obj['meta'])
+                c2.font = black_font
+                c2.fill = white_fill
+                c2.alignment = Alignment(horizontal="center", vertical="center")
+                c2.border = border
+
+                for m_i, cell in enumerate(row_obj['cells'], start=3):
+                    mc = ws.cell(row=r_offset, column=m_i, value=cell['display'])
+                    mc.alignment = Alignment(horizontal="center", vertical="center")
+                    mc.border = border
+                    if cell['out_of_target']:
+                        mc.fill = red_fill
+                        mc.font = red_font
                     else:
-                        c.fill = empty_fill
-                        c.font = dark_font
-                row_idx += 1
-            row_idx += 1
+                        mc.fill = white_fill
+                        mc.font = black_font
 
-        ws.column_dimensions['A'].width = 22
-        for col_i in range(2, 14):
-            ws.column_dimensions[openpyxl.utils.get_column_letter(col_i)].width = 11
+            ws.column_dimensions['A'].width = 22
+            ws.column_dimensions['B'].width = 10
+            for col_i in range(3, 15):
+                ws.column_dimensions[openpyxl.utils.get_column_letter(col_i)].width = 11
 
         buf = io.BytesIO()
         wb.save(buf)
