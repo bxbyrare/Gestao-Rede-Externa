@@ -9891,11 +9891,11 @@ def api_get_monthly_indicators():
     try:
         conn = get_db()
         cur = conn.cursor()
-        # Garante backfill único de todos os meses a partir da base RAL (Analítico -> Mês Fecom / SLA CABO2)
+        # Garante backfill único de todos os meses a partir da base RAL (ANO, Mês Fecom, SubCluster, SLA CABO2)
         try:
-            cur.execute("SELECT id FROM monthly_indicators WHERE reference_month = '__meta_ral_backfill_v1__' LIMIT 1;")
+            cur.execute("SELECT id FROM monthly_indicators WHERE reference_month = '__meta_ral_backfill_v2__' LIMIT 1;")
             if not cur.fetchone():
-                _sync_indicators_ral_from_base(cur=cur, only_current_month=False)
+                _sync_indicators_ral_from_base(cur=cur, only_current_month=False, force_all_months=True)
                 conn.commit()
         except Exception as sync_exc:
             print("[INDICATORS RAL BACKFILL WARNING]", sync_exc)
@@ -10007,7 +10007,7 @@ def api_save_indicator_justificativa():
         return jsonify({"error": "Erro ao salvar justificativa."}), 500
 
 INDICATORS_AREAS_INTERIOR = ['Baixada', 'Metropolitana', 'Norte Fluminense', 'Serra Fluminense', 'Sul Fluminense', 'Lagos']
-INDICATORS_AREAS_CAPITAL = ['Centro ZS', 'Norte 1', 'Norte 2', 'Norte 3', 'Zona Oeste', 'Sul 2']
+INDICATORS_AREAS_CAPITAL = ['Norte 1', 'Norte 2', 'Norte 3', 'Centro Zona Sul', 'Zona Oeste', 'Sul 2']
 
 def get_default_indicators_dict(region='Interior'):
     if str(region).strip().lower() == 'capital':
@@ -10047,30 +10047,49 @@ _IND_RAL_MONTH_NAMES = [
 _IND_RAL_AREA_MAP = {
     'BXD': ('Interior', 'Baixada'),
     'BAIXADA': ('Interior', 'Baixada'),
+    'BAIXADA FLUMINENSE': ('Interior', 'Baixada'),
     'MTP': ('Interior', 'Metropolitana'),
+    'METROPOLITANA': ('Interior', 'Metropolitana'),
     'NOF': ('Interior', 'Norte Fluminense'),
+    'NORTE FLUMINENSE': ('Interior', 'Norte Fluminense'),
     'SEF': ('Interior', 'Serra Fluminense'),
+    'SERRA FLUMINENSE': ('Interior', 'Serra Fluminense'),
     'SUF': ('Interior', 'Sul Fluminense'),
+    'SUL FLUMINENSE': ('Interior', 'Sul Fluminense'),
     'LGS': ('Interior', 'Lagos'),
-    'CZS': ('Capital', 'Centro ZS'),
-    'CENTRO ZS': ('Capital', 'Centro ZS'),
-    'CENTRO ZONA SUL': ('Capital', 'Centro ZS'),
+    'LAGOS': ('Interior', 'Lagos'),
+    'REGIAO DOS LAGOS': ('Interior', 'Lagos'),
+    'CZS': ('Capital', 'Centro Zona Sul'),
+    'CENTRO ZS': ('Capital', 'Centro Zona Sul'),
+    'CENTRO ZONA SUL': ('Capital', 'Centro Zona Sul'),
     'NO1': ('Capital', 'Norte 1'),
+    'NORTE 1': ('Capital', 'Norte 1'),
     'NO2': ('Capital', 'Norte 2'),
+    'NORTE 2': ('Capital', 'Norte 2'),
     'NO3': ('Capital', 'Norte 3'),
+    'NORTE 3': ('Capital', 'Norte 3'),
     'OE1': ('Capital', 'Zona Oeste'),
     'ZONA OESTE': ('Capital', 'Zona Oeste'),
+    'SU2': ('Capital', 'Sul 2'),
     'SUL2': ('Capital', 'Sul 2'),
+    'SUL 2': ('Capital', 'Sul 2'),
 }
 
 
-def _ind_parse_fecom_month_key(raw_val):
+def _ind_parse_fecom_month_key(raw_val, raw_year=None):
+    explicit_year = None
+    if raw_year is not None and str(raw_year).strip():
+        m_y = re.search(r'(20\d{2})', str(raw_year).strip())
+        if m_y:
+            explicit_year = int(m_y.group(1))
+        elif str(raw_year).strip().isdigit() and len(str(raw_year).strip()) == 2:
+            explicit_year = 2000 + int(str(raw_year).strip())
+
     if raw_val is None:
         return None
-    if isinstance(raw_val, datetime.datetime):
-        return f"{_IND_RAL_MONTH_NAMES[raw_val.month - 1]}-{str(raw_val.year)[-2:]}"
-    if isinstance(raw_val, datetime.date):
-        return f"{_IND_RAL_MONTH_NAMES[raw_val.month - 1]}-{str(raw_val.year)[-2:]}"
+    if isinstance(raw_val, (datetime.datetime, datetime.date)):
+        yr = explicit_year or raw_val.year
+        return f"{_IND_RAL_MONTH_NAMES[raw_val.month - 1]}-{str(yr)[-2:]}"
 
     s = str(raw_val or '').strip()
     if not s or _dim_is_na(s):
@@ -10079,7 +10098,7 @@ def _ind_parse_fecom_month_key(raw_val):
 
     m_iso = re.match(r'^(\d{4})[-/](\d{1,2})(?:[-/]\d{1,2})?$', s_date)
     if m_iso:
-        yr, mo = int(m_iso.group(1)), int(m_iso.group(2))
+        yr, mo = (explicit_year or int(m_iso.group(1))), int(m_iso.group(2))
         if 1 <= mo <= 12 and 2000 <= yr <= 2100:
             return f"{_IND_RAL_MONTH_NAMES[mo - 1]}-{str(yr)[-2:]}"
 
@@ -10087,7 +10106,7 @@ def _ind_parse_fecom_month_key(raw_val):
     if m_br:
         mo = int(m_br.group(1))
         yr_raw = int(m_br.group(2))
-        yr = 2000 + yr_raw if yr_raw < 100 else yr_raw
+        yr = explicit_year or (2000 + yr_raw if yr_raw < 100 else yr_raw)
         if 1 <= mo <= 12 and 2000 <= yr <= 2100:
             return f"{_IND_RAL_MONTH_NAMES[mo - 1]}-{str(yr)[-2:]}"
 
@@ -10096,9 +10115,13 @@ def _ind_parse_fecom_month_key(raw_val):
     if m_txt and m_txt.group(1) in _DIM_MONTH_NAME_MAP:
         mo = _DIM_MONTH_NAME_MAP[m_txt.group(1)]
         yr_raw = int(m_txt.group(2))
-        yr = 2000 + yr_raw if yr_raw < 100 else yr_raw
+        yr = explicit_year or (2000 + yr_raw if yr_raw < 100 else yr_raw)
         if 2000 <= yr <= 2100:
             return f"{_IND_RAL_MONTH_NAMES[mo - 1]}-{str(yr)[-2:]}"
+
+    if n in _DIM_MONTH_NAME_MAP and explicit_year:
+        mo = _DIM_MONTH_NAME_MAP[n]
+        return f"{_IND_RAL_MONTH_NAMES[mo - 1]}-{str(explicit_year)[-2:]}"
     return None
 
 
@@ -10111,16 +10134,18 @@ def _ind_map_subcluster_to_area(raw_area):
 
 
 def _ind_compute_ral_counts_from_bytes(raw_bytes, filename):
-    """Lê aba 'Analítico' da base RAL e retorna {(region, month_key): {area_name: {'total': N, 'fp': F}}}."""
+    """Lê aba 'Analítico' da base RAL usando ANO, Mês Fecom, SubCluster e SLA CABO2 (2025 e 2026)."""
     fname = str(filename or '').lower()
     counts = {}
 
-    def _accumulate(area_raw, mes_raw, sla_raw):
+    def _accumulate(area_raw, mes_raw, sla_raw, ano_raw=None):
         mapped = _ind_map_subcluster_to_area(area_raw)
         if not mapped:
             return
-        m_key = _ind_parse_fecom_month_key(mes_raw)
+        m_key = _ind_parse_fecom_month_key(mes_raw, ano_raw)
         if not m_key:
+            return
+        if not (m_key.endswith('-25') or m_key.endswith('-26')):
             return
         region, area_name = mapped
         bucket = counts.setdefault((region, m_key), {}).setdefault(area_name, {'total': 0, 'fp': 0})
@@ -10133,7 +10158,8 @@ def _ind_compute_ral_counts_from_bytes(raw_bytes, filename):
         idx_area = _dim_find_col(headers, ('SubCluster', 'Sub Cluster', 'Sub_Cluster'))
         idx_mes = _dim_find_col(headers, ('Mês Fecom', 'Mes Fecom', 'Fecom'))
         idx_sla = _dim_find_col(headers, ('SLA CABO2', 'SLA CABO 2', 'SLA_CABO2', 'SLACABO2'))
-        return idx_area, idx_mes, idx_sla
+        idx_ano = _dim_find_col(headers, ('ANO', 'Ano'))
+        return idx_area, idx_mes, idx_sla, idx_ano
 
     if fname.endswith('.csv') or fname.endswith('.txt') or fname.endswith('.tsv'):
         text = _decode_wfc_csv_bytes(raw_bytes)
@@ -10143,7 +10169,7 @@ def _ind_compute_ral_counts_from_bytes(raw_bytes, filename):
         sample = "\n".join(lines[:5])
         delim = '\t' if fname.endswith('.tsv') else (';' if sample.count(';') >= sample.count(',') else ',')
         reader = csv.reader(io.StringIO(text), delimiter=delim)
-        idx_area = idx_mes = idx_sla = None
+        idx_area = idx_mes = idx_sla = idx_ano = None
         for r_i, row in enumerate(reader):
             if not row or not any(str(c or '').strip() for c in row):
                 continue
@@ -10151,15 +10177,16 @@ def _ind_compute_ral_counts_from_bytes(raw_bytes, filename):
                 if r_i > 20:
                     return counts
                 headers = [str(h or '').strip() for h in row]
-                ia, im, is_ = _find_cols(headers)
+                ia, im, is_, iano = _find_cols(headers)
                 if ia is not None and im is not None and is_ is not None:
-                    idx_area, idx_mes, idx_sla = ia, im, is_
+                    idx_area, idx_mes, idx_sla, idx_ano = ia, im, is_, iano
                 continue
             rlen = len(row)
             _accumulate(
                 row[idx_area] if idx_area < rlen else '',
                 row[idx_mes] if idx_mes < rlen else '',
                 row[idx_sla] if idx_sla < rlen else '',
+                row[idx_ano] if (idx_ano is not None and idx_ano < rlen) else None,
             )
         return counts
 
@@ -10172,22 +10199,23 @@ def _ind_compute_ral_counts_from_bytes(raw_bytes, filename):
                 if 'analitico' in _dim_norm(sname):
                     ws = wb[sname]
                     break
-            idx_area = idx_mes = idx_sla = None
+            idx_area = idx_mes = idx_sla = idx_ano = None
             for r_i, row in enumerate(ws.iter_rows(values_only=True)):
                 if idx_area is None:
                     if r_i > 20:
                         return counts
                     vals = [str(c).strip() if c is not None else '' for c in row]
                     if any(vals):
-                        ia, im, is_ = _find_cols(vals)
+                        ia, im, is_, iano = _find_cols(vals)
                         if ia is not None and im is not None and is_ is not None:
-                            idx_area, idx_mes, idx_sla = ia, im, is_
+                            idx_area, idx_mes, idx_sla, idx_ano = ia, im, is_, iano
                     continue
                 rlen = len(row)
                 _accumulate(
                     row[idx_area] if idx_area < rlen else '',
                     row[idx_mes] if idx_mes < rlen else '',
                     row[idx_sla] if idx_sla < rlen else '',
+                    row[idx_ano] if (idx_ano is not None and idx_ano < rlen) else None,
                 )
         finally:
             wb.close()
@@ -10201,7 +10229,7 @@ def _ind_compute_ral_counts_from_bytes(raw_bytes, filename):
             if 'analitico' in _dim_norm(sname):
                 sheet = book.sheet_by_name(sname)
                 break
-        idx_area = idx_mes = idx_sla = None
+        idx_area = idx_mes = idx_sla = idx_ano = None
         for r_i in range(sheet.nrows):
             row = [sheet.cell_value(r_i, c_i) for c_i in range(sheet.ncols)]
             if idx_area is None:
@@ -10209,15 +10237,16 @@ def _ind_compute_ral_counts_from_bytes(raw_bytes, filename):
                     return counts
                 vals = [str(c).strip() if c is not None else '' for c in row]
                 if any(vals):
-                    ia, im, is_ = _find_cols(vals)
+                    ia, im, is_, iano = _find_cols(vals)
                     if ia is not None and im is not None and is_ is not None:
-                        idx_area, idx_mes, idx_sla = ia, im, is_
+                        idx_area, idx_mes, idx_sla, idx_ano = ia, im, is_, iano
                 continue
             rlen = len(row)
             _accumulate(
                 row[idx_area] if idx_area < rlen else '',
                 row[idx_mes] if idx_mes < rlen else '',
                 row[idx_sla] if idx_sla < rlen else '',
+                row[idx_ano] if (idx_ano is not None and idx_ano < rlen) else None,
             )
     return counts
 
@@ -10233,7 +10262,7 @@ def _sync_indicators_ral_from_base(cur=None, raw_bytes=None, filename=None, only
             cur = own_cur
 
         # Se o backfill inicial ainda não foi feito, atualiza todos os meses na primeira execução
-        cur.execute("SELECT id FROM monthly_indicators WHERE reference_month = '__meta_ral_backfill_v1__' LIMIT 1;")
+        cur.execute("SELECT id FROM monthly_indicators WHERE reference_month = '__meta_ral_backfill_v2__' LIMIT 1;")
         backfill_done = bool(cur.fetchone())
         effective_only_current = False if force_all_months else bool(only_current_month and backfill_done)
 
@@ -10302,7 +10331,7 @@ def _sync_indicators_ral_from_base(cur=None, raw_bytes=None, filename=None, only
         if not backfill_done and updated_months > 0:
             cur.execute("""
                 INSERT INTO monthly_indicators (reference_month, data, updated_at)
-                VALUES ('__meta_ral_backfill_v1__', %s, CURRENT_TIMESTAMP)
+                VALUES ('__meta_ral_backfill_v2__', %s, CURRENT_TIMESTAMP)
                 ON CONFLICT (reference_month) DO UPDATE SET
                     data = EXCLUDED.data,
                     updated_at = CURRENT_TIMESTAMP;
@@ -10369,11 +10398,11 @@ def api_export_monthly_indicators():
         writer.writerow(['Indicador', 'Área', 'Total', 'FP', 'Percentual', 'Tempo', 'Meta'])
 
         pct_indicators = [
-            ('RAL', 'ral', '≥ 90%'),
-            ('REC', 'rec', '≥ 85%'),
+            ('RAL', 'ral', '≥ 80%'),
+            ('REC', 'rec', '≥ 75%'),
             ('HFC', 'hfc', '≥ 80%'),
             ('GPON', 'gpon', '≥ 70%'),
-            ('ME11', 'me11', '≥ 90%')
+            ('ME1', 'me11', '≥ 90%')
         ]
 
         for title, key, meta in pct_indicators:
@@ -10411,6 +10440,275 @@ def api_export_monthly_indicators():
     except Exception as e:
         print("Backend error log in export indicators:", e)
         return jsonify({"error": "Erro ao exportar indicadores em CSV."}), 500
+
+
+def _build_tapete_colorido_payload(cur, region='Interior', year=2026):
+    is_cap = str(region).strip().lower() == 'capital'
+    areas = INDICATORS_AREAS_CAPITAL if is_cap else INDICATORS_AREAS_INTERIOR
+    yr_short = str(year)[-2:]
+    month_keys = [f"{m}-{yr_short}" for m in _IND_RAL_MONTH_NAMES]
+    db_keys = [f"cap-{mk}" if is_cap else mk for mk in month_keys]
+
+    cur.execute(
+        "SELECT reference_month, data FROM monthly_indicators WHERE reference_month = ANY(%s);",
+        (db_keys,),
+    )
+    rows_by_key = {}
+    for r in (cur.fetchall() or []):
+        raw_d = r.get('data')
+        if isinstance(raw_d, str):
+            try:
+                raw_d = json.loads(raw_d)
+            except Exception:
+                raw_d = {}
+        rows_by_key[r['reference_month']] = raw_d if isinstance(raw_d, dict) else {}
+
+    indicators_meta = [
+        {'key': 'ral', 'label': 'RAL', 'kind': 'pct', 'target': 80},
+        {'key': 'rec', 'label': 'REC', 'kind': 'pct', 'target': 75},
+        {'key': 'hfc', 'label': 'HFC', 'kind': 'pct', 'target': 80},
+        {'key': 'gpon', 'label': 'GPON', 'kind': 'pct', 'target': 70},
+        {'key': 'me11', 'label': 'ME1', 'kind': 'pct', 'target': 90},
+        {'key': 'me3_hfc', 'label': 'ME3 - HFC', 'kind': 'time', 'target': 25},
+        {'key': 'me3_gpon', 'label': 'ME3 - GPON', 'kind': 'time', 'target': 25},
+    ]
+
+    area_alias_to_canon = {
+        'centro zs': 'Centro Zona Sul',
+        'centro zona sul': 'Centro Zona Sul',
+        'czs': 'Centro Zona Sul',
+        'norte 1': 'Norte 1',
+        'no1': 'Norte 1',
+        'norte 2': 'Norte 2',
+        'no2': 'Norte 2',
+        'norte 3': 'Norte 3',
+        'no3': 'Norte 3',
+        'zona oeste': 'Zona Oeste',
+        'oe1': 'Zona Oeste',
+        'sul 2': 'Sul 2',
+        'sul2': 'Sul 2',
+        'su2': 'Sul 2',
+    }
+
+    def _find_row_for_area(ind_rows, area_name):
+        target_low = area_name.lower()
+        for item in (ind_rows or []):
+            if not isinstance(item, dict):
+                continue
+            raw_a = str(item.get('area') or '').strip().lower()
+            canon = area_alias_to_canon.get(raw_a, raw_a)
+            if canon.lower() == target_low:
+                return item
+        return None
+
+    tables = []
+    for ind in indicators_meta:
+        area_rows = []
+        for area_name in areas:
+            months_cells = []
+            for m_idx, db_k in enumerate(db_keys):
+                m_data = rows_by_key.get(db_k) or {}
+                item = _find_row_for_area(m_data.get(ind['key']), area_name)
+                if ind['kind'] == 'pct':
+                    tot = int((item or {}).get('total') or 0)
+                    fp = int((item or {}).get('fp') or 0)
+                    if tot > 0:
+                        pct = max(0.0, ((tot - fp) / tot) * 100.0)
+                        out_of_target = pct < ind['target']
+                        months_cells.append({
+                            'month_idx': m_idx + 1,
+                            'value': round(pct, 2),
+                            'display': f"{pct:.1f}%",
+                            'total': tot,
+                            'fp': fp,
+                            'status': 'red' if out_of_target else 'green',
+                        })
+                    else:
+                        months_cells.append({
+                            'month_idx': m_idx + 1,
+                            'value': None,
+                            'display': '-',
+                            'total': 0,
+                            'fp': 0,
+                            'status': 'empty',
+                        })
+                else:
+                    t_raw = str((item or {}).get('time') or '-').strip()
+                    try:
+                        num = float(t_raw.replace(',', '.'))
+                        out_of_target = num > ind['target']
+                        months_cells.append({
+                            'month_idx': m_idx + 1,
+                            'value': num,
+                            'display': t_raw,
+                            'status': 'red' if out_of_target else 'green',
+                        })
+                    except Exception:
+                        months_cells.append({
+                            'month_idx': m_idx + 1,
+                            'value': None,
+                            'display': '-',
+                            'status': 'empty',
+                        })
+            area_rows.append({'area': area_name, 'months': months_cells})
+        tables.append({
+            'key': ind['key'],
+            'label': ind['label'],
+            'kind': ind['kind'],
+            'target': ind['target'],
+            'rows': area_rows,
+        })
+
+    return {
+        'region': 'Capital' if is_cap else 'Interior',
+        'year': int(year),
+        'areas': areas,
+        'months': ['JAN', 'FEV', 'MAR', 'ABR', 'MAI', 'JUN', 'JUL', 'AGO', 'SET', 'OUT', 'NOV', 'DEZ'],
+        'tables': tables,
+    }
+
+
+@app.route('/api/indicators/tapete', methods=['GET'], strict_slashes=False)
+@login_required
+def api_get_indicators_tapete():
+    region = request.args.get('region', 'Interior').strip()
+    try:
+        year = int(request.args.get('year', 2026))
+    except (ValueError, TypeError):
+        year = 2026
+    conn = None
+    cur = None
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        try:
+            cur.execute("SELECT id FROM monthly_indicators WHERE reference_month = '__meta_ral_backfill_v2__' LIMIT 1;")
+            if not cur.fetchone():
+                _sync_indicators_ral_from_base(cur=cur, only_current_month=False, force_all_months=True)
+                conn.commit()
+        except Exception:
+            try: conn.rollback()
+            except Exception: pass
+        payload = _build_tapete_colorido_payload(cur, region=region, year=year)
+        return jsonify(payload), 200
+    except Exception as e:
+        print("[INDICATORS TAPETE ERROR]", e)
+        return jsonify({"error": "Erro ao carregar Tapete Colorido."}), 500
+    finally:
+        if cur:
+            try: cur.close()
+            except Exception: pass
+        if conn:
+            try: conn.close()
+            except Exception: pass
+
+
+@app.route('/api/indicators/tapete/export', methods=['GET'], strict_slashes=False)
+@login_required
+def api_export_indicators_tapete():
+    region = request.args.get('region', 'Interior').strip()
+    area_filter = request.args.get('area', '').strip()
+    try:
+        year = int(request.args.get('year', 2026))
+    except (ValueError, TypeError):
+        year = 2026
+    conn = None
+    cur = None
+    try:
+        import openpyxl
+        from openpyxl.styles import PatternFill, Font, Alignment, Border, Side
+
+        conn = get_db()
+        cur = conn.cursor()
+        payload = _build_tapete_colorido_payload(cur, region=region, year=year)
+
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.title = f"Tapete {payload['region']} {year}"
+
+        header_fill = PatternFill("solid", fgColor="1E293B")
+        sub_fill = PatternFill("solid", fgColor="0F172A")
+        red_fill = PatternFill("solid", fgColor="DC2626")
+        green_fill = PatternFill("solid", fgColor="16A34A")
+        empty_fill = PatternFill("solid", fgColor="F1F5F9")
+
+        white_bold = Font(color="FFFFFF", bold=True, size=10)
+        dark_font = Font(color="1E293B", bold=False, size=10)
+        dark_bold = Font(color="0F172A", bold=True, size=10)
+        thin = Side(border_style="thin", color="CBD5E1")
+        border = Border(left=thin, right=thin, top=thin, bottom=thin)
+
+        row_idx = 1
+        ws.cell(row=row_idx, column=1, value=f"TAPETE COLORIDO — {payload['region'].upper()} ({year})").font = Font(bold=True, size=13)
+        row_idx += 2
+
+        for tbl in payload['tables']:
+            target_txt = f"Meta >= {tbl['target']}%" if tbl['kind'] == 'pct' else f"Meta <= {tbl['target']}"
+            title_cell = ws.cell(row=row_idx, column=1, value=f"{tbl['label']} ({target_txt})")
+            title_cell.font = white_bold
+            title_cell.fill = sub_fill
+            for c_i in range(1, 14):
+                c = ws.cell(row=row_idx, column=c_i)
+                c.fill = sub_fill
+                c.border = border
+            row_idx += 1
+
+            ws.cell(row=row_idx, column=1, value="Área").font = white_bold
+            ws.cell(row=row_idx, column=1).fill = header_fill
+            ws.cell(row=row_idx, column=1).border = border
+            for m_i, m_lbl in enumerate(payload['months'], start=2):
+                mc = ws.cell(row=row_idx, column=m_i, value=m_lbl)
+                mc.font = white_bold
+                mc.fill = header_fill
+                mc.alignment = Alignment(horizontal="center", vertical="center")
+                mc.border = border
+            row_idx += 1
+
+            for a_row in tbl['rows']:
+                if area_filter and a_row['area'].lower() != area_filter.lower():
+                    continue
+                ac = ws.cell(row=row_idx, column=1, value=a_row['area'])
+                ac.font = dark_bold
+                ac.border = border
+                for m_i, cell in enumerate(a_row['months'], start=2):
+                    c = ws.cell(row=row_idx, column=m_i, value=cell['display'])
+                    c.alignment = Alignment(horizontal="center", vertical="center")
+                    c.border = border
+                    if cell['status'] == 'red':
+                        c.fill = red_fill
+                        c.font = white_bold
+                    elif cell['status'] == 'green':
+                        c.fill = green_fill
+                        c.font = white_bold
+                    else:
+                        c.fill = empty_fill
+                        c.font = dark_font
+                row_idx += 1
+            row_idx += 1
+
+        ws.column_dimensions['A'].width = 22
+        for col_i in range(2, 14):
+            ws.column_dimensions[openpyxl.utils.get_column_letter(col_i)].width = 11
+
+        buf = io.BytesIO()
+        wb.save(buf)
+        buf.seek(0)
+        return send_file(
+            buf,
+            mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            as_attachment=True,
+            download_name=f"tapete_colorido_{payload['region'].lower()}_{year}.xlsx",
+        )
+    except Exception as e:
+        print("[INDICATORS TAPETE EXPORT ERROR]", e)
+        return jsonify({"error": "Erro ao exportar planilha do Tapete Colorido."}), 500
+    finally:
+        if cur:
+            try: cur.close()
+            except Exception: pass
+        if conn:
+            try: conn.close()
+            except Exception: pass
 
 @app.route('/api/indicators/template', methods=['GET'], strict_slashes=False)
 @login_required
